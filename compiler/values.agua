@@ -35,7 +35,7 @@ fn load_easy(reg: Int, e: TExpr) needs Gen, Machine {
       let t = known_type(e.ty)
       match t {
         TyNamed(name, _) => {
-          let decl = must(Gen.whole().program.types.lookup(name))
+          let decl = must(Gen.whole().names.types.lookup(name))
           Machine.address(reg, TypeKey(t), constant_offset(decl, tag))
         }
         _ => ()
@@ -134,7 +134,7 @@ fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
   } else {
     match e.kind {
       KVar(id, mention) => if soon {
-        if Gen.whole().last.has(mention) { Ours(Gen.var_slot(id), t) } else { Theirs(Gen.var_slot(id)) }
+        if Gen.is_last(mention) { Ours(Gen.var_slot(id), t) } else { Theirs(Gen.var_slot(id)) }
       } else {
         value(e, false)
         Ours(stash(t), t)
@@ -144,6 +144,14 @@ fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
         Ours(stash(t), t)
       }
     }
+  }
+}
+
+// Whether nothing reads this field of a variable again.
+fn moves_field(object: TExpr) -> Bool needs Gen {
+  match object.kind {
+    KVar(_, mention) => Gen.is_last(field_mark(mention))
+    _ => false
   }
 }
 
@@ -198,7 +206,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
   match e.kind {
     KVar(id, mention) => {
       let slot = Gen.var_slot(id)
-      if is_boxed(ty) && Gen.whole().last.has(mention) {
+      if is_boxed(ty) && Gen.is_last(mention) {
         take_slot(0, slot, ty)
       } else {
         Machine.load_slot(0, slot)
@@ -270,7 +278,13 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KField(object, i) => {
       let depth = Gen.depth()
       let seen = look(object, true)
-      part_of(seen, ty, 24 + 8 * i)
+      if is_boxed(ty) && moves_field(object) {
+        fetch(0, seen)
+        Machine.number(1, 24 + 8 * i)
+        Machine.call_piece(raw("rt_take_field"))
+      } else {
+        part_of(seen, ty, 24 + 8 * i)
+      }
       Gen.set_depth(depth)
     }
     KIndex(index, list) => {
@@ -357,7 +371,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       value(inner, false)
       Gen.set_var(id, stash(known_type(inner.ty)))
     }
-    KLoop(l) => loop_over(ty, l)
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else { loop_over(ty, l) }
     KProvide(name, args, body) => provide_layer(ty, name, args, body)
     KAssert(cond) => check_assert(cond, e.span)
     KBecome(i, inner) => {
@@ -450,15 +464,15 @@ fn interpolate(parts: List<TExpr>) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
-fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TExpr>, at: Span) needs Gen, Machine {
+fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) needs Gen, Machine {
   let depth = Gen.depth()
   let slots = for f in fields with slots = [] { slots.push(waiting(f.value)) }
   match ty {
     TyNamed(name, targs) => {
-      let decl = must(Gen.whole().program.types.lookup(name))
+      let decl = must(Gen.whole().names.types.lookup(name))
       match base {
         Some(b) => {
-          value(b, false)
+          value(b.value, false)
           Machine.call_piece(raw("rt_edit"))
           let types = subst_all(decl.variants[0].fields, zip_types(decl.tparams, targs))
           // The fields being replaced still hold the base's values.
@@ -699,6 +713,61 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
+// The runtime hands out the numbers of the passes. It may split them over processes: each one continues here with a copy of
+// everything, and only the first goes on after the loop, with all the results.
+fn parallel_over(ty: Ty, l: TLoop) needs Gen, Machine {
+  let depth = Gen.depth()
+  let count = Gen.held().len()
+  value(l.iter, false)
+  let from = stash(known_type(l.iter.ty))
+  match l.end {
+    Some(e) => {
+      value(e, false)
+      Machine.apply(OpSub, InSlot(from), None)
+    }
+    None => Machine.load_at(0, 0, 16)
+  }
+  Machine.address(1, TypeKey(ty), 0)
+  Machine.call_piece(raw("rt_parallel"))
+  let work = stash(TyInt)
+  let k = Gen.new_slot()
+  let top = Machine.new_label()
+  let done = Machine.new_label()
+  let around = Gen.open_region()
+  let inner = Gen.held().len()
+  Machine.place_label(top)
+  Machine.load_slot(0, work)
+  Machine.call_piece(raw("rt_next_pass"))
+  Machine.apply(OpCompare, Num(0), None)
+  Machine.jump_if(if_less(), done)
+  match known_type(l.iter.ty) {
+    TyList(item) => {
+      Machine.copy(1, 0)
+      Machine.load_slot(0, from)
+      Machine.load_item(done, false)
+      if is_boxed(item) { Machine.add_owner() }
+      Gen.set_var(l.id, stash(item))
+    }
+    _ => {
+      Machine.apply(OpAdd, InSlot(from), None)
+      Machine.store_slot(k, 0)
+      Gen.set_var(l.id, k)
+    }
+  }
+  value(l.body, false)
+  close_scope(inner, known_type(l.body.ty))
+  Machine.copy(1, 0)
+  Machine.load_slot(0, work)
+  Machine.call_piece(raw("rt_end_pass"))
+  Machine.jump(top)
+  Machine.place_label(done)
+  Gen.set_region(around)
+  Machine.load_slot(0, work)
+  Machine.call_piece(raw("rt_passes"))
+  close_scope(count, ty)
+  Gen.set_depth(depth)
+}
+
 // Puts register 0 in a slot and releases what was there.
 fn replace_slot(slot: Int, t: Ty) needs Machine {
   if is_boxed(t) {
@@ -716,7 +785,7 @@ fn replace_slot(slot: Int, t: Ty) needs Machine {
 fn provide_layer(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
-  let service_name = must(Gen.whole().program.layers.lookup(name)).implements
+  let service_name = must(Gen.whole().names.layers.lookup(name)).implements
   let n = args.len()
   for i in 0..n + 2 { let _ = Gen.new_slot() }
   for i in 0..n {
@@ -781,7 +850,7 @@ fn check_assert(cond: TExpr, at: Span) needs Gen, Machine {
 // ---- Calls ----
 
 fn fails_with(call: TExpr) -> Ty needs Gen {
-  let p = Gen.whole().program
+  let p = Gen.whole().names
   match call.kind {
     KCall(name, targs, _) => {
       let sig = must(p.sigs.lookup(name))
@@ -797,7 +866,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
   let w = Gen.whole()
   match e.kind {
     KCall(name, open_types, args) => {
-      let sig = must(w.program.sigs.lookup(name))
+      let sig = must(w.names.sigs.lookup(name))
       let targs = known_types(open_types)
       if !sig.has_body {
         if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args) }
@@ -807,7 +876,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
           Some(own) => tail && own.name == name && own.targs == targs
           None => false
         }
-        let checked = must(w.program.funcs.lookup(name)).pre != []
+        let checked = sig.pre != []
         if checked || again {
           let depth = Gen.depth()
           let slots = for a in args with slots = [] {
@@ -845,7 +914,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
       }
     }
     KOp(name, op, args) => {
-      let operation = must(w.program.services.lookup(name))[op]
+      let operation = must(w.names.services.lookup(name))[op]
       if host_services().contains(name) && !w.layered.has(name) {
         runtime_call("host_${name}_${operation.name}", operation.sig, map(), args)
       } else {
@@ -888,7 +957,7 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
 }
 
 fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) needs Gen, Machine {
-  let more = result_types(must(Gen.whole().program.sigs.lookup(target)), sig, by)
+  let more = result_types(must(Gen.whole().names.sigs.lookup(target)), sig, by)
   arguments(args, 0)
   for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
   Machine.call_piece(raw(target))

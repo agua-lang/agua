@@ -1,0 +1,57 @@
+// Parallel loops that are long enough to be split over processes. tests/run.agua checks that native code, which splits
+// them, and clang, which runs them in order, agree on what this prints.
+
+enum Shape { Dot, Box(Str, List<Int>, Map<Str, List<Str>>), Data(Bytes) }
+enum Chain { End, Link(Int, Chain) }
+
+fn slow(n: Int) -> Int { if n < 2 { n } else { slow(n - 1) + slow(n - 2) } }
+
+fn shape(i: Int, words: List<Str>) -> Shape {
+  let _ = slow(18 + i % 5)
+  if i % 3 == 0 {
+    Dot
+  } else if i % 3 == 1 {
+    let shared = [words[i % words.len()], "x${i}"]
+    Box("n${i}", [i, i * i], for k in 0..i % 20 with m = map() { m.put("k${k}", shared) })
+  } else {
+    Data(empty_bytes().push_bytes(i, 8))
+  }
+}
+
+fn edited(s: Shape) -> Shape {
+  let _ = slow(20)
+  match s {
+    Box(a, b, m) => Box(a ++ "!", b.push(1), m.put("new", [a]))
+    other => other
+  }
+}
+
+fn chain(n: Int, c: Chain) -> Chain { if n == 0 { c } else { chain(n - 1, Link(n, c)) } }
+fn length(c: Chain, n: Int) -> Int { match c { End => n, Link(_, rest) => length(rest, n + 1) } }
+
+fn main() needs Console {
+  let words = ["a", "b" ++ "c", "d"]
+  let one = for i in 0..1000 with out = [] { out.push(shape(i, words)) }
+  let two = parallel for i in 0..1000 { shape(i, words) }
+  Console.print("${one == two} ${two[31]} ${two[32]} ${words}")
+  // The next loop edits what came from other processes, and those values stay as they were.
+  let three = parallel for s in two { edited(s) }
+  Console.print("${three == (for s in one with out = [] { out.push(edited(s)) })} ${one == two} ${three[4]}")
+  let nested = parallel for i in 0..30 {
+    let row = parallel for j in 0..30 { slow(16) * i + j }
+    for x in row with sum = 0 { sum + x }
+  }
+  Console.print("${nested}")
+  // Too deeply nested to be handed over, so the first process does them again.
+  let chains = parallel for i in 0..40 {
+    let _ = slow(20)
+    chain(20000 + i, End)
+  }
+  Console.print("${for c in chains with n = 0 { n + length(c, 0) }}")
+  let last = parallel for i in 0..500 {
+    let _ = slow(20)
+    if i >= 77 { trap("pass ${i}") }
+    i
+  }
+  Console.print("${last}")
+}

@@ -1,6 +1,6 @@
 # Processes
 
-This is the plan for concurrency. None of it is implemented yet.
+This is the plan for concurrency. Only `parallel for` is implemented so far.
 
 Agua takes its model from Erlang: isolated processes that own their state, exchange messages, and are restarted when they
 crash. It changes what an agent would struggle with. In Erlang the types of messages are not checked, mailboxes grow
@@ -81,8 +81,8 @@ As with contracts, this is a search and not a proof.
 
 ## Parallel work without processes
 
-A pure function gives the same result wherever it runs. `parallel for` may spread its iterations over cores, and its result
-is the same as that of a `for`. Processes are for state that lives over time, and `parallel for` is for speed.
+A pure function gives the same result wherever it runs. `parallel for` spreads its passes over cores, and its result is
+the same as if they had run in order. Processes are for state that lives over time, and `parallel for` is for speed.
 
 ## Hot reloading
 

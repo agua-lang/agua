@@ -127,8 +127,9 @@ static void reap(void) {
   }
   busy = false;
 }
+// `p` is empty for a field whose last reader took it.
 static inline void rel(P p) {
-  if (p->rc > 0 && --p->rc == 0) {
+  if (p && p->rc > 0 && --p->rc == 0) {
     p->rc = (I)dying;
     dying = p;
     reap();
@@ -153,10 +154,17 @@ static P edit(P p) {
   const Variant *v = p->ty->vars;
   for (I i = 0; i < v->n; i++) {
     D(q)->f[i] = D(p)->f[i];
-    if (boxed(v->types[i])) keep((P)D(p)->f[i]);
+    if (boxed(v->types[i]) && D(p)->f[i]) keep((P)D(p)->f[i]);
   }
   rel(p);
   return q;
+}
+// Nothing reads this field again, so it moves out if the object has one owner.
+static P take_field(P p, I i) {
+  P x = (P)D(p)->f[i];
+  if (!UNIQUE(p)) return keep(x);
+  D(p)->f[i] = 0;
+  return x;
 }
 static P mklist(Type *t, I len, I cap) {
   List *l = alloc(sizeof *l + cap * sizeof(I));
@@ -497,6 +505,42 @@ static P rt_push_text(P b, P s, Type *t) {
 static P rt_push_all(P b, P c, Type *t) { return rt_push_text(b, c, t); }
 static I rt_byte_count(P b, Type *t) { return rt_size(b, t); }
 static I rt_byte_at(P b, I i, Type *t) { return rt_byte(b, i, t); }
+static void in_bytes(P b, I from, I to, const char *where) {
+  if (from < 0 || to < from || to > S(b)->len) trap("these bytes are outside the buffer", where);
+}
+static I rt_number_at(P b, I i, I width, Type *t) {
+  in_bytes(b, i, i + width, "a call to `number_at`");
+  uint64_t n = 0;
+  for (I k = width; k-- > 0;) n = n << 8 | (unsigned char)S(b)->b[i + k];
+  rel(b);
+  return (I)n;
+}
+static P rt_copy_text(P b, I from, I to, Type *t) {
+  in_bytes(b, from, to, "a call to `copy_text`");
+  P s = mkstr(S(b)->b + from, to - from);
+  rel(b);
+  return s;
+}
+static P rt_copy_bytes(P b, I from, I to, Type *t) {
+  in_bytes(b, from, to, "a call to `copy_bytes`");
+  P s = rt_copy_text(b, from, to, t);
+  s->ty = &Ty_Bytes;
+  return s;
+}
+static I rt_digest(P b, I seed, Type *t) {
+  I n = S(b)->len;
+  uint64_t h = (uint64_t)seed * 5545529020109919103u + n;
+  for (I i = 0; i < n; i += 8) {
+    uint64_t x = 0;
+    memcpy(&x, S(b)->b + i, n - i < 8 ? n - i : 8);
+    x *= 5545529020109919103u;
+    h = (h ^ x ^ x >> 32) * 5970901372927662009u;
+    h ^= h >> 29;
+  }
+  h *= 2207594729465964107u;
+  rel(b);
+  return (I)(h ^ h >> 32);
+}
 static I rt_bit_and(I a, I b, Type *t) { return a & b; }
 static I rt_bit_or(I a, I b, Type *t) { return a | b; }
 static I rt_bit_xor(I a, I b, Type *t) { return a ^ b; }
@@ -633,6 +677,11 @@ static R host_Files_read(P path, Type *t, Type *e) {
   rel(path);
   return (R){0, (I)buf_str(&b)};
 }
+static R host_Files_read_bytes(P path, Type *t, Type *e) {
+  R r = host_Files_read(path, t, e);
+  if (!r.err) ((P)r.v)->ty = &Ty_Bytes;
+  return r;
+}
 static R host_Files_write(P path, P text, Type *t, Type *e) {
   FILE *f = fopen(S(path)->b, "wb");
   bool ok = f && fwrite(S(text)->b, 1, S(text)->len, f) == (size_t)S(text)->len;
@@ -646,6 +695,25 @@ static R host_Files_write_program(P path, P code, Type *t, Type *e) {
   remove(S(path)->b);
   R r = host_Files_write(keep(path), code, t, e);
   if (!r.err) chmod(S(path)->b, 0755);
+  rel(path);
+  return r;
+}
+static R host_Files_replace(P path, P data, Type *t, Type *e) {
+  Buf b = {0};
+  buf_add(&b, S(path)->b, S(path)->len);
+  for (char *c = b.b + 1; *b.b && *c; c++) if (*c == '/') { *c = 0; mkdir(b.b, 0777); *c = '/'; }
+  char id[32];
+  snprintf(id, sizeof id, ".%lld", (long long)getpid());
+  buf_c(&b, id);
+  P draft = buf_str(&b);
+  R r = host_Files_write(keep(draft), data, t, e);
+  int code = errno;
+  if (r.err || rename(S(draft)->b, S(path)->b)) {
+    if (r.err) rel((P)r.v); else { code = errno; remove(S(draft)->b); }
+    errno = code;
+    r = (R){1, (I)file_error(e, keep(path))};
+  }
+  rel(draft);
   rel(path);
   return r;
 }
@@ -675,6 +743,11 @@ static P host_Process_args(Type *t, Type *e) {
   P out = mklist(t, 0, host_argc);
   for (int i = 1; i < host_argc; i++) out = rt_push(out, (I)mkstr(host_argv[i], strlen(host_argv[i])), t);
   return out;
+}
+static P host_Process_variable(P name, Type *t, Type *e) {
+  const char *v = getenv(S(name)->b);
+  rel(name);
+  return v ? some(t, (I)mkstr(v, strlen(v))) : mkdata(t, 0);
 }
 
 // Runs a program and waits for it. 127 means it could not start; 128 + n means signal n ended it.

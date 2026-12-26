@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + mistakes(under)? + traps(under)? + backends(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + mistakes(under)? + traps(under)? + backends(under)? + cache(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -16,7 +16,7 @@ fn main() needs Console, Files, Process fails FileError {
 // Runs the compiler and collects what it prints.
 fn agua(under: Under, args: List<Str>) -> Ran needs Files, Process fails FileError {
   let out = "${under.folder}/output"
-  let status = Process.run(["sh", "-c", "out=\$1; shift; \"\$@\" >\"\$out\" 2>&1", "sh", out, under.agua] ++ args)
+  let status = Process.run(["sh", "-c", "out=\$1; AGUA_CACHE=\$2; export AGUA_CACHE; shift 2; \"\$@\" >\"\$out\" 2>&1", "sh", out, "${under.folder}/cache", under.agua] ++ args)
   Ran { status, output: Files.read(out)? }
 }
 
@@ -113,6 +113,14 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     Mistake { code: "type_mismatch", text: "fn a() -> Int { if true { 1 } else { \"\" } }" },
     Mistake { code: "unused_value", text: "fn a() { 1; () }" },
     Mistake { code: "syntax_error", text: "fn a(n: Int) -> Bool { 0 < n < 9 }" },
+    Mistake {
+      code: "impure_parallel", text: "fn a() needs Console { let x = parallel for i in 0..3 { Console.print(\"\") } }",
+    },
+    Mistake {
+      code: "impure_parallel",
+      text: "fn a() -> List<Str> needs Files fails FileError { parallel for f in [\"\"] { fail Other(f) } }",
+    },
+    Mistake { code: "syntax_error", text: "fn a() -> List<Int> { parallel for i in 0..3 with n = 0 { n } }" },
     Mistake { code: "cannot_embed", text: "fn a() -> Str { embed \"nope\" }" },
   ]
   for m in all with failed = 0 {
@@ -144,7 +152,7 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
 
 // Code from clang and code Agua writes itself must do the same.
 fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
-  for path in ["tests/runtime.agua", "tests/memory.agua"] with failed = 0 {
+  for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua"] with failed = 0 {
     let exe = "${under.folder}/program"
     let native = agua(under, ["build", path, "-o", exe])?
     let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\nlast' | \"\$0\" a 'b c'", exe])?
@@ -154,6 +162,42 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
     failed + verdict("clang agrees on ${path}", ok, mine)
   }
 }
+
+struct Edit { from: Str, to: Str }
+
+// After every edit, a build that uses what earlier builds left must give the same program as one that starts over.
+fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let edits = [
+    Edit { from: "", to: "" },
+    Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
+    Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
+    Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },
+    Edit { from: "where balance >= 0", to: "where balance >= -1" },
+    Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
+    Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
+    Edit { from: "short by", to: "lacks" },
+  ]
+  let file = "${under.folder}/program.agua"
+  let mine = "${under.folder}/with-cache"
+  let fresh = "${under.folder}/without-cache"
+  let start = Files.read("examples/bank.agua")?
+  let first = Edited { text: start, failed: 0 }
+  let without = Under { ..under, agua: "env" }
+  let done = for e in edits with s = first {
+    let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
+    Files.write(file, text)?
+    let built = agua(under, ["build", file, "-o", mine])?
+    let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
+    let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
+      && Process.run(["cmp", "-s", mine, fresh]) == 0
+    Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
+  }
+  let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
+  let built = agua(under, ["build", file, "-o", mine])?
+  let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
+  done.failed + verdict("a damaged cache is ignored", ok, built)
+}
+struct Edited { text: Str, failed: Int }
 
 // The compiler builds itself, and the result compiles it to the same C.
 fn itself(under: Under) -> Int needs Console, Files, Process fails FileError {

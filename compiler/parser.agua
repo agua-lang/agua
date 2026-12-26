@@ -37,7 +37,8 @@ enum Kind {
 enum StrPart { StrText(Str), StrExpr(Expr) }
 
 struct FieldValue { name: Str, span: Span, value: Expr }
-struct Loop { name: Str, iter: Expr, end: Option<Expr>, acc: Option<Acc>, body: Expr }
+// `apart` says that it is a `parallel for`.
+struct Loop { name: Str, iter: Expr, end: Option<Expr>, acc: Option<Acc>, body: Expr, apart: Bool }
 struct Acc { name: Str, ty: Option<TypeExpr>, init: Expr }
 struct Arm { pat: Pat, body: Expr }
 struct Pat { kind: PatKind, span: Span }
@@ -457,8 +458,25 @@ fn since(start: Span, kind: Kind) -> Expr needs Cursor {
 
 fn expr() -> Expr needs Cursor fails Diag { binary(0)? }
 
-fn level_signs(level: Int) -> List<Str> {
-  [["||"], ["&&"], ["==", "!=", "<=", ">=", "<", ">"], ["++"], ["+", "-"], ["*", "/", "%"]][level]
+// How tightly an operator binds, or -1 for any other sign.
+fn level_of(sign: Str) -> Int {
+  match sign {
+    "||" => 0
+    "&&" => 1
+    "==" => 2
+    "!=" => 2
+    "<=" => 2
+    ">=" => 2
+    "<" => 2
+    ">" => 2
+    "++" => 3
+    "+" => 4
+    "-" => 4
+    "*" => 5
+    "/" => 5
+    "%" => 5
+    _ => -1
+  }
 }
 
 fn binary(level: Int) -> Expr needs Cursor fails Diag {
@@ -477,7 +495,7 @@ fn binary_from(level: Int, left: Expr, compared: Bool) -> Expr needs Cursor fail
     _ => ""
   }
   // A line that starts with `-` is a new statement; other operators continue the previous line.
-  if !level_signs(level).contains(sign) || sign == "-" && next.fresh {
+  if level_of(sign) != level || sign == "-" && next.fresh {
     left
   } else if level == 2 && compared {
     fail oops_help("syntax_error", next.span, "comparisons do not chain", "join them with `&&`")
@@ -661,7 +679,7 @@ fn str_parts(parts: List<Part>) -> List<StrPart> needs Cursor fails Diag {
 }
 
 fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
-  if ["true", "false", "if", "match", "for", "fail", "provide"].contains(word) { Cursor.advance() }
+  if ["true", "false", "if", "match", "for", "parallel", "fail", "provide"].contains(word) { Cursor.advance() }
   match word {
     "true" => since(start, ABool(true))
     "false" => since(start, ABool(false))
@@ -682,21 +700,14 @@ fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
       let cases = arms()?
       since(start, AMatch(subject, cases))
     }
+    "parallel" => {
+      let _ = expect_sign("for")?
+      let l = loop_after(true)?
+      since(start, ALoop(l))
+    }
     "for" => {
-      let name = lower("a name")?
-      let _ = expect_sign("in")?
-      let iter = header()?
-      let end = if eat("..") { Some(header()?) } else { None }
-      let acc = if eat("with") {
-        let carried = lower("a name")?
-        let ty = optional_type()?
-        let _ = expect_sign("=")?
-        Some(Acc { name: carried, ty, init: header()? })
-      } else {
-        None
-      }
-      let body = block()?
-      since(start, ALoop(Loop { name, iter, end, acc, body }))
+      let l = loop_after(false)?
+      since(start, ALoop(l))
     }
     "fail" => {
       let e = expr()?
@@ -710,6 +721,27 @@ fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
     }
     _ => fail unexpected("an expression")
   }
+}
+
+// A loop, from the name after `for`.
+fn loop_after(apart: Bool) -> Loop needs Cursor fails Diag {
+  let name = lower("a name")?
+  let _ = expect_sign("in")?
+  let iter = header()?
+  let end = if eat("..") { Some(header()?) } else { None }
+  let acc = if eat("with") {
+    if apart {
+      let help = "use its result, the list of what each pass returned"
+      fail oops_help("syntax_error", Cursor.before(), "a `parallel for` cannot carry a value from pass to pass", help)
+    }
+    let carried = lower("a name")?
+    let ty = optional_type()?
+    let _ = expect_sign("=")?
+    Some(Acc { name: carried, ty, init: header()? })
+  } else {
+    None
+  }
+  Loop { name, iter, end, acc, body: block()?, apart }
 }
 
 // `Some(x)`, `Point { x: 1 }`, `Console.print(line)` or `Recorder.lines`.

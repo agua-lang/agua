@@ -25,12 +25,18 @@ struct Spot {
   // Contracts run at any time, so they may not have effects or fail.
   is_contract: Bool,
   in_layer: Bool,
+  // The passes of a `parallel for` cannot see each other, so they have no effects either.
+  is_apart: Bool,
 }
 
 service Checking {
   fn names() -> Names
   fn here() -> Spot
+  // Starts something that is checked on its own.
+  fn begin(place: Spot)
   fn enter(place: Spot)
+  // Changes what is allowed, and keeps everything else.
+  fn restrict(place: Spot)
   fn locals() -> List<Local>
   fn set_locals(all: List<Local>)
   fn provided() -> List<Provided>
@@ -52,12 +58,22 @@ layer Checker(
 ) for Checking {
   fn names() -> Names { all }
   fn here() -> Spot { place }
+  fn begin(next: Spot) {
+    become ids = 0
+    become mentions = 0
+    become types = []
+    become place = next
+    become scope = []
+    become layers = []
+    become uses = map()
+  }
   fn enter(next: Spot) {
     become place = next
     become scope = []
     become layers = []
     become uses = map()
   }
+  fn restrict(next: Spot) { become place = next }
   fn locals() -> List<Local> { scope }
   fn set_locals(next: List<Local>) { become scope = next }
   fn provided() -> List<Provided> { layers }
@@ -82,44 +98,76 @@ layer Checker(
 }
 
 fn nowhere() -> Spot {
-  Spot { tparams: [], uses: [], failure: None, is_test: false, is_contract: false, in_layer: false }
+  Spot { tparams: [], uses: [], failure: None, is_test: false, is_contract: false, in_layer: false, is_apart: false }
 }
 
 struct Checked { program: Program, diags: List<Diag> }
 
-fn check(items: List<Item>) -> Checked {
-  // Bodies rely on every signature, so a broken signature stops here.
+// What an item turned out to be.
+enum Outcome {
+  TypedFunction(Str, TFunc),
+  TypedWhere(Str, TypeDecl), // a struct with its `where`
+  TypedLayer(Str, Layer),
+  TypedTest(TTest),
+  Settled, // its declaration said everything
+  Failed(Diag),
+}
+enum Declaring { Declared(Names), Broken(Diag) }
+
+// Bodies rely on every signature, so these come first.
+fn declare_all(items: List<Item>) -> Declaring {
   let empty = Names { types: map(), variants: map(), sigs: map(), services: map(), layers: map() }
-  let nothing = Program {
-    types: map(), sigs: map(), funcs: map(), services: map(), layers: map(), tests: [], vars: [],
-  }
   let declared = declare(items, empty) catch { d => Broken(d) }
-  match declared {
+  declared
+}
+
+fn check(items: List<Item>) -> Checked {
+  let nothing = Program { types: map(), sigs: map(), funcs: map(), services: map(), layers: map(), tests: [] }
+  match declare_all(items) {
     Broken(d) => Checked { program: nothing, diags: [d] }
     Declared(names) => {
-      provide Checker(names, nowhere(), [], [], map(), 0, 0, []) {
-        let start = Program { ..nothing, types: names.types, sigs: names.sigs, services: names.services }
-        let done = check_items(items, 0, start, [])
-        Checked { program: Program { ..done.program, vars: Checking.vars() }, diags: done.diags }
+      let program = Program { ..nothing, types: names.types, sigs: names.sigs, services: names.services }
+      let start = Checked { program, diags: [] }
+      for item in items with so_far = start { with_outcome(so_far, check_alone(names, item)) }
+    }
+  }
+}
+
+fn with_outcome(so_far: Checked, one: Outcome) -> Checked {
+  let p = so_far.program
+  match one {
+    TypedFunction(name, f) => Checked { ..so_far, program: Program { ..p, funcs: p.funcs.put(name, f) } }
+    TypedWhere(name, decl) => Checked { ..so_far, program: Program { ..p, types: p.types.put(name, decl) } }
+    TypedLayer(name, l) => Checked { ..so_far, program: Program { ..p, layers: p.layers.put(name, l) } }
+    TypedTest(t) => Checked { ..so_far, program: Program { ..p, tests: p.tests.push(t) } }
+    Settled => so_far
+    Failed(d) => Checked { ..so_far, diags: so_far.diags.push(d) }
+  }
+}
+
+// Every mistake in a program, in the order of its text.
+fn mistakes_in(items: List<Item>) -> List<Diag> {
+  match declare_all(items) {
+    Broken(d) => [d]
+    Declared(names) => {
+      let found = parallel for item in items {
+        match check_alone(names, item) {
+          Failed(d) => Some(d)
+          _ => None
+        }
       }
+      for d in found with out = [] { out ++ listed(d) }
     }
   }
 }
 
-fn check_items(items: List<Item>, i: Int, program: Program, diags: List<Diag>) -> Checked needs Checking {
-  if i == items.len() {
-    Checked { program, diags }
-  } else {
-    let next = check_item(items[i], program) catch { d => Failed(d) }
-    match next {
-      Passed(p) => check_items(items, i + 1, p, diags)
-      Failed(d) => check_items(items, i + 1, program, diags.push(d))
-    }
+// Checks one item, given what all of them declare.
+fn check_alone(names: Names, item: Item) -> Outcome {
+  provide Checker(names, nowhere(), [], [], map(), 0, 0, []) {
+    let outcome = check_item(item) catch { d => Failed(d) }
+    outcome
   }
 }
-
-enum Outcome { Passed(Program), Failed(Diag) }
-enum Declaring { Declared(Names), Broken(Diag) }
 
 // ---- Declarations ----
 
@@ -237,7 +285,8 @@ fn signature(names: Names, f: Func) -> Sig fails Diag {
     None => None
   }
   let uses = for n in f.uses with out = [] { out.push(n.name) }
-  Sig { tparams: f.tparams, params, ret, uses, failure, has_body: f.body != None, span: f.span }
+  let pre = for e in f.pre with out = [] { out.push(e.span) }
+  Sig { tparams: f.tparams, params, ret, uses, failure, has_body: f.body != None, span: f.span, pre }
 }
 
 fn typed_names(names: Names, params: List<Param>, tparams: List<Str>, at: Span) -> List<TypedName> fails Diag {
@@ -281,7 +330,7 @@ fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
 
 // ---- Bodies ----
 
-fn check_item(item: Item, program: Program) -> Outcome needs Checking fails Diag {
+fn check_item(item: Item) -> Outcome needs Checking fails Diag {
   let names = Checking.names()
   match item {
     FuncItem(f) => {
@@ -290,16 +339,16 @@ fn check_item(item: Item, program: Program) -> Outcome needs Checking fails Diag
         let known = [
           "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
           "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
-          "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right",
+          "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest",
           "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_text_type",
           "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_syscall",
         ]
         if !known.contains(f.name) { fail oops("syntax_error", f.span, "`${f.name}` has no body") }
-        Passed(program)
+        Settled
       } else {
         let sig = must(names.sigs.lookup(f.name))
         if f.name == "main" { check_main(f, sig)? }
-        Checking.enter(Spot { ..nowhere(), uses: sig.uses, failure: sig.failure })
+        Checking.begin(Spot { ..nowhere(), uses: sig.uses, failure: sig.failure })
         let typed = check_function(f, sig)?
         for n in f.uses {
           if !Checking.used(n.name) {
@@ -307,28 +356,26 @@ fn check_item(item: Item, program: Program) -> Outcome needs Checking fails Diag
             fail oops_help("unused_need", n.span, "`${f.name}` never uses `${n.name}`", help)
           }
         }
-        Passed(Program { ..program, funcs: program.funcs.put(f.name, typed) })
+        TypedFunction(f.name, typed)
       }
     }
     StructItem(n, _, _, Some(cond)) => {
       let decl = must(names.types.lookup(n.name))
       let labels = must(decl.field_names)
-      Checking.enter(Spot { ..nowhere(), is_contract: true })
+      Checking.begin(Spot { ..nowhere(), is_contract: true })
       let ids = for i in 0..labels.len() with ids = [] { ids.push(bind(labels[i], decl.variants[0].fields[i])) }
       let typed = expect(cond, TyBool)?
-      let guarded = TypeDecl { ..decl, invariant: Some(Invariant { ids, cond: typed }) }
-      Passed(Program { ..program, types: program.types.put(n.name, guarded) })
+      TypedWhere(n.name, TypeDecl { ..decl, invariant: Some(Invariant { ids, cond: typed, vars: Checking.vars() }) })
     }
-    LayerItem(n, _, _, ops) => check_layer(n, ops, program)?
+    LayerItem(n, _, _, ops) => check_layer(n, ops)?
     TestItem(n, inputs, body) => {
-      Checking.enter(Spot { ..nowhere(), is_test: true })
+      Checking.begin(Spot { ..nowhere(), is_test: true })
       let typed = typed_names(names, inputs, [], n.span)?
       let params = for p in typed with out = [] { out.push(TInput { id: bind(p.name, p.ty), ty: p.ty }) }
       let test_body = expect(body, TyUnit)?
-      let next = TTest { name: n.name, span: n.span, params, body: test_body }
-      Passed(Program { ..program, tests: program.tests.push(next) })
+      TypedTest(TTest { name: n.name, span: n.span, params, body: test_body, vars: Checking.vars() })
     }
-    _ => Passed(program)
+    _ => Settled
   }
 }
 
@@ -344,7 +391,7 @@ fn check_main(f: Func, sig: Sig) fails Diag {
   }
 }
 
-fn check_layer(n: Named, ops: List<Func>, program: Program) -> Outcome needs Checking fails Diag {
+fn check_layer(n: Named, ops: List<Func>) -> Outcome needs Checking fails Diag {
   let names = Checking.names()
   let head = must(names.layers.lookup(n.name))
   let wanted = must(names.services.lookup(head.implements))
@@ -368,14 +415,13 @@ fn check_layer(n: Named, ops: List<Func>, program: Program) -> Outcome needs Che
     if f.uses != [] || f.pre != [] || f.post != [] {
       fail oops("invalid_layer", f.span, "a layer's operations cannot have `needs` or contracts yet")
     }
-    Checking.enter(Spot { ..nowhere(), failure: sig.failure, in_layer: true })
+    Checking.begin(Spot { ..nowhere(), failure: sig.failure, in_layer: true })
     Checking.set_locals(for i in 0..head.state.len() with all = [] {
       all.push(Local { name: head.state[i].name, slot: StateSlot(i), ty: head.state[i].ty })
     })
     out.push(check_function(f, sig)?)
   }
-  let done = Layer { implements: head.implements, state: head.state, ops: typed }
-  Passed(Program { ..program, layers: program.layers.put(n.name, done) })
+  TypedLayer(n.name, Layer { implements: head.implements, state: head.state, ops: typed })
 }
 
 fn check_function(f: Func, sig: Sig) -> TFunc needs Checking fails Diag {
@@ -391,7 +437,7 @@ fn check_function(f: Func, sig: Sig) -> TFunc needs Checking fails Diag {
   Checking.enter(place)
   Checking.set_locals(inner)
   let body = expect(must(f.body), sig.ret)?
-  TFunc { sig, params, result, pre, post, body }
+  TFunc { sig, params, result, pre, post, body, vars: Checking.vars() }
 }
 
 fn bind(name: Str, ty: Ty) -> Int needs Checking {
@@ -525,6 +571,9 @@ fn fallible(e: Expr) -> Fallible needs Checking fails Diag {
 
 fn can_fail(with_type: Ty, at: Span) needs Checking fails Diag {
   let here = Checking.here()
+  if here.is_apart {
+    fail oops("impure_parallel", at, "a pass of a `parallel for` cannot fail; return the failure as a value")
+  }
   if here.is_contract {
     fail oops("impure_contract", at, "a contract cannot fail; handle this with `catch { .. }`")
   }
@@ -552,6 +601,10 @@ fn is_provided(name: Str) -> Bool needs Checking {
 fn use_service(name: Str, at: Span) needs Checking fails Diag {
   let here = Checking.here()
   if !is_provided(name) {
+    if here.is_apart {
+      let help = "return a value from each pass, and use `${name}` after the loop"
+      fail oops_help("impure_parallel", at, "a pass of a `parallel for` cannot use `${name}` from outside it", help)
+    }
     if here.is_contract { fail oops("impure_contract", at, "a contract cannot use `${name}`") }
     if here.uses.contains(name) {
       Checking.note_use(name)
@@ -674,6 +727,7 @@ fn infer_any(e: Expr) -> TExpr needs Checking fails Diag {
     AProvide(name, args, body) => infer_provide(at, name, args, body)?
     AnAssert(cond) => typed(at, TyUnit, KAssert(expect(cond, TyBool)?))
     ABecome(field, value) => {
+      if Checking.here().is_apart { fail oops("impure_parallel", at, "a pass of a `parallel for` cannot change `${field}`") }
       let i = state_index(Checking.locals(), field)
       if i < 0 { fail oops("unknown_name", at, "there is no layer state `${field}` to change here") }
       typed(at, TyUnit, KBecome(i, expect(value, Checking.locals()[i].ty)?))
@@ -760,7 +814,10 @@ fn infer_struct(at: Span, name: Str, base: Option<Expr>, fields: List<FieldValue
     out.push(TField { index: i, value: expect(f.value, subst(decl.variants[0].fields[i], by))? })
   }
   let rest = match base {
-    Some(b) => Some(expect(b, ty)?)
+    Some(b) => {
+      let kept = for i in 0..labels.len() with kept = [] { if sets(out, i) { kept } else { kept.push(i) } }
+      Some(TBase { value: expect(b, ty)?, fields: kept })
+    }
     None => {
       let missing = for i in 0..labels.len() with missing = [] {
         if sets(out, i) { missing } else { missing.push("`${labels[i]}`") }
@@ -891,7 +948,18 @@ fn infer_loop(at: Span, l: Loop) -> TExpr needs Checking fails Diag {
     None => None
   }
   let outer = Checking.locals()
-  match l.acc {
+  if l.apart {
+    let place = Checking.here()
+    let provided = Checking.provided()
+    Checking.restrict(Spot { ..place, is_apart: true })
+    Checking.set_provided([])
+    let id = bind(l.name, item)
+    let body = infer(l.body)?
+    Checking.restrict(place)
+    Checking.set_provided(provided)
+    Checking.set_locals(outer)
+    typed(at, TyList(body.ty), KLoop(TLoop { id, iter, end, acc: None, body, apart: true }))
+  } else { match l.acc {
     Some(a) => {
       let ty = match a.ty {
         Some(t) => local_type(t)?
@@ -902,15 +970,15 @@ fn infer_loop(at: Span, l: Loop) -> TExpr needs Checking fails Diag {
       let acc = TAcc { id: bind(a.name, ty), init }
       let body = expect(l.body, ty)?
       Checking.set_locals(outer)
-      typed(at, ty, KLoop(TLoop { id, iter, end, acc: Some(acc), body }))
+      typed(at, ty, KLoop(TLoop { id, iter, end, acc: Some(acc), body, apart: false }))
     }
     None => {
       let id = bind(l.name, item)
       let body = expect(l.body, TyUnit)?
       Checking.set_locals(outer)
-      typed(at, TyUnit, KLoop(TLoop { id, iter, end, acc: None, body }))
+      typed(at, TyUnit, KLoop(TLoop { id, iter, end, acc: None, body, apart: false }))
     }
-  }
+  } }
 }
 
 fn infer_provide(at: Span, name: Str, args: List<Expr>, body: Expr) -> TExpr needs Checking fails Diag {

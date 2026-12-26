@@ -9,8 +9,8 @@
 // Kinds: 0 Int, 1 Bool, 2 Unit, 3 Str, 4 List, 5 data, 6 Map, 7 Bytes.
 //
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
-// 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 scratch, 128..
-// services, 1024.. output, 9216.. input.
+// 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 and 124 scratch,
+// 125 set in a process that helps with a `parallel for`, 128.. services, 1024.. output, 9216.. input.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -151,7 +151,8 @@ fn rt_edit(p: Int) -> Int {
     for i in 0..n {
       let x = rt_load(p + i * 8 + 24)
       rt_store(q + i * 8 + 24, x)
-      if rt_boxed(rt_load(types + i * 8)) { let _ = rt_keep(x) }
+      // A field whose last reader took it is empty, and about to be replaced.
+      if x != 0 && rt_boxed(rt_load(types + i * 8)) { let _ = rt_keep(x) }
     }
     rt_rel(p)
     q
@@ -163,6 +164,16 @@ fn rt_take_value(p: Int, offset: Int) -> Int {
   let x = rt_keep(rt_load(p + offset))
   rt_rel(p)
   x
+}
+// Nothing reads this field again, so it moves out if the object has one owner.
+fn rt_take_field(p: Int, offset: Int) -> Int {
+  let x = rt_load(p + offset)
+  if rt_load(p) == 1 {
+    rt_store(p + offset, 0)
+    x
+  } else {
+    rt_keep(x)
+  }
 }
 fn rt_take_word(p: Int, offset: Int) -> Int {
   let x = rt_load(p + offset)
@@ -434,7 +445,9 @@ fn rt_exit(code: Int) {
   let _ = rt_syscall(231, code, 0, 0, 0, 0, 0)
 }
 
-fn rt_complain(s: Int) { let _ = rt_write(2, s + 32, rt_load(s + 16)) }
+// A process that helps with a `parallel for` stops in silence. The first process then repeats its work, so what gets
+// reported is always the first mistake in order.
+fn rt_complain(s: Int) { if rt_load(rt_global(125)) == 0 { let _ = rt_write(2, s + 32, rt_load(s + 16)) } }
 
 fn rt_die(message: Int) {
   rt_flush()
@@ -693,6 +706,46 @@ fn rt_push_all(b: Int, more: Int) -> Int {
 }
 fn rt_push_text(b: Int, more: Int) -> Int { rt_push_all(b, more) }
 
+fn rt_in_bytes(b: Int, from: Int, to: Int, where_text: Int) {
+  if from < 0 || to < from || to > rt_load(b + 16) { rt_stop(rt_ptr("these bytes are outside the buffer"), where_text) }
+}
+fn rt_number_at(b: Int, i: Int, width: Int) -> Int {
+  rt_in_bytes(b, i, i + width, rt_ptr("a call to `number_at`"))
+  let n = rt_get_bytes(b + i + 32, width, 0)
+  rt_rel(b)
+  n
+}
+fn rt_get_bytes(at: Int, width: Int, n: Int) -> Int {
+  if width <= 0 { n } else { rt_get_bytes(at, width - 1, bit_or(rt_shl(n, 8), rt_load_byte(at + width - 1))) }
+}
+fn rt_copy_text(b: Int, from: Int, to: Int) -> Int {
+  rt_in_bytes(b, from, to, rt_ptr("a call to `copy_text`"))
+  let s = rt_text(b + from + 32, to - from)
+  rt_rel(b)
+  s
+}
+fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
+  rt_in_bytes(b, from, to, rt_ptr("a call to `copy_bytes`"))
+  let s = rt_copy_text(b, from, to)
+  rt_store(s + 8, t)
+  s
+}
+fn rt_digest(b: Int, seed: Int) -> Int {
+  let n = rt_load(b + 16)
+  let h = rt_digest_from(b + 32, n, seed * 5545529020109919103 + n) * 2207594729465964107
+  rt_rel(b)
+  bit_xor(h, rt_shr(h, 32))
+}
+fn rt_digest_from(at: Int, n: Int, h: Int) -> Int {
+  if n <= 0 {
+    h
+  } else {
+    let x = (if n >= 8 { rt_load(at) } else { rt_get_bytes(at, n, 0) }) * 5545529020109919103
+    let next = bit_xor(bit_xor(h, x), rt_shr(x, 32)) * 5970901372927662009
+    rt_digest_from(at + 8, n - 8, bit_xor(next, rt_shr(next, 29)))
+  }
+}
+
 fn rt_shift_left(n: Int, by: Int) -> Int { if by < 0 || by > 63 { 0 } else { rt_shl(n, by) } }
 fn rt_shift_right(n: Int, by: Int) -> Int { if by < 0 || by > 63 { 0 } else { rt_shr(n, by) } }
 
@@ -906,6 +959,11 @@ fn host_Files_read(path: Int, t: Int, e: Int) -> Int fails Int {
   rt_rel(path)
   out
 }
+fn host_Files_read_bytes(path: Int, t: Int, e: Int) -> Int fails Int {
+  let out = host_Files_read(path, t, e)?
+  rt_store(out + 8, t)
+  out
+}
 fn rt_read_all(f: Int, b: Int) -> Int {
   let n = rt_load(b + 16)
   let got = rt_syscall(0, f, b + n + 32, rt_load(b + 24) - n, 0, 0, 0)
@@ -938,6 +996,29 @@ fn host_Files_write_program(path: Int, code: Int, t: Int, e: Int) -> Int fails I
   let _ = rt_syscall(268, -100, path + 32, 493, 0, 0, 0)
   rt_rel(path)
   0
+}
+fn host_Files_replace(path: Int, data: Int, t: Int, e: Int) -> Int fails Int {
+  rt_make_folders(path, 1)
+  let _ = rt_syscall(318, rt_global(123), 8, 0, 0, 0, 0)
+  let draft = rt_letters(rt_say(rt_say(rt_text(0, 0), path), rt_ptr(".")), rt_load(rt_global(123)), 8)
+  let saved = rt_save(draft, data, 438)
+  let done = if saved < 0 { saved } else { rt_syscall(264, -100, draft + 32, -100, path + 32, 0, 0) }
+  if done < 0 { let _ = rt_unlink(draft) }
+  rt_rel(draft)
+  if done < 0 { fail rt_file_error(path, done, e) }
+  rt_rel(path)
+  0
+}
+// Creates the folders on the way to a file, from byte `i` of its path on.
+fn rt_make_folders(path: Int, i: Int) {
+  let n = rt_load(path + 16)
+  let end = rt_line_byte(path + 32, i, if i > n { i } else { n }, 47)
+  if end < n {
+    let folder = rt_text(path + 32, end)
+    let _ = rt_syscall(258, -100, folder + 32, 511, 0, 0, 0)
+    rt_rel(folder)
+    rt_make_folders(path, end + 1)
+  }
 }
 fn rt_unlink(path: Int) -> Int {
   let done = rt_syscall(263, -100, path + 32, 0, 0, 0, 0)
@@ -1034,6 +1115,12 @@ fn rt_starts(at: Int, prefix: Int) -> Bool {
   let c = rt_load_byte(prefix)
   if c == 0 { true } else if rt_load_byte(at) == c { rt_starts(at + 1, prefix + 1) } else { false }
 }
+fn host_Process_variable(name: Int, t: Int) -> Int {
+  let wanted = rt_say(name, rt_ptr("="))
+  let found = rt_variable(rt_environment(), wanted)
+  rt_rel(wanted)
+  if found == 0 { rt_none(t) } else { rt_some(t, rt_text(found, rt_c_size(found, 0))) }
+}
 
 // Runs a program and waits for it. 127 means it could not start; 128 + n means signal n ended it.
 fn host_Process_run(command: Int) -> Int {
@@ -1107,5 +1194,219 @@ fn rt_letters(b: Int, random: Int, n: Int) -> Int {
   } else {
     let letter = rt_add(b, rt_ptr("abcdefghijklmnopqrstuvwxyz012345") + 32 + bit_and(random, 31), 1)
     rt_letters(letter, rt_shr(random, 5), n - 1)
+  }
+}
+
+// ---- Parallel loops ----
+//
+// A loop starts in order. When what is left looks worth it, the process copies itself: each copy does a share of the
+// passes and leaves the results in memory that it shares with the first process. Copies see every value without any
+// locks, and cannot disturb each other. Whatever a copy did not deliver, the first process does itself, in order.
+//
+// The work, in words: 0 passes, 1 the list of results, 2 a byte for each pass that is done, 3 the current pass, 4 the
+// distance to the next one, 5 when the loop started, 6 what to do next: 0 go on in order, 1 fill the gaps, 2 deliver; and
+// for a copy, 7 the memory it shares and 8 its first pass.
+
+fn rt_parallel(n: Int, t: Int) -> Int {
+  let size = if n > 0 { n } else { 0 }
+  let w = rt_alloc(72)
+  let done = rt_alloc(size + 8)
+  for i in 0..size { rt_store_byte(done + i, 0) }
+  rt_store(w, size)
+  rt_store(w + 8, rt_list(t, size, size))
+  rt_store(w + 16, done)
+  rt_store(w + 24, -1)
+  rt_store(w + 32, 1)
+  rt_store(w + 40, rt_now())
+  // A copy does not split its own loops.
+  rt_store(w + 48, rt_load(rt_global(125)))
+  w
+}
+
+// The number of the next pass to run here, or -1.
+fn rt_next_pass(w: Int) -> Int {
+  let n = rt_load(w)
+  let i = rt_load(w + 24) + rt_load(w + 32)
+  let next = rt_load(w + 48)
+  if next == 2 && i >= n { rt_deliver(w) }
+  let chosen = if next == 1 {
+    rt_gap(rt_load(w + 16), i, n)
+  } else if next == 0 && i > 0 && i < n && bit_and(i, i - 1) == 0 {
+    rt_split_work(w, i, n)
+  } else {
+    i
+  }
+  rt_store(w + 24, chosen)
+  if chosen >= n { -1 } else { chosen }
+}
+
+fn rt_gap(done: Int, i: Int, n: Int) -> Int {
+  if i < n && rt_load_byte(done + i) != 0 { rt_gap(done, i + 1, n) } else { i }
+}
+
+fn rt_end_pass(w: Int, x: Int) {
+  let i = rt_load(w + 24)
+  rt_store(rt_load(w + 8) + i * 8 + 32, x)
+  rt_store_byte(rt_load(w + 16) + i, 1)
+}
+
+fn rt_passes(w: Int) -> Int {
+  let out = rt_load(w + 8)
+  rt_give_back(rt_load(w + 16), rt_load(w) + 8)
+  rt_give_back(w, 72)
+  out
+}
+
+fn rt_now() -> Int {
+  let _ = rt_syscall(228, 1, rt_global(123), 0, 0, 0, 0)
+  rt_load(rt_global(123)) * 1000000000 + rt_load(rt_global(124))
+}
+
+fn rt_cores() -> Int {
+  let set = rt_alloc(1024)
+  let n = rt_syscall(204, 0, 1024, set, 0, 0, 0)
+  let count = for i in 0..n with count = 0 { count + rt_ones(rt_load_byte(set + i)) }
+  rt_give_back(set, 1024)
+  count
+}
+fn rt_ones(byte: Int) -> Int { if byte == 0 { 0 } else { bit_and(byte, 1) + rt_ones(byte / 2) } }
+
+// The most a copy can deliver. Only the part it uses takes up memory.
+fn rt_share() -> Int { 1073741824 }
+
+// Splits the passes from `i` on if that saves time. Returns the next pass for this process.
+fn rt_split_work(w: Int, i: Int, n: Int) -> Int {
+  let left = (rt_now() - rt_load(w + 40)) / i * (n - i)
+  if left < 2000000 {
+    i
+  } else {
+    let useful = rt_least(left / 500000, n - i)
+    let copies = rt_least(rt_cores(), useful)
+    // Addresses for the results, which no other memory may take.
+    let shared = if copies < 2 { -1 } else { rt_syscall(9, 0, copies * rt_share(), 0, 16418, -1, 0) }
+    if shared < 0 {
+      rt_store(w + 48, 1)
+      i
+    } else {
+      rt_copies(w, i, n, copies, shared, rt_alloc(copies * 16), 0)
+    }
+  }
+}
+fn rt_least(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+// Starts the copies from `c` on, and then waits for all of them. `started` holds the process and the file of each.
+fn rt_copies(w: Int, i: Int, n: Int, copies: Int, shared: Int, started: Int, c: Int) -> Int {
+  if c == copies {
+    for c in 0..copies { rt_receive(w, i + c, copies, shared + c * rt_share(), started + c * 16) }
+    rt_give_back(started, copies * 16)
+    rt_store(w + 48, 1)
+    rt_gap(rt_load(w + 16), i, n)
+  } else {
+    let file = rt_syscall(319, rt_ptr("agua") + 32, 0, 0, 0, 0, 0)
+    let sized = if file < 0 { file } else { rt_syscall(77, file, rt_share(), 0, 0, 0, 0) }
+    let child = if sized < 0 { -1 } else { rt_syscall(56, 17, 0, 0, 0, 0, 0) }
+    if child == 0 {
+      let memory = shared + c * rt_share()
+      if rt_syscall(9, memory, rt_share(), 3, 17, file, 0) != memory { rt_quit(1) }
+      rt_store(rt_global(125), 1)
+      rt_store(rt_global(6), 0)
+      rt_store(w + 32, copies)
+      rt_store(w + 48, 2)
+      rt_store(w + 56, memory)
+      rt_store(w + 64, i + c)
+      i + c
+    } else {
+      rt_store(started + c * 16, child)
+      rt_store(started + c * 16 + 8, file)
+      rt_copies(w, i, n, copies, shared, started, c + 1)
+    }
+  }
+}
+fn rt_quit(code: Int) { let _ = rt_syscall(231, code, 0, 0, 0, 0, 0) }
+
+// Takes the results of a copy, if it finished. From here on its memory belongs to this process alone.
+fn rt_receive(w: Int, first: Int, step: Int, memory: Int, started: Int) {
+  let child = rt_load(started)
+  let file = rt_load(started + 8)
+  if child > 0 && rt_wait(child) == 0 && rt_syscall(9, memory, rt_share(), 3, 18, file, 0) == memory {
+    rt_store(w + 32, step)
+    rt_store(w + 24, first)
+    rt_receive_from(w, memory + 8)
+    rt_store(w + 32, 1)
+  }
+  if file >= 0 { rt_close(file) }
+}
+fn rt_receive_from(w: Int, at: Int) {
+  let i = rt_load(w + 24)
+  if i < rt_load(w) {
+    rt_end_pass(w, rt_load(at))
+    rt_store(w + 24, i + rt_load(w + 32))
+    rt_receive_from(w, at + 8)
+  }
+}
+
+// The end of a copy: moves its results to the memory it shares.
+fn rt_deliver(w: Int) {
+  let memory = rt_load(w + 56)
+  let first = rt_load(w + 64)
+  let step = rt_load(w + 32)
+  let results = rt_load(w + 8)
+  let t = rt_load(rt_load(results + 8) + 8)
+  let count = (rt_load(w) - first + step - 1) / step
+  let end = memory + rt_share()
+  rt_store(rt_global(2), memory + 8 + count * 8)
+  rt_store(rt_global(3), end)
+  for c in 0..113 { rt_store(rt_global(8) + c * 8, 0) }
+  for k in 0..count {
+    rt_store(memory + 8 + k * 8, rt_carry(rt_load(results + (first + k * step) * 8 + 32), t, 0))
+  }
+  // Running out of room would have moved the end.
+  rt_quit(if rt_load(rt_global(3)) == end { 0 } else { 1 })
+}
+
+// Copies a value to newly allocated memory. The old object then points to the new one, so shared parts stay shared.
+// A value nested too deeply for the stack is left to the first process, which has no need to copy it.
+fn rt_carry(p: Int, t: Int, depth: Int) -> Int {
+  if !rt_boxed(t) || rt_load(p) < 0 {
+    p
+  } else if rt_load(p) == 0 {
+    rt_keep(rt_load(p + 8))
+  } else {
+    let own = rt_load(p + 8)
+    let q = rt_carried(p, own, rt_load(own), depth + 1)
+    rt_store(p, 0)
+    rt_store(p + 8, q)
+    q
+  }
+}
+fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
+  if depth > 4000 { rt_quit(1) }
+  let n = rt_load(p + 16)
+  if kind == 5 {
+    let v = rt_variant(p, t)
+    let types = rt_load(v + 24)
+    let q = rt_data(rt_load(v + 8), t, n)
+    for i in 0..rt_load(v + 8) { rt_store(q + i * 8 + 24, rt_carry(rt_load(p + i * 8 + 24), rt_load(types + i * 8), depth)) }
+    q
+  } else if kind == 4 {
+    let q = rt_list(t, n, n)
+    for i in 0..n { rt_store(q + i * 8 + 32, rt_carry(rt_load(p + i * 8 + 32), rt_load(t + 8), depth)) }
+    q
+  } else if kind == 6 {
+    let room = rt_load(p + 24)
+    let q = rt_new_map(t, room)
+    rt_store(q + 16, n)
+    rt_copy(rt_load(q + 48), rt_load(p + 48), room * 16)
+    for i in 0..n {
+      let from = rt_load(p + 32) + i * 16
+      let to = rt_load(q + 32) + i * 16
+      rt_store(to, rt_carry(rt_load(from), rt_load(t + 8), depth))
+      rt_store(to + 8, rt_carry(rt_load(from + 8), rt_load(t + 16), depth))
+    }
+    q
+  } else {
+    let q = rt_text(p + 32, n)
+    rt_store(q + 8, t)
+    q
   }
 }

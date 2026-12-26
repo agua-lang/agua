@@ -54,11 +54,12 @@ build/agua test examples/bank.agua
 | `agua build FILE --target linux-arm64` | Builds for another machine, or `linux-x64` |
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 
-`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program.
+`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program. Native builds use all cores and keep what
+they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to nothing to turn this off.
 
 The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua
 takes from [Alien](https://github.com/alienlang/alien) and [Blood](https://github.com/anomalyco/blood), and why. The [roadmap](docs/roadmap.md)
-covers hot reloading, WebAssembly, the web and mobile, and [processes](docs/processes.md) describes the planned
+covers hot reloading, WebAssembly, the web, mobile and packages, and [processes](docs/processes.md) describes the planned
 concurrency model.
 
 ## Work on the compiler

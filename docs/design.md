@@ -8,7 +8,7 @@ are combined.
 **Memory needs no collector and no ownership rules.** A value can only refer to values that already existed, so values
 never form a cycle. Reference counting therefore frees everything. The compiler moves a value at its last use, and the
 runtime edits a list, text or struct in place when it has one owner. `for x in xs with out = [] { out.push(x) }` takes
-linear time.
+linear time. A field moves out of a struct in the same way, so `State { ..s, xs: s.xs.push(x) }` edits the list in place.
 
 **Contracts can be searched without setup.** A function without `needs` cannot touch the outside world. The compiler can
 build inputs from the parameter types and call it thousands of times. Any broken promise is a real bug, with an input
@@ -48,6 +48,24 @@ lookups succeed, and tries numbers and texts that appear in the program, which r
 
 A run counts only if it reaches the `ensures`. Inputs that break `requires` or end in a failure do not count, and a
 contract no input could reach is reported as failing.
+
+## How builds are cached
+
+A build is split into units: one function, layer or test each. A unit's key is a digest of everything its code depends
+on: its own text, what the names in it declare, the target, the services provided, the embedded files, and the compiler
+itself. It leaves out the line a unit is on, so moving a function does not compile it again. A name that is only
+mentioned in a comment counts too, which at worst compiles something once too often.
+
+Units found in the cache are neither checked nor compiled. The rest are compiled with `parallel for`, and the linker puts
+all of them together, so a cached build writes the same bytes as one from scratch. There is one cache file for each
+program and target, in `~/.cache/agua` or the folder in `AGUA_CACHE`. `AGUA_CACHE=` turns it off.
+
+## How `parallel for` runs
+
+The first process starts the passes in order. When enough work is left to be worth it, it forks copies of itself, which
+share all values without copying them and hand their results back through shared memory. The first process repeats, in
+order, whatever a copy did not deliver, for example because of a mistake. So splitting changes neither the result nor
+which mistake is reported. Programs built through clang run the loop in order.
 
 ## What is missing
 

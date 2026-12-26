@@ -1,8 +1,8 @@
 # Language guide
 
 A program is one file, or a folder of `.agua` files that share their names. It holds functions, types, services, layers
-and tests, in any order. Types and variants start with a
-capital letter; everything else starts lowercase. A new line ends a statement, and `;` does too.
+and tests, in any order. Types and variants start with a capital letter; everything else starts lowercase. A new line
+ends a statement, and `;` does too.
 
 ## Values
 
@@ -63,6 +63,14 @@ for line in lines { Console.print(line) }
 let sum = for n in 1..11 with sum = 0 { sum + n }   // 55; the end is not included
 ```
 
+`parallel for` returns the list of what its passes return, in order. Native programs spread long loops over the cores;
+the result is the same either way. A pass sees only values from outside the loop: it cannot use services from outside,
+`fail` or `become`. If several passes have a mistake, the first one in order is reported.
+
+```rust
+let sizes = parallel for path in paths { measure(path) }
+```
+
 ## Failures
 
 `fails E` says how a function can fail. `fail` ends it. Every call that can fail must say what happens then: `?` passes
@@ -97,9 +105,11 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | Service | Operations |
 |---|---|
 | `Console` | `print(line)`, `print_error(line)`, `read_line() -> Option<Str>` |
-| `Files` | `read(path) -> Str`, `write(path, text)`, `write_program(path, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
+| `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
 | `Clock` | `now_ms() -> Int` |
-| `Process` | `args() -> List<Str>`, `run(command) -> Int`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+| `Process` | `args() -> List<Str>`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+
+`Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
 
 You can declare your own with `service`. A `layer` implements a service, and `provide` puts it in place for a block. A
 layer can hold state, which `become` replaces and the block can read.
@@ -139,7 +149,8 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 | Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)` |
 | Maps | `put(key, value)`, `lookup(key) -> Option`, `has(key)`, `keys` |
 | Options | `or(default)` |
-| Bytes | `push_bytes(value, width)`, `set_bytes(index, value, width)`, `push_text`, `push_all`, `byte_count`, `byte_at(index)` |
+| Bytes | `push_bytes(value, width)`, `set_bytes(index, value, width)`, `push_text`, `push_all`, `byte_count`, `byte_at(index)`, `number_at(index, width)`, `copy_bytes(from, to)`, `copy_text(from, to)`, `digest(seed) -> Int` |
 | Bits of an `Int` | `bit_and`, `bit_or`, `bit_xor`, `shift_left`, `shift_right`, which fills with zeros |
 
-Numbers in `Bytes` are written lowest byte first, `width` bytes wide.
+Numbers in `Bytes` are written lowest byte first, `width` bytes wide. `digest` tells different data apart, but does not
+resist someone who looks for two that match.

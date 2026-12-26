@@ -19,6 +19,14 @@ fn main() needs Console, Files, Process, Clock fails Bad {
   Files.write("${d}/b", "") catch { _ => () }
   Files.write("${d}/a", "") catch { _ => () }
   Console.print("${Files.list(d) catch { _ => [] }} ${Process.run(["rm", "-r", d])} ${Process.run(["nope"])} ${Process.run(["sh", "-c", "kill -9 \$\$"])} ${Process.run(["sh", "-c", "exit 3"])}")
+  let folder = Process.temp_dir()
+  let deep = "${folder}/one/two/file"
+  Files.replace(deep, empty_bytes().push_text("kept é").push_bytes(0, 2)) catch { e => Console.print("${e}") }
+  let data = Files.read_bytes(deep) catch { _ => empty_bytes() }
+  Console.print("${data.byte_count()} ${data.copy_text(0, 7)} ${data.digest(5)} ${data.copy_bytes(0, 3).digest(-1)}")
+  Console.print("${Process.run(["rm", "-r", folder])}")
+  Files.replace("/proc/nope/file", data) catch { NotFound(p) => Console.print(p), _ => Console.print("other") }
+  Console.print("${Process.variable("AGUA_TEST_NOPE")} ${Process.variable("AGUA_CACHE") != None}")
   Console.print("${Process.args()} ${Clock.now_ms() > 1700000000000} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()}")
   Console.print_error("err")
   fail Worse(3)

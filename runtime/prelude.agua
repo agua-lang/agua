@@ -13,8 +13,11 @@ service Console {
 
 service Files {
   fn read(path: Str) -> Str fails FileError
+  fn read_bytes(path: Str) -> Bytes fails FileError
   fn write(path: Str, text: Str) fails FileError
   fn write_program(path: Str, code: Bytes) fails FileError
+  // Readers see the old file or the new one, never a part. Creates the folders it needs.
+  fn replace(path: Str, data: Bytes) fails FileError
   fn list(folder: Str) -> List<Str> fails FileError
   fn remove(path: Str) fails FileError
 }
@@ -25,6 +28,8 @@ service Clock {
 
 service Process {
   fn args() -> List<Str>
+  // An environment variable.
+  fn variable(name: Str) -> Option<Str>
   fn run(command: List<Str>) -> Int
   fn exit(code: Int)
   // "linux-x64", "linux-arm64" or "macos-arm64"
@@ -58,6 +63,11 @@ fn push_text(b: Bytes, s: Str) -> Bytes
 fn push_all(b: Bytes, more: Bytes) -> Bytes
 fn byte_count(b: Bytes) -> Int
 fn byte_at(b: Bytes, index: Int) -> Int
+fn number_at(b: Bytes, index: Int, width: Int) -> Int
+fn copy_bytes(b: Bytes, from: Int, to: Int) -> Bytes
+fn copy_text(b: Bytes, from: Int, to: Int) -> Str
+// A number that is almost certainly different for different bytes. It is not safe against someone who tries.
+fn digest(b: Bytes, seed: Int) -> Int
 
 fn bit_and(a: Int, b: Int) -> Int
 fn bit_or(a: Int, b: Int) -> Int

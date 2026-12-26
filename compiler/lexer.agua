@@ -21,26 +21,47 @@ struct Token { tok: Tok, span: Span, fresh: Bool }
 
 struct Quoted { parts: List<Part>, end: Int }
 
-fn is_keyword(word: Str) -> Bool {
-  [
-    "fn", "struct", "enum", "service", "layer", "test", "let", "if", "else", "match", "for", "in", "with", "needs",
-    "fails", "requires", "ensures", "where", "fail", "catch", "provide", "assert", "become", "true", "false",
-  ].contains(word)
-}
-
-fn sign_at(text: Str, i: Int) -> Option<Str> {
-  let two = ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "++", ".."]
-  let one = [
-    "+", "-", "*", "/", "%", "<", ">", "=", "!", "(", ")", "{", "}", "[", "]", ",", ":", ".", "?", ";",
-  ]
-  match first_at(text, i, two) {
-    None => first_at(text, i, one)
-    found => found
+// Grouped by length, so most words need only a few comparisons.
+fn is_keyword(w: Str) -> Bool {
+  match w.size() {
+    2 => w == "fn" || w == "if" || w == "in"
+    3 => w == "let" || w == "for"
+    4 => w == "enum" || w == "test" || w == "else" || w == "with" || w == "fail" || w == "true"
+    5 => w == "layer" || w == "match" || w == "needs" || w == "fails" || w == "where" || w == "catch" || w == "false"
+    6 => w == "struct" || w == "assert" || w == "become"
+    7 => w == "service" || w == "ensures" || w == "provide"
+    8 => w == "requires" || w == "parallel"
+    _ => false
   }
 }
 
-fn first_at(text: Str, i: Int, signs: List<Str>) -> Option<Str> {
-  for s in signs with found = None { if found == None && text.has_at(i, s) { Some(s) } else { found } }
+fn sign_at(text: Str, i: Int) -> Option<Str> {
+  let next = if i + 1 < text.size() { text.byte(i + 1) } else { 0 }
+  match text.byte(i) {
+    33 => Some(if next == 61 { "!=" } else { "!" })
+    37 => Some("%")
+    38 => if next == 38 { Some("&&") } else { None }
+    40 => Some("(")
+    41 => Some(")")
+    42 => Some("*")
+    43 => Some(if next == 43 { "++" } else { "+" })
+    44 => Some(",")
+    45 => Some(if next == 62 { "->" } else { "-" })
+    46 => Some(if next == 46 { ".." } else { "." })
+    47 => Some("/")
+    58 => Some(":")
+    59 => Some(";")
+    60 => Some(if next == 61 { "<=" } else { "<" })
+    61 => Some(if next == 61 { "==" } else if next == 62 { "=>" } else { "=" })
+    62 => Some(if next == 61 { ">=" } else { ">" })
+    63 => Some("?")
+    91 => Some("[")
+    93 => Some("]")
+    123 => Some("{")
+    124 => if next == 124 { Some("||") } else { None }
+    125 => Some("}")
+    _ => None
+  }
 }
 
 fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
@@ -142,9 +163,15 @@ fn string_from(text: Str, base: Int, open: Int, i: Int, parts: List<Part>, so_fa
     let end = code_end(text, base, open, i + 2, 1)?
     string_from(text, base, open, end, with_text(parts, so_far).push(PartCode(i + 2, end - 1)), "")?
   } else {
-    let end = char_end(text, i)
+    let end = plain_end(text, i + 1)
     string_from(text, base, open, end, parts, so_far ++ text.slice(i, end))?
   }
+}
+
+// Where the next character is that can mean something in a string.
+fn plain_end(text: Str, i: Int) -> Int {
+  let c = if i < text.size() { text.byte(i) } else { 10 }
+  if c == 10 || c == 34 || c == 36 || c == 92 { i } else { plain_end(text, i + 1) }
 }
 
 fn with_text(parts: List<Part>, text: Str) -> List<Part> {

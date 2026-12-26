@@ -9,23 +9,24 @@ phones.
 On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler, an assembler or a linker. Measured on a
 16-core x86-64 machine, against the same programs built through clang 18 with `--optimize`:
 
-| Build | Native | Through clang |
-|---|---|---|
-| `hello` | 12 ms | 80 ms |
-| The compiler | 0.23 s | 4.3 s |
+| Build | Nothing cached | One function edited | All cached | Through clang |
+|---|---|---|---|---|
+| `hello` | 6.6 ms | | 6.2 ms | 78 ms |
+| The compiler, 7,000 lines | 51 ms | 39 ms | 37 ms | 4.5 s |
 
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
-| `hello` | 4,456 bytes | 5,168 bytes | 10,096 bytes |
-| The compiler | 453,784 bytes | 492,460 bytes | 560,312 bytes |
+| `hello` | 4,475 bytes | 5,184 bytes | 10,096 bytes |
+| The compiler | 523,361 bytes | 563,916 bytes | 644,360 bytes |
 
-Programs built natively run slower than clang's: the compiler takes 1.3 times as long, and loops over lists or programs
+Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
 
-- **Faster small builds.** Most of the 12 ms for `hello` goes to checking the runtime again. Its pieces should be cached.
+- **Faster small builds.** Every build still reads and parses the whole program and the runtime. That is about 5 of the
+  6 ms for `hello`, and 14 of the 37 ms for the compiler.
 - **macOS**, which needs another file format and a signature. It goes through clang for now.
 - **`agua test`**, whose search is still C, and then removing the C runtime and clang.
 - **Faster code**: values in registers instead of memory, and fewer changes to owner counts.
@@ -61,18 +62,19 @@ for races.
 
 ## 4. Caching and parallel builds, after Bazel
 
-The compiler already turns each function, type and constant into a relocatable piece on its own, and the linker places
-the pieces. Caching and parallel compiling are not built yet. A piece should depend only on its own typed source, the
-signatures and types it mentions, the target and the compiler version. The hash of those inputs is its key.
+On one machine this works. Each function, layer and test is checked and compiled on its own, on all cores, and kept in a
+local cache. An edit compiles again only what it touched, and callers only when a signature changed. The
+[design notes](design.md#how-builds-are-cached) say what a cached unit depends on. Still to build:
 
-- **Local cache:** an edit recompiles the functions it touched, and callers only when a signature changed.
-- **Parallel:** independent pieces compile on all cores with `parallel for`.
-- **Remote cache:** machines share pieces by key, so a branch another machine built only needs linking.
-- **Remote execution:** a function compiles faster than a network round trip, so only batches of pieces and searches by
-  `agua test` are worth sending. A contract's result can be cached too, since the search is deterministic.
+- **Cached parsing**, which is now the largest part of a small build.
+- **Cached checks:** `agua check` takes 20 ms for the compiler and does not use the cache yet. A contract's result can be
+  cached too, since the search is deterministic.
+- **Remote cache:** machines share units by key, so a branch another machine built only needs linking. Keys need a
+  cryptographic hash first, because today's digest does not resist someone who looks for collisions.
+- **Remote execution:** a function compiles faster than a network round trip, so only batches of units and searches by
+  `agua test` are worth sending.
 
-**Done when** a build after a one-function edit compiles only what depends on that edit, and two machines produce the
-same bytes.
+**Done when** two machines share a cache and produce the same bytes.
 
 ## 5. The web and phones
 
@@ -80,5 +82,25 @@ same bytes.
   from state to a view, so reloading applies to it unchanged.
 - **Agua's own site** is the first real project for this target, written in Agua.
 - **Phones, while developing:** the same WebAssembly inside a web view, reloaded over the network.
-- **Phones, when shipping:** native ARM64 code. Apple does not
-  let ordinary apps generate machine code while they run, so iOS needs code compiled ahead of time.
+- **Phones, when shipping:** native ARM64 code. Apple does not let ordinary apps generate machine code while they run, so
+  iOS needs code compiled ahead of time.
+
+## 6. Packages
+
+One central registry, so that there is one place to look and one way to publish. Its server is Agua compiled to
+WebAssembly on Cloudflare Workers, with package files in R2 and the index in D1. It therefore needs the WebAssembly
+backend first, and is the first real server written in Agua.
+
+- **The server only stores and serves.** A published version never changes and is named by the hash of its contents.
+  Choosing versions happens in the compiler, so a build works offline once its packages are there.
+- **A lockfile** records the hash of every package, so two machines build the same program.
+- **Packages have no hidden effects.** A package reaches the outside world only through `needs`, and the program lists the
+  services each package may use, as Blood does. An update that starts to need `Files` does not build until someone allows
+  it.
+- **Nothing runs on install.** A package is source code and never a script.
+- **Compatibility is checked.** Signatures say what a caller relies on, so the registry can refuse a minor version that
+  removes a function, adds a failure or asks for more in `requires`.
+
+This needs modules first: today all files of a program share one set of names.
+
+**Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.

@@ -1,12 +1,12 @@
-// Turns a checked program into machine code, one piece at a time, and links the pieces into an executable.
+// Turns checked functions into machine code, one piece at a time, and links the pieces into an executable.
 //
 // The value of an expression ends up in register 0. A heap value there has an owner: whoever takes the value must store
 // it, pass it on or release it. Values that wait for others are in slots of the frame, and `held` lists the slots that
 // own something, so leaving early can release them.
 
 // What every piece may read. `layered` holds the services that some layer in the program provides; operations of the
-// others go straight to the runtime.
-struct Whole { target: Str, program: Program, source: Source, last: Map<Int, Bool>, layered: Map<Str, Bool> }
+// others go straight to the runtime. `items` holds the functions and layers.
+struct Whole { target: Str, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool> }
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
 
@@ -28,6 +28,8 @@ service Gen {
   fn is_raw() -> Bool
   fn origin() -> Int
   fn can_fail() -> Bool
+  fn vars() -> List<Option<Ty>>
+  fn is_last(mention: Int) -> Bool
 
   fn new_slot() -> Int
   fn depth() -> Int
@@ -62,6 +64,7 @@ service Gen {
 
 layer Generator(
   w: Whole, by: Map<Str, Ty>, self_call: Option<Own>, raw: Bool, line: Int, fallible: Bool,
+  known: List<Option<Ty>>, last: Map<Int, Bool>,
   next: Int, most: Int, outgoing: Int, vars: Map<Int, Int>, holds: List<Hold>, region: Int, regions: Int,
   cold: List<Cold>, exits: Map<List<Hold>, Int>, replaced: Option<Int>, provided_states: List<State>,
 ) for Gen {
@@ -71,6 +74,8 @@ layer Generator(
   fn is_raw() -> Bool { raw }
   fn origin() -> Int { line }
   fn can_fail() -> Bool { fallible }
+  fn vars() -> List<Option<Ty>> { known }
+  fn is_last(mention: Int) -> Bool { last.has(mention) }
 
   fn new_slot() -> Int {
     become next = next + 1
@@ -127,7 +132,7 @@ fn raw(name: Str) -> Key { FuncKeyOf(name, []) }
 
 // ---- Types and places ----
 
-fn known_type(t: Ty) -> Ty needs Gen { subst(closed(resolve(Gen.whole().program.vars, t)), Gen.types()) }
+fn known_type(t: Ty) -> Ty needs Gen { subst(closed(resolve(Gen.vars(), t)), Gen.types()) }
 
 fn known_types(ts: List<Ty>) -> List<Ty> needs Gen { for t in ts with out = [] { out.push(known_type(t)) } }
 
@@ -275,22 +280,26 @@ fn write_colds(i: Int) needs Gen, Machine {
 
 fn demands(name: Str) -> List<Str> needs Gen {
   let w = Gen.whole()
-  for e in must(w.program.funcs.lookup(name)).pre with out = [] {
-    out.push("this call breaks `${name}`'s `requires ${one_line(w.source.text, e.span.start, e.span.end)}`")
+  for at in must(w.names.sigs.lookup(name)).pre with out = [] {
+    out.push("this call breaks `${name}`'s `requires ${one_line(w.source.text, at.start, at.end)}`")
   }
 }
 
-fn generator(w: Whole, by: Map<Str, Ty>, own: Option<Own>, at: Int, fallible: Bool) -> Fresh {
-  Fresh { w, by, own, raw: at >= w.source.runtime, line: line_at(w.source.lines, at), fallible }
+fn generator(w: Whole, by: Map<Str, Ty>, own: Option<Own>, at: Int, fallible: Bool, vars: List<Option<Ty>>) -> Fresh {
+  Fresh { w, by, own, raw: at >= w.source.runtime, line: line_at(w.source.lines, at), fallible, vars, last: map() }
 }
-struct Fresh { w: Whole, by: Map<Str, Ty>, own: Option<Own>, raw: Bool, line: Int, fallible: Bool }
+struct Fresh {
+  w: Whole, by: Map<Str, Ty>, own: Option<Own>, raw: Bool, line: Int, fallible: Bool, vars: List<Option<Ty>>,
+  last: Map<Int, Bool>,
+}
 
-fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, in_layer: Bool) needs Machine {
+// Places in the code count from the line of `at`.
+fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool) needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
   let own = if f.post == [] && !in_layer { Some(Own { name, targs, params: inputs }) } else { None }
-  let g = generator(w, by, own, f.sig.span.start, f.sig.failure != None)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
+  let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
     let top = Machine.new_label()
     Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) })
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
@@ -333,9 +342,9 @@ fn receive(inputs: List<TInput>, first: Int, owned: Bool) needs Gen, Machine {
 }
 
 // Borrows its arguments and returns the number of the first false condition, or -1.
-fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: List<TExpr>, at: Int) needs Machine {
-  let g = generator(w, by, None, at, false)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
+fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: List<TExpr>, at: Int, vars: List<Option<Ty>>) needs Machine {
+  let g = generator(w, by, None, at, false, vars)
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
     Machine.open_frame(Some(raw("rt_overflow")))
     receive(inputs, 0, false)
     for i in 0..conds.len() {
@@ -356,12 +365,12 @@ fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: Lis
 fn write_where(w: Whole, t: Ty) needs Machine {
   match t {
     TyNamed(name, targs) => {
-      let decl = must(w.program.types.lookup(name))
+      let decl = must(w.names.types.lookup(name))
       let by = zip_types(decl.tparams, targs)
       let fields = subst_all(decl.variants[0].fields, by)
       let inv = must(decl.invariant)
-      let g = generator(w, by, None, inv.cond.span.start, false)
-      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
+      let g = generator(w, by, None, inv.cond.span.start, false, inv.vars)
+      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
         Machine.open_frame(Some(raw("rt_overflow")))
         for i in 0..fields.len() {
           let slot = Gen.new_slot()
@@ -380,7 +389,7 @@ fn write_where(w: Whole, t: Ty) needs Machine {
 }
 
 fn write_entry(w: Whole) needs Machine {
-  let sig = must(w.program.sigs.lookup("main"))
+  let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
   Machine.enter_program(globals_start(), 6291456)
   for name in sig.uses {
@@ -410,10 +419,10 @@ fn write_entry(w: Whole) needs Machine {
 
 // An operation of the runtime takes no layer, but may want the types of its results.
 fn write_host(w: Whole, name: Str, op: Int) needs Machine {
-  let operation = must(w.program.services.lookup(name))[op]
+  let operation = must(w.names.services.lookup(name))[op]
   let target = "host_${name}_${operation.name}"
   let n = operation.sig.params.len()
-  let more = result_types(must(w.program.sigs.lookup(target)), operation.sig, map())
+  let more = result_types(must(w.names.sigs.lookup(target)), operation.sig, map())
   for i in 0..n { Machine.copy(i, i + 1) }
   for i in 0..more.len() { Machine.address(n + i, TypeKey(more[i]), 0) }
   Machine.jump_piece(raw(target))
@@ -454,7 +463,7 @@ fn type_piece(w: Whole, t: Ty) -> Piece {
 }
 
 fn data_type_piece(w: Whole, t: Ty, name: Str, targs: List<Ty>) -> Piece {
-  let decl = must(w.program.types.lookup(name))
+  let decl = must(w.names.types.lookup(name))
   let by = zip_types(decl.tparams, targs)
   let start = word(word(no_data(), 5), decl.variants.len())
   let labels = decl.field_names.or([])
@@ -490,51 +499,69 @@ fn constant_offset(decl: TypeDecl, tag: Int) -> Int {
   }
 }
 
-fn write_code(w: Whole, key: Key) needs Machine {
-  let p = w.program
-  match key {
-    FuncKeyOf(name, targs) => write_function(w, name, must(p.funcs.lookup(name)), targs, false)
-    PreKey(name, targs) => {
-      let f = must(p.funcs.lookup(name))
-      let by = zip_types(f.sig.tparams, targs)
-      write_conditions(w, inputs_of(f, by), by, f.pre, f.sig.span.start)
+// `typed` is the item that the piece comes from.
+fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
+  match typed {
+    TypedFunction(name, f) => {
+      match key {
+        PreKey(_, targs) => {
+          let by = zip_types(f.sig.tparams, targs)
+          write_conditions(w, inputs_of(f, by), by, f.pre, f.sig.span.start, f.vars)
+        }
+        FuncKeyOf(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false)
+        _ => trap("a function has no such piece")
+      }
     }
-    WhereKey(t) => write_where(w, t)
-    LayerOpKey(name, op) => {
-      let l = must(p.layers.lookup(name))
-      write_function(w, "${name}.${must(p.services.lookup(l.implements))[op].name}", l.ops[op], [], true)
+    TypedLayer(name, l) => {
+      match key {
+        LayerOpKey(_, op) => {
+          let title = "${name}.${must(w.names.services.lookup(l.implements))[op].name}"
+          write_function(w, title, l.ops[op], [], item_start(w, name), true)
+        }
+        _ => trap("a layer has no such piece")
+      }
     }
-    HostOpKey(name, op) => write_host(w, name, op)
-    EntryKey => write_entry(w)
-    _ => Machine.release_routine(raw("rt_free"))
+    _ => {
+      match key {
+        WhereKey(t) => write_where(w, t)
+        HostOpKey(name, op) => write_host(w, name, op)
+        EntryKey => write_entry(w)
+        ReleaseKey => Machine.release_routine(raw("rt_free"))
+        _ => trap("this piece needs its item")
+      }
+    }
   }
 }
 
-fn piece(w: Whole, key: Key) -> Piece {
-  let p = w.program
-  if is_code(key) {
-    if w.target == "linux-arm64" {
-      provide Arm64(empty_bytes(), [], [], [], 0) {
-        write_code(w, key)
-        Machine.finished()
-      }
-    } else {
-      provide X64(empty_bytes(), [], [], [], 0) {
-        write_code(w, key)
-        Machine.finished()
-      }
+fn item_start(w: Whole, name: Str) -> Int { extent(must(w.items.lookup(name))).start }
+
+fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
+  if w.target == "linux-arm64" {
+    provide Arm64(empty_bytes(), [], [], [], 0) {
+      write_code(w, key, typed)
+      Machine.finished()
     }
-  } else { match key {
+  } else {
+    provide X64(empty_bytes(), [], [], [], 0) {
+      write_code(w, key, typed)
+      Machine.finished()
+    }
+  }
+}
+
+fn data_piece(w: Whole, key: Key) -> Piece {
+  match key {
     TextKey(s) => text_piece(s)
     TextsKey(all) => for s in all with out = no_data() { pointer(out, TextKey(s), 0) }
     NothingKey(t) => word(word(pointer(word(no_data(), -1), TypeKey(t), 0), 0), 0)
     TypeKey(t) => type_piece(w, t)
     LayerOpsKey(name) => {
-      for i in 0..must(p.layers.lookup(name)).ops.len() with out = no_data() { pointer(out, LayerOpKey(name, i), 0) }
+      let ops = must(w.names.services.lookup(must(w.names.layers.lookup(name)).implements))
+      for i in 0..ops.len() with out = no_data() { pointer(out, LayerOpKey(name, i), 0) }
     }
     HostOpsKey(name) => {
       let start = pointer(no_data(), HostOpsKey(name), 8)
-      for i in 0..must(p.services.lookup(name)).len() with out = start { pointer(out, HostOpKey(name, i), 0) }
+      for i in 0..must(w.names.services.lookup(name)).len() with out = start { pointer(out, HostOpKey(name, i), 0) }
     }
     PathsKey => {
       let files = w.source.files
@@ -543,12 +570,12 @@ fn piece(w: Whole, key: Key) -> Piece {
       }
     }
     _ => trap("this has no piece")
-  } }
+  }
 }
 
 // ---- Linking ----
 
-struct Placed { key: Key, piece: Piece, targets: List<Int>, is_code: Bool, line: Int }
+struct Placed { piece: Piece, targets: List<Int>, is_code: Bool, line: Int }
 
 fn is_code(key: Key) -> Bool {
   match key {
@@ -565,66 +592,19 @@ fn is_code(key: Key) -> Bool {
 
 // The line a piece starts on, which places in it are relative to.
 fn origin_of(w: Whole, key: Key) -> Int {
-  let p = w.program
   match key {
-    FuncKeyOf(name, _) => line_at(w.source.lines, must(p.funcs.lookup(name)).sig.span.start)
-    PreKey(name, _) => line_at(w.source.lines, must(p.funcs.lookup(name)).sig.span.start)
-    LayerOpKey(name, op) => line_at(w.source.lines, must(p.layers.lookup(name)).ops[op].sig.span.start)
+    FuncKeyOf(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
+    PreKey(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
+    LayerOpKey(name, _) => line_at(w.source.lines, item_start(w, name))
     WhereKey(TyNamed(name, _)) => {
-      line_at(w.source.lines, must(must(p.types.lookup(name)).invariant).cond.span.start)
+      line_at(w.source.lines, must(must(w.names.types.lookup(name)).invariant).cond.span.start)
     }
     _ => 0
   }
 }
 
-struct Found { ids: Map<Key, Int>, queue: List<Key> }
-struct Gathered { ids: Map<Key, Int>, placed: List<Placed> }
-
-// Compiles every piece the program reaches. Code that nothing refers to is never looked at.
-fn gather(w: Whole, found: Found, i: Int, placed: List<Placed>) -> Gathered {
-  if i == found.queue.len() {
-    Gathered { ids: found.ids, placed }
-  } else {
-    let key = found.queue[i]
-    let made = piece(w, key)
-    let nothing = Reaching { found, targets: [] }
-    let next = for r in made.refs with s = nothing {
-      match r.to {
-        PlaceKey => Reaching { ..s, targets: s.targets.push(-1) }
-        ServiceKey(_) => Reaching { ..s, targets: s.targets.push(-1) }
-        _ => {
-          match s.found.ids.lookup(r.to) {
-            Some(id) => Reaching { ..s, targets: s.targets.push(id) }
-            None => {
-              let id = s.found.queue.len()
-              let more = Found { ids: s.found.ids.put(r.to, id), queue: s.found.queue.push(r.to) }
-              Reaching { found: more, targets: s.targets.push(id) }
-            }
-          }
-        }
-      }
-    }
-    let one = Placed { key, piece: made, targets: next.targets, is_code: is_code(key), line: origin_of(w, key) }
-    gather(w, next.found, i + 1, placed.push(one))
-  }
-}
-struct Reaching { found: Found, targets: List<Int> }
-
-fn provided_in(e: TExpr, p: Program, seen: Map<Str, Bool>) -> Map<Str, Bool> {
-  let own = match e.kind {
-    KProvide(name, _, _) => seen.put(must(p.layers.lookup(name)).implements, true)
-    _ => seen
-  }
-  for c in children(e) with seen = own { provided_in(c, p, seen) }
-}
-
-fn link(p: Program, source: Source, target: Str) -> Bytes {
-  let in_funcs = for name in p.funcs.keys() with seen = map() { provided_in(must(p.funcs.lookup(name)).body, p, seen) }
-  let layered = for name in p.layers.keys() with seen = in_funcs {
-    for op in must(p.layers.lookup(name)).ops with seen = seen { provided_in(op.body, p, seen) }
-  }
-  let w = Whole { target, program: p, source, last: last_uses(p), layered }
-  let all = gather(w, Found { ids: map().put(EntryKey, 0), queue: [EntryKey] }, 0, []).placed
+// Lays the pieces out one after the other and fills in their references.
+fn link(all: List<Placed>, names: Names, target: Str) -> Bytes {
   // Constants first, since only they need to be aligned.
   let data = for x in all with n = 0 { if x.is_code { n } else { n + x.piece.bytes.byte_count() } }
   let base = image_start() + elf_size()
@@ -637,7 +617,7 @@ fn link(p: Program, source: Source, target: Str) -> Bytes {
       Laying { ..s, data: s.data + n, at: s.at.push(s.data) }
     }
   }
-  let services = sort_strs(p.services.keys())
+  let services = sort_strs(names.services.keys())
   let nothing = Halves { data: empty_bytes(), code: empty_bytes() }
   let out = for i in 0..all.len() with out = nothing {
     let filled = fill(all[i], places.at, i, services)

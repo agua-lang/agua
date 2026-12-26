@@ -16,6 +16,8 @@ struct Ctx {
   is_test: Bool,
   own: Option<Own>,
   provided: List<Provision>,
+  vars: List<Option<Ty>>,
+  last: Map<Int, Bool>,
   // The layer state being replaced, when its one read may take the old value instead of sharing it.
   replacing: Option<Int>,
 }
@@ -23,7 +25,6 @@ struct Ctx {
 service Writing {
   fn program() -> Program
   fn source() -> Source
-  fn is_last(mention: Int) -> Bool
   fn line(s: Str)
   fn swap_lines(next: List<Str>) -> List<Str>
   fn decl(s: Str)
@@ -48,13 +49,12 @@ service Writing {
 struct Section { decls: List<Str>, data: List<Str>, funcs: List<Str> }
 
 layer Writer(
-  p: Program, src: Source, last: Map<Int, Bool>, lines: List<Str>, decls: List<Str>, datas: List<Str>, funcs: List<Str>,
+  p: Program, src: Source, lines: List<Str>, decls: List<Str>, datas: List<Str>, funcs: List<Str>,
   now: Ctx, n: Int, type_ids: Map<Ty, Str>, text_ids: Map<Str, Str>, func_ids: Map<FuncKey, Str>, jobs: List<Job>,
   waiting: Int, numbers: Map<Int, Bool>, pool: List<Str>,
 ) for Writing {
   fn program() -> Program { p }
   fn source() -> Source { src }
-  fn is_last(mention: Int) -> Bool { last.has(mention) }
   fn line(s: Str) { become lines = lines.push(s) }
   fn swap_lines(next: List<Str>) -> List<Str> {
     let old = lines
@@ -100,12 +100,11 @@ layer Writer(
 }
 
 fn blank_ctx() -> Ctx {
-  Ctx { by: map(), can_fail: false, is_test: false, own: None, provided: [], replacing: None }
+  Ctx { by: map(), can_fail: false, is_test: false, own: None, provided: [], vars: [], last: map(), replacing: None }
 }
 
 fn emit(p: Program, src: Source, testing: Bool) -> Str {
-  let last = last_uses(p)
-  provide Writer(p, src, last, [], [], [], [], blank_ctx(), 0, map(), map(), map(), [], 0, map(), []) {
+  provide Writer(p, src, [], [], [], [], blank_ctx(), 0, map(), map(), map(), [], 0, map(), []) {
     for s in sort_strs(p.services.keys()) { Writing.decl("static Inst *cur_${s};") }
     for name in sort_strs(p.layers.keys()) { emit_layer(name, must(p.layers.lookup(name))) }
     let main = if testing { test_main() } else { program_main() }
@@ -165,7 +164,7 @@ fn moved(t: Ty, atom: Str) -> Str { if is_boxed(t) { "take(&${atom})" } else { a
 fn copied(t: Ty, word: Str) -> Str { if is_boxed(t) { "keep((P)${word})" } else { word } }
 
 // A type with nothing left to find out. A variable still open belongs to an empty value.
-fn actual(t: Ty) -> Ty needs Writing { subst(closed(resolve(Writing.program().vars, t)), Writing.ctx().by) }
+fn actual(t: Ty) -> Ty needs Writing { subst(closed(resolve(Writing.ctx().vars, t)), Writing.ctx().by) }
 
 fn closed(t: Ty) -> Ty {
   match t {
@@ -250,7 +249,7 @@ fn data_desc(id: Str, name: Str, targs: List<Ty>) needs Writing {
       let fields = subst_all(decl.variants[0].fields, by)
       let inputs = for i in 0..fields.len() with out = [] { out.push(TInput { id: inv.ids[i], ty: fields[i] }) }
       let args = for i in 0..fields.len() with out = [] { out.push("D(o)->f[${i}]") }
-      predicate("inv_${id}", "P o", inputs, args, [inv.cond], by)
+      predicate("inv_${id}", "P o", inputs, args, [inv.cond], by, inv.vars)
       "inv_${id}"
     }
     None => "0"
@@ -293,11 +292,14 @@ fn close_function(head: Str, outer: Outer) needs Writing {
 
 // A C function that borrows its arguments and returns the index of the first false condition, or -1. As an invariant
 // (one condition) it returns whether the condition holds.
-fn predicate(name: Str, params: Str, inputs: List<TInput>, args: List<Str>, conds: List<TExpr>, by: Map<Str, Ty>)
+fn predicate(
+  name: Str, params: Str, inputs: List<TInput>, args: List<Str>, conds: List<TExpr>, by: Map<Str, Ty>,
+  vars: List<Option<Ty>>,
+)
   needs Writing
 {
   let invariant = params == "P o"
-  let outer = open_function(Ctx { ..blank_ctx(), by })
+  let outer = open_function(Ctx { ..blank_ctx(), by, vars })
   for i in 0..inputs.len() {
     let c = c_type(inputs[i].ty)
     Writing.line("${c} v${inputs[i].id} = (${c})${args[i]};")
@@ -331,7 +333,7 @@ fn emit_jobs() needs Writing {
       let inputs = inputs_of(f, by)
       if f.pre != [] {
         let args = for p in inputs with out = [] { out.push("a${p.id}") }
-        predicate("pre_${job.id}", c_params(inputs).join(", "), inputs, args, f.pre, by)
+        predicate("pre_${job.id}", c_params(inputs).join(", "), inputs, args, f.pre, by, f.vars)
         let texts = for e in f.pre with out = [] { out.push(quote(e.span)) }
         Writing.decl("static const char *const req_${job.id}[] = {${texts.join(", ")}};")
       }
@@ -362,7 +364,7 @@ fn emit_function(f: TFunc, name: Str, id: Str, first: List<Str>, by: Map<Str, Ty
   let inputs = inputs_of(f, by)
   let head = "static ${c_return(f.sig, by)} ${id}(${or_void(first ++ c_params(inputs))})"
   let can_fail = f.sig.failure != None
-  let outer = open_function(Ctx { ..blank_ctx(), by, can_fail, own })
+  let outer = open_function(Ctx { ..blank_ctx(), by, can_fail, own, vars: f.vars, last: last_uses(f) })
   for p in inputs { declare_var("v${p.id}", p.ty, "a${p.id}") }
   Writing.line("top:; tick(); {")
   let value = emit_expr(f.body, true)
@@ -484,7 +486,7 @@ fn contract_case(name: Str, f: TFunc, types: List<Ty>) -> Str needs Writing {
 
 fn test_case(t: TTest) -> Str needs Writing {
   let id = Writing.fresh("test")
-  let outer = open_function(Ctx { ..blank_ctx(), is_test: true })
+  let outer = open_function(Ctx { ..blank_ctx(), is_test: true, vars: t.vars, last: last_uses_in(t.body, map()) })
   for i in 0..t.params.len() {
     let p = t.params[i]
     declare_var("v${p.id}", p.ty, copied(p.ty, "a[${i}]"))
@@ -524,7 +526,7 @@ fn emit_expr(e: TExpr, tail: Bool) -> Str needs Writing {
     KVar(id, mention) => {
       if !is_boxed(ty) {
         "v${id}"
-      } else if Writing.is_last(mention) {
+      } else if Writing.ctx().last.has(mention) {
         hold(ty, "take(&v${id})")
       } else {
         hold(ty, "keep(v${id})")
@@ -566,7 +568,11 @@ fn emit_expr(e: TExpr, tail: Bool) -> Str needs Writing {
     KMake(tag, fields, base) => emit_make(ty, tag, fields, base, e.span)
     KField(object, i) => {
       let o = borrow(object)
-      let t = hold(ty, copied(ty, "D(${o})->f[${i}]"))
+      let t = hold(ty, if is_boxed(ty) && takes_field(object) {
+        "take_field(${o}, ${i})"
+      } else {
+        copied(ty, "D(${o})->f[${i}]")
+      })
       release(object, o)
       t
     }
@@ -676,7 +682,7 @@ fn emit_try(ty: Ty, call: TExpr, tail: Bool, at: Span) -> Str needs Writing {
   }
 }
 
-fn emit_make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TExpr>, at: Span) -> Str needs Writing {
+fn emit_make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) -> Str needs Writing {
   let atoms = emit_atoms(for f in fields with out = [] { out.push(f.value) })
   let desc = type_desc(ty)
   match ty {
@@ -687,7 +693,7 @@ fn emit_make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TExpr>, at: Sp
       } else {
         let t = match base {
           Some(b) => {
-            let from = emit_expr(b, false)
+            let from = emit_expr(b.value, false)
             let t = hold(ty, "edit(take(&${from}))")
             // The fields being replaced still hold the base's values.
             let types = subst_all(decl.variants[0].fields, zip_types(decl.tparams, targs))
@@ -754,6 +760,8 @@ fn compare(op: Str, t: Ty, a: Str, b: Str) -> Str needs Writing {
 }
 
 fn emit_loop(ty: Ty, l: TLoop) -> Str needs Writing {
+  // A `parallel for` runs in order here, which gives the same result.
+  let out = if l.apart { hold(ty, "mklist(${type_desc(ty)}, 0, 0)") } else { "" }
   let from = emit_expr(l.iter, false)
   let to = match l.end {
     Some(e) => Some(emit_expr(e, false))
@@ -785,8 +793,12 @@ fn emit_loop(ty: Ty, l: TLoop) -> Str needs Writing {
       hold(ty, moved(ty, "v${a.id}"))
     }
     None => {
+      if l.apart {
+        let x = moved(actual(l.body.ty), v)
+        Writing.line("${out} = rt_push(take(&${out}), (I)${x}, ${type_desc(ty)});")
+      }
       Writing.line("}")
-      "0"
+      if l.apart { hold(ty, moved(ty, out)) } else { "0" }
     }
   }
 }
@@ -847,10 +859,18 @@ fn borrow(e: TExpr) -> Str needs Writing {
   }
 }
 
+// Whether nothing reads this field of a variable again.
+fn takes_field(object: TExpr) -> Bool needs Writing {
+  match object.kind {
+    KVar(_, mention) => Writing.ctx().last.has(field_mark(mention))
+    _ => false
+  }
+}
+
 // Whether nothing reads a borrowed value again.
 fn is_done_with(e: TExpr) -> Bool needs Writing {
   match e.kind {
-    KVar(_, mention) => Writing.is_last(mention)
+    KVar(_, mention) => Writing.ctx().last.has(mention)
     _ => true
   }
 }

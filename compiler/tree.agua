@@ -1,4 +1,7 @@
-// The typed tree: what the checker produces and the emitter reads.
+// The typed tree: what the checker produces and the code generators read.
+//
+// Every function, `where` and test is checked on its own. Its variables are numbered from the start, and `vars` says what
+// each of its `TyVar`s turned out to be.
 
 enum Ty {
   TyInt,
@@ -27,7 +30,7 @@ enum TKind {
   KCall(Str, List<Ty>, List<TExpr>),
   KOp(Str, Int, List<TExpr>),
   // A struct or enum value: the variant, its fields, and where the missing fields come from.
-  KMake(Int, List<TField>, Option<TExpr>),
+  KMake(Int, List<TField>, Option<TBase>),
   KField(TExpr, Int),
   // Index first, then list: the order they are evaluated in.
   KIndex(TExpr, TExpr),
@@ -49,8 +52,10 @@ enum TKind {
 }
 
 struct TField { index: Int, value: TExpr }
+// `..value`, and the fields that come from it.
+struct TBase { value: TExpr, fields: List<Int> }
 struct TArm { pat: TPat, body: TExpr }
-struct TLoop { id: Int, iter: TExpr, end: Option<TExpr>, acc: Option<TAcc>, body: TExpr }
+struct TLoop { id: Int, iter: TExpr, end: Option<TExpr>, acc: Option<TAcc>, body: TExpr, apart: Bool }
 struct TAcc { id: Int, init: TExpr }
 
 enum TPat { PAny, PBind(Int, Ty), PInt(Int), PBool(Bool), PStr(Str), PVariant(Str, Int, List<TPat>) }
@@ -63,7 +68,7 @@ struct Variant { name: Str, fields: List<Ty> }
 struct TypeDecl { tparams: List<Str>, variants: List<Variant>, field_names: Option<List<Str>>, invariant: Option<Invariant> }
 
 // The `where` clause, and the variables its fields are bound to.
-struct Invariant { ids: List<Int>, cond: TExpr }
+struct Invariant { ids: List<Int>, cond: TExpr, vars: List<Option<Ty>> }
 
 struct Sig {
   tparams: List<Str>,
@@ -73,16 +78,25 @@ struct Sig {
   failure: Option<Ty>,
   has_body: Bool,
   span: Span,
+  pre: List<Span>, // where each `requires` is
 }
 
 struct Operation { name: Str, sig: Sig }
 
-struct TFunc { sig: Sig, params: List<Int>, result: Int, pre: List<TExpr>, post: List<TExpr>, body: TExpr }
+struct TFunc {
+  sig: Sig,
+  params: List<Int>,
+  result: Int,
+  pre: List<TExpr>,
+  post: List<TExpr>,
+  body: TExpr,
+  vars: List<Option<Ty>>,
+}
 
 // `ops` are in the order the service declares them.
 struct Layer { implements: Str, state: List<TypedName>, ops: List<TFunc> }
 
-struct TTest { name: Str, span: Span, params: List<TInput>, body: TExpr }
+struct TTest { name: Str, span: Span, params: List<TInput>, body: TExpr, vars: List<Option<Ty>> }
 struct TInput { id: Int, ty: Ty }
 
 struct Program {
@@ -92,7 +106,6 @@ struct Program {
   services: Map<Str, List<Operation>>,
   layers: Map<Str, Layer>,
   tests: List<TTest>,
-  vars: List<Option<Ty>>, // what each `TyVar` turned out to be
 }
 
 // Services that `main` may need, because the runtime implements them.
@@ -170,7 +183,13 @@ fn children(e: TExpr) -> List<TExpr> {
     KBlock(xs) => xs
     KCall(_, _, args) => args
     KOp(_, _, args) => args
-    KMake(_, fields, base) => (for f in fields with out = [] { out.push(f.value) }) ++ listed(base)
+    KMake(_, fields, base) => {
+      let values = for f in fields with out = [] { out.push(f.value) }
+      match base {
+        Some(b) => values.push(b.value)
+        None => values
+      }
+    }
     KField(a, _) => [a]
     KNot(a) => [a]
     KNeg(a) => [a]

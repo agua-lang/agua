@@ -1,5 +1,24 @@
 // Finds each variable's last use. Emptying the variable there leaves its value with one owner, so it can be edited in
-// place.
+// place. The same goes for each field: in `State { ..s, items: s.items.push(x) }` nothing reads the old `items` again, so
+// it moves out of `s`.
+//
+// What may still be read is a set of numbers: for each variable, whether anything reads it, whether something reads all of
+// it, and which fields are read on their own.
+
+fn any_of(id: Int) -> Int { id * 1024 }
+fn whole_of(id: Int) -> Int { id * 1024 + 1 }
+fn field_of(id: Int, i: Int) -> Int { if i < 1000 { id * 1024 + 2 + i } else { whole_of(id) } }
+
+fn read_whole(set: Map<Int, Bool>, id: Int) -> Map<Int, Bool> { set.put(any_of(id), true).put(whole_of(id), true) }
+fn read_field(set: Map<Int, Bool>, id: Int, i: Int) -> Map<Int, Bool> {
+  set.put(any_of(id), true).put(field_of(id, i), true)
+}
+fn read_base(set: Map<Int, Bool>, id: Int, fields: List<Int>) -> Map<Int, Bool> {
+  for i in fields with set = set.put(any_of(id), true) { set.put(field_of(id, i), true) }
+}
+
+// How a mention that takes one field out of its variable is marked.
+fn field_mark(mention: Int) -> Int { -1 - mention }
 
 service Marking { fn mark(mention: Int) }
 
@@ -7,19 +26,17 @@ layer Marks(found: Map<Int, Bool>) for Marking {
   fn mark(mention: Int) { become found = found.put(mention, true) }
 }
 
-fn last_uses(p: Program) -> Map<Int, Bool> {
-  provide Marks(map()) {
-    for name in p.funcs.keys() { mark_function(must(p.funcs.lookup(name))) }
-    for name in p.layers.keys() { for op in must(p.layers.lookup(name)).ops { mark_function(op) } }
-    for t in p.tests { let _ = live(t.body, map()) }
-    Marks.found
-  }
+fn last_uses(f: TFunc) -> Map<Int, Bool> {
+  // Postconditions read the parameters after the body has run.
+  let after = if f.post == [] { map() } else { for id in f.params with after = map() { read_whole(after, id) } }
+  last_uses_in(f.body, after)
 }
 
-fn mark_function(f: TFunc) needs Marking {
-  // Postconditions read the parameters after the body has run.
-  let after = if f.post == [] { map() } else { for id in f.params with after = map() { after.put(id, true) } }
-  let _ = live(f.body, after)
+fn last_uses_in(body: TExpr, after: Map<Int, Bool>) -> Map<Int, Bool> {
+  provide Marks(map()) {
+    let _ = live(body, after)
+    Marks.found
+  }
 }
 
 fn union(a: Map<Int, Bool>, b: Map<Int, Bool>) -> Map<Int, Bool> {
@@ -30,8 +47,31 @@ fn union(a: Map<Int, Bool>, b: Map<Int, Bool>) -> Map<Int, Bool> {
 fn live(e: TExpr, after: Map<Int, Bool>) -> Map<Int, Bool> needs Marking {
   match e.kind {
     KVar(id, mention) => {
-      if !after.has(id) { Marking.mark(mention) }
-      after.put(id, true)
+      if !after.has(any_of(id)) { Marking.mark(mention) }
+      read_whole(after, id)
+    }
+    KField(object, i) => {
+      match object.kind {
+        KVar(id, mention) => {
+          if !after.has(any_of(id)) {
+            Marking.mark(mention)
+          } else if !after.has(whole_of(id)) && !after.has(field_of(id, i)) {
+            Marking.mark(field_mark(mention))
+          }
+          read_field(after, id, i)
+        }
+        _ => live(object, after)
+      }
+    }
+    KMake(_, fields, Some(base)) => {
+      let before = match base.value.kind {
+        KVar(id, mention) => {
+          if !after.has(any_of(id)) { Marking.mark(mention) }
+          read_base(after, id, base.fields)
+        }
+        _ => live(base.value, after)
+      }
+      for f in fields.reverse() with after = before { live(f.value, after) }
     }
     KIf(cond, then, other) => {
       let skipped = match other {
@@ -49,7 +89,7 @@ fn live(e: TExpr, after: Map<Int, Bool>) -> Map<Int, Bool> needs Marking {
         None => binds(l.body, map().put(l.id, true))
       }
       let outer = for id in reads(l.body, map()).keys() with all = after {
-        if own.has(id) { all } else { all.put(id, true) }
+        if own.has(id / 1024) { all } else { all.put(id, true) }
       }
       let _ = live(l.body, outer)
       let before_init = match l.acc {
@@ -70,12 +110,25 @@ fn live_arms(cases: List<TArm>, after: Map<Int, Bool>) -> Map<Int, Bool> needs M
   for c in cases with all = after { union(all, live(c.body, after)) }
 }
 
+// Everything `e` reads.
 fn reads(e: TExpr, seen: Map<Int, Bool>) -> Map<Int, Bool> {
-  let own = match e.kind {
-    KVar(id, _) => seen.put(id, true)
-    _ => seen
+  match e.kind {
+    KVar(id, _) => read_whole(seen, id)
+    KField(object, i) => {
+      match object.kind {
+        KVar(id, _) => read_field(seen, id, i)
+        _ => reads(object, seen)
+      }
+    }
+    KMake(_, fields, Some(base)) => {
+      let start = match base.value.kind {
+        KVar(id, _) => read_base(seen, id, base.fields)
+        _ => reads(base.value, seen)
+      }
+      for f in fields with seen = start { reads(f.value, seen) }
+    }
+    _ => for c in children(e) with seen = seen { reads(c, seen) }
   }
-  for c in children(e) with seen = own { reads(c, seen) }
 }
 
 fn binds(e: TExpr, seen: Map<Int, Bool>) -> Map<Int, Bool> {

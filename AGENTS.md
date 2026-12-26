@@ -45,8 +45,9 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 ## Working here
 
 - `compiler/` is the compiler, in the order the files run: `source`, `lexer`, `parser`, `check` (which produces the
-  typed tree in `tree`) and `lastuse`. Then `native` and `values` write machine code through the layers in `machine`, and
-  link it, while `emit` writes C. `main` is the command line.
+  typed tree in `tree`) and `lastuse`. `units` splits a program into units, looks them up in the cache and compiles the
+  rest in parallel. For that, `native` and `values` write machine code through the layers in `machine`, and link it, while
+  `emit` writes C. `main` is the command line.
 - `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `agua test`, `--optimize`
   and macOS.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
@@ -57,5 +58,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `runtime/runtime.c`, and list it in `known` in `compiler/check.agua`.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   The compiler built that way must produce the same bytes as the x86-64 one.
+- Anything new that a unit's code depends on belongs in its mark in `compiler/units.agua`. When a build looks stale,
+  compare it with one made with `AGUA_CACHE=`, which turns the cache off.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.
