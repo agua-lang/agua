@@ -29,6 +29,11 @@ fn edited(s: Shape) -> Shape {
 fn chain(n: Int, c: Chain) -> Chain { if n == 0 { c } else { chain(n - 1, Link(n, c)) } }
 fn length(c: Chain, n: Int) -> Int { match c { End => n, Link(_, rest) => length(rest, n + 1) } }
 
+// Values above 64 KB have pages of their own, except in the processes that help.
+struct Large { xs: List<Int>, text: Str, m: Map<Int, Str> }
+fn grown(n: Int, to: Int, xs: List<Int>, text: Str, m: Map<Int, Str>) -> Large {
+  if n == to { Large { xs: xs, text: text, m: m } } else { grown(n + 1, to, xs.push(n), text ++ "é${n}", m.put(n, "${n}")) }
+}
 fn main() needs Console {
   let words = ["a", "b" ++ "c", "d"]
   let one = for i in 0..1000 with out = [] { out.push(shape(i, words)) }
@@ -48,6 +53,14 @@ fn main() needs Console {
     chain(20000 + i, End)
   }
   Console.print("${for c in chains with n = 0 { n + length(c, 0) }}")
+  let base = grown(0, 9000, [], "", map())
+  let larger = parallel for i in 0..40 { grown(9000, 9000 + i * 400, base.xs, base.text, base.m) }
+  let largest = grown(0, 26000, [], "", map())
+  let same = for l in larger with n = 0 {
+    let found = for k in l.xs with found = 0 { if l.m.lookup(k) == Some("${k}") { found + 1 } else { found } }
+    if found == l.xs.len() && grown(found, 26000, l.xs, l.text, l.m) == largest { n + 1 } else { n }
+  }
+  Console.print("${same} ${base == larger[0]} ${largest.text.size()}")
   let last = parallel for i in 0..500 {
     let _ = slow(20)
     if i >= 77 { trap("pass ${i}") }

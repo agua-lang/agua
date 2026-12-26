@@ -3,7 +3,7 @@
 //
 // Layouts, in words: an object starts with its owner count (negative for a constant) and the address of its type.
 //   data: header, tag, fields..         list: header, length, room, items..      text: header, length, room, bytes.. 0
-//   map: header, length, room, entries, slot count, slots
+//   map: header, length, room, entries, slot count, slots of 4 bytes
 //   type: kind, item or key type, value type; for data: kind, variant count, `where` check, then for each variant
 //         its name, field count, field names (or 0), and field types (or, without fields, the constant itself)
 // Kinds: 0 Int, 1 Bool, 2 Unit, 3 Str, 4 List, 5 data, 6 Map, 7 Bytes.
@@ -49,17 +49,29 @@ fn rt_alloc(n: Int) -> Int {
   if p != 0 {
     rt_store(head, rt_load(p))
     p
+  } else if n > 65536 && rt_load(rt_global(125)) == 0 {
+    rt_pages(n)
   } else {
     rt_carve(if c <= 64 { c * 16 } else { rt_shl(1024, c - 64) })
   }
 }
 
+// A large block has pages of its own, so that it can grow without a copy, and its memory goes when it does. It is the
+// only kind of large block at the start of a page, which is how `rt_give_back` and `rt_grow` know it. A copy that helps with
+// a `parallel for` makes none, since it can only hand over memory that it shares.
+fn rt_pages(n: Int) -> Int {
+  let p = rt_syscall(9, 0, n, 3, 34, -1, 0)
+  if p < 0 { rt_die(rt_ptr("out of memory")) }
+  p
+}
+fn rt_has_pages(p: Int, n: Int) -> Bool { n > 65536 && bit_and(p, 4095) == 0 }
+
 fn rt_carve(n: Int) -> Int {
-  let p = rt_load(rt_global(2))
+  let free = rt_load(rt_global(2))
+  let p = if rt_has_pages(free, n) { free + 16 } else { free }
   if p + n > rt_load(rt_global(3)) {
-    let size = if n > 4194304 { n } else { 4194304 }
-    let more = rt_syscall(9, 0, size, 3, 34, -1, 0)
-    if more < 0 { rt_die(rt_ptr("out of memory")) }
+    let size = if n > 4194288 { n + 16 } else { 4194304 }
+    let more = rt_pages(size)
     rt_store(rt_global(2), more)
     rt_store(rt_global(3), more + size)
     rt_carve(n)
@@ -70,9 +82,27 @@ fn rt_carve(n: Int) -> Int {
 }
 
 fn rt_give_back(p: Int, n: Int) {
-  let head = rt_global(8) + rt_class(n) * 8
-  rt_store(p, rt_load(head))
-  rt_store(head, p)
+  if rt_has_pages(p, n) {
+    let _ = rt_syscall(11, p, n, 0, 0, 0, 0)
+  } else {
+    let head = rt_global(8) + rt_class(n) * 8
+    rt_store(p, rt_load(head))
+    rt_store(head, p)
+  }
+}
+
+// A block of `n` bytes that starts with what is in this one of `old` bytes, which is gone afterwards.
+fn rt_grow(p: Int, old: Int, n: Int) -> Int {
+  if rt_has_pages(p, old) && rt_load(rt_global(125)) == 0 {
+    let q = rt_syscall(25, p, old, n, 1, 0, 0)
+    if q < 0 { rt_die(rt_ptr("out of memory")) }
+    q
+  } else {
+    let q = rt_alloc(n)
+    rt_copy(q, p, old)
+    rt_give_back(p, old)
+    q
+  }
 }
 
 fn rt_copy(to: Int, from: Int, n: Int) {
@@ -129,7 +159,7 @@ fn rt_bury(p: Int, t: Int) {
       if rt_boxed(rt_load(t + 16)) { rt_rel(rt_load(entries + i * 16 + 8)) }
     }
     rt_give_back(entries, rt_load(p + 24) * 16)
-    rt_give_back(rt_load(p + 48), rt_load(p + 40) * 8)
+    rt_give_back(rt_load(p + 48), rt_load(p + 40) * 4)
     rt_give_back(p, 56)
   } else {
     rt_give_back(p, 33 + rt_load(p + 24))
@@ -219,10 +249,16 @@ fn rt_bytes_room(b: Int, extra: Int) -> Int {
     b
   } else {
     let room = (n + extra) * 2
-    let s = rt_sized(rt_load(b + 8), n, room, 33 + room)
-    rt_copy(s + 32, b + 32, n)
-    rt_rel(b)
-    s
+    if rt_load(b) == 1 {
+      let s = rt_grow(b, 33 + rt_load(b + 24), 33 + room)
+      rt_store(s + 24, room)
+      s
+    } else {
+      let s = rt_sized(rt_load(b + 8), n, room, 33 + room)
+      rt_copy(s + 32, b + 32, n)
+      rt_rel(b)
+      s
+    }
   }
 }
 
@@ -539,20 +575,20 @@ fn rt_mod(a: Int, b: Int, at: Int) -> Int {
 
 fn rt_room(xs: Int, extra: Int) -> Int {
   let n = rt_load(xs + 16)
-  let alone = rt_load(xs) == 1
-  if alone && n + extra <= rt_load(xs + 24) {
+  let old = rt_load(xs + 24)
+  let room = (n + extra) * 2
+  if rt_load(xs) != 1 {
+    let t = rt_load(xs + 8)
+    let ys = rt_list(t, n, room)
+    rt_copy(ys + 32, xs + 32, n * 8)
+    if rt_boxed(rt_load(t + 8)) { for i in 0..n { let _ = rt_keep(rt_load(ys + i * 8 + 32)) } }
+    rt_rel(xs)
+    ys
+  } else if n + extra <= old {
     xs
   } else {
-    let t = rt_load(xs + 8)
-    let ys = rt_list(t, n, (n + extra) * 2)
-    rt_copy(ys + 32, xs + 32, n * 8)
-    if alone {
-      // The items moved, so only the block itself is left.
-      rt_give_back(xs, 32 + rt_load(xs + 24) * 8)
-    } else {
-      if rt_boxed(rt_load(t + 8)) { for i in 0..n { let _ = rt_keep(rt_load(ys + i * 8 + 32)) } }
-      rt_rel(xs)
-    }
+    let ys = rt_grow(xs, 32 + old * 8, 32 + room * 8)
+    rt_store(ys + 24, room)
     ys
   }
 }
@@ -808,23 +844,32 @@ fn rt_shift_right(n: Int, by: Int) -> Int { if by < 0 || by > 63 { 0 } else { rt
 
 fn rt_new_map(t: Int, room: Int) -> Int {
   let m = rt_sized(t, 0, room, 56)
-  let slots = rt_alloc(room * 16)
   rt_store(m + 32, rt_alloc(room * 16))
+  rt_new_slots(m, room)
+  m
+}
+fn rt_new_slots(m: Int, room: Int) {
+  let slots = rt_alloc(room * 8)
   rt_store(m + 40, room * 2)
   rt_store(m + 48, slots)
-  for i in 0..room * 2 { rt_store(slots + i * 8, 0) }
-  m
+  for i in 0..room { rt_store(slots + i * 8, 0) }
 }
 fn rt_map(t: Int) -> Int { rt_new_map(t, 4) }
 
-// A slot holds the number of an entry plus one, or 0.
+// A slot holds the number of an entry plus one, or 0. A word has two.
+fn rt_slot(slots: Int, i: Int) -> Int {
+  bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+}
 fn rt_add_slot(m: Int, entry: Int, n: Int) {
   let mask = rt_load(m + 40) - 1
   let start = rt_hash(rt_load(entry), rt_load(rt_load(m + 8) + 8))
-  rt_store(rt_free_slot(rt_load(m + 48), bit_and(start, mask), mask), n + 1)
+  let slots = rt_load(m + 48)
+  let i = rt_free_slot(slots, bit_and(start, mask), mask)
+  let word = slots + rt_shr(i, 1) * 8
+  rt_store(word, rt_load(word) + rt_shl(n + 1, bit_and(i, 1) * 32))
 }
 fn rt_free_slot(slots: Int, i: Int, mask: Int) -> Int {
-  if rt_load(slots + i * 8) == 0 { slots + i * 8 } else { rt_free_slot(slots, bit_and(i + 1, mask), mask) }
+  if rt_slot(slots, i) == 0 { i } else { rt_free_slot(slots, bit_and(i + 1, mask), mask) }
 }
 
 // The address of the entry with this key, or 0.
@@ -838,7 +883,7 @@ fn rt_find(m: Int, key: Int) -> Int {
   }
 }
 fn rt_probe(m: Int, key: Int, t: Int, i: Int, mask: Int) -> Int {
-  let n = rt_load(rt_load(m + 48) + i * 8)
+  let n = rt_slot(rt_load(m + 48), i)
   if n == 0 {
     0
   } else {
@@ -852,6 +897,15 @@ fn rt_map_room(m: Int) -> Int {
   let n = rt_load(m + 16)
   let room = rt_load(m + 24)
   if rt_load(m) == 1 && n < room {
+    m
+  } else if rt_load(m) == 1 {
+    if room == 2147483648 { rt_die(rt_ptr("a map has too many entries")) }
+    let entries = rt_grow(rt_load(m + 32), room * 16, room * 32)
+    rt_store(m + 24, room * 2)
+    rt_store(m + 32, entries)
+    rt_give_back(rt_load(m + 48), room * 8)
+    rt_new_slots(m, room * 2)
+    for i in 0..n { rt_add_slot(m, entries + i * 16, i) }
     m
   } else {
     let t = rt_load(m + 8)
@@ -1035,7 +1089,7 @@ fn rt_read_all(f: Int, b: Int) -> Int {
   } else {
     rt_store(b + 16, n + got)
     rt_store_byte(b + n + got + 32, 0)
-    if got == 0 { b } else { rt_read_all(f, rt_bytes_room(b, 4096)) }
+    if got == 0 { b } else { rt_read_all(f, rt_bytes_room(b, 1)) }
   }
 }
 fn rt_save(path: Int, text: Int, access: Int) -> Int {
@@ -1487,7 +1541,7 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
     let room = rt_load(p + 24)
     let q = rt_new_map(t, room)
     rt_store(q + 16, n)
-    rt_copy(rt_load(q + 48), rt_load(p + 48), room * 16)
+    rt_copy(rt_load(q + 48), rt_load(p + 48), room * 8)
     for i in 0..n {
       let from = rt_load(p + 32) + i * 16
       let to = rt_load(q + 32) + i * 16

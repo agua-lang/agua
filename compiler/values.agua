@@ -988,13 +988,25 @@ fn split_address(e: TExpr) -> Address {
   }
 }
 
+fn global_of(address: TExpr) -> Option<Int> {
+  match address.kind {
+    KCall("rt_global", _, args) => constant(args[0])
+    _ => None
+  }
+}
+
 // Writes a call to a small runtime function in place. Returns false if `name` is not one.
 fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
   match name {
     "rt_load" => {
-      let a = split_address(args[0])
-      value(a.base, false)
-      Machine.load_at(0, 0, a.offset)
+      match global_of(args[0]) {
+        Some(i) => Machine.load_global(0, i)
+        None => {
+          let a = split_address(args[0])
+          value(a.base, false)
+          Machine.load_at(0, 0, a.offset)
+        }
+      }
       true
     }
     "rt_load_byte" => {
@@ -1004,9 +1016,17 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "rt_store" => {
-      let a = split_address(args[0])
-      into_second(two(a.base, args[1]))
-      Machine.store_at(0, a.offset, 1)
+      match global_of(args[0]) {
+        Some(i) => {
+          value(args[1], false)
+          Machine.store_global(i, 0)
+        }
+        None => {
+          let a = split_address(args[0])
+          into_second(two(a.base, args[1]))
+          Machine.store_at(0, a.offset, 1)
+        }
+      }
       true
     }
     "rt_store_byte" => {

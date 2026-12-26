@@ -32,6 +32,17 @@ enum Key {
 struct Ref { at: Int, to: Key, add: Int, width: Int }
 struct Piece { bytes: Bytes, refs: List<Ref> }
 
+// What the last instruction did, if it ended at this place and no jump leads there: a register and a slot now hold the
+// same value, or the code goes on elsewhere.
+enum Last { Start, Holds(Int, Int, Int), Left(Int) }
+// The register that is known to hold what is in `slot`, or -1.
+fn holder(last: Last, at: Int, slot: Int) -> Int {
+  match last {
+    Holds(end, s, reg) => if end == at && s == slot { reg } else { -1 }
+    _ => -1
+  }
+}
+
 // Conditions are numbered in pairs, so flipping the lowest bit negates one.
 fn if_equal() -> Int { 4 }
 fn if_unequal() -> Int { 5 }
@@ -178,12 +189,15 @@ fn x_apply(code: Bytes, op: Op, by: Operand) -> Bytes {
 }
 
 // `fixes` holds the places of jumps and the labels they go to, one word each.
-layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) for Machine {
+layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
   fn new_label() -> Int {
     become labels = labels.push(-1)
     labels.len() - 1
   }
-  fn place_label(label: Int) { become labels = labels.set(label, code.byte_count()) }
+  fn place_label(label: Int) {
+    become labels = labels.set(label, code.byte_count())
+    become last = Start
+  }
   fn enter_program(globals: Int, limit: Int) {
     become code = x_number(code, 15, globals)
     become code = x_mem(code, 137, 1, 4, 15, 8)
@@ -218,8 +232,19 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: of, add, width: 4 })
   }
   fn copy(to: Int, from: Int) { become code = x_regs(code, 139, 1, x_reg(to), x_reg(from)) }
-  fn load_slot(reg: Int, slot: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 5, x_slot(slot)) }
-  fn store_slot(slot: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 5, x_slot(slot)) }
+  fn load_slot(reg: Int, slot: Int) {
+    let from = holder(last, code.byte_count(), slot)
+    if from < 0 {
+      become code = x_mem(code, 139, 1, x_reg(reg), 5, x_slot(slot))
+    } else if from != reg {
+      become code = x_regs(code, 139, 1, x_reg(reg), x_reg(from))
+    }
+    become last = Holds(code.byte_count(), slot, reg)
+  }
+  fn store_slot(slot: Int, reg: Int) {
+    become code = x_mem(code, 137, 1, x_reg(reg), 5, x_slot(slot))
+    become last = Holds(code.byte_count(), slot, reg)
+  }
   fn clear_slot(slot: Int) { become code = x_mem(code, 131, 1, 4, 5, x_slot(slot)).push_bytes(0, 1) }
   fn slot_address(reg: Int, slot: Int) { become code = x_mem(code, 141, 1, x_reg(reg), 5, x_slot(slot)) }
   fn load_extra(reg: Int, i: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 5, 16 + 8 * i) }
@@ -278,8 +303,11 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
     become code = code.push_bytes(15, 1).push_bytes(144 + condition, 1).push_bytes(192, 1).push_bytes(12629519, 3)
   }
   fn jump(label: Int) {
-    become code = code.push_bytes(233, 1).push_bytes(0, 4)
-    become fixes = fixes.push(code.byte_count() - 4).push(label)
+    if last != Left(code.byte_count()) {
+      become code = code.push_bytes(233, 1).push_bytes(0, 4)
+      become fixes = fixes.push(code.byte_count() - 4).push(label)
+      become last = Left(code.byte_count())
+    }
   }
   fn jump_if(condition: Int, label: Int) {
     become code = code.push_bytes(15, 1).push_bytes(128 + condition, 1).push_bytes(0, 4)
@@ -310,7 +338,12 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
   }
   fn call_op(op: Int) {
     // mov r11, [rax]; call [r11 + ..]
-    become code = x_mem(code, 139, 1, 11, 0, 0).push_bytes(65, 1).push_bytes(255, 1).push_bytes(147, 1).push_bytes(8 * op, 4)
+    let started = x_mem(code, 139, 1, 11, 0, 0).push_bytes(65, 1).push_bytes(255, 1)
+    become code = if op < 16 {
+      started.push_bytes(83, 1).push_bytes(8 * op, 1)
+    } else {
+      started.push_bytes(147, 1).push_bytes(8 * op, 4)
+    }
   }
   fn call_system(number: Int) {
     // The kernel wants the number in rax and the arguments in rdi, rsi, rdx, r10, r8 and r9.
@@ -330,12 +363,65 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
     become code = code.push_bytes(589640, 3).push_bytes(195, 1)
   }
 
-  fn finished() -> Piece {
-    let bytes = for i in 0..fixes.len() / 2 with out = code {
-      let at = fixes[2 * i]
-      out.set_bytes(at, labels[fixes[2 * i + 1]] - at - 4, 4)
+  fn finished() -> Piece { x_shortened(code, labels, fixes, refs, frame) }
+}
+
+// Jumps and frames are written in their long forms, since their distances and sizes are not known yet. This uses the
+// short forms where they fit. Making code shorter never makes a jump longer, so what fits at first still fits later.
+fn x_shortened(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) -> Piece {
+  let words = if frame == 0 { 0 } else { code.number_at(frame, 4) }
+  // sub rsp, ..
+  let begun = if frame == 0 || words > 127 {
+    Shorter { code: empty_bytes(), done: 0, ends: [], gone: [] }
+  } else {
+    let kept = code.copy_bytes(0, frame - 3)
+    let framed = if words == 0 { kept } else { kept.push_bytes(15500104, 3).push_bytes(words, 1) }
+    Shorter { code: framed, done: frame + 4, ends: [frame + 4], gone: [frame + 4 - framed.byte_count()] }
+  }
+  let all = for i in 0..fixes.len() / 2 with s = begun {
+    let end = fixes[2 * i] + 4
+    let distance = labels[fixes[2 * i + 1]] - end
+    if !fits(distance, 8) {
+      s
+    } else {
+      let kind = code.byte_at(end - 5)
+      let plain = kind == 233
+      let start = if plain { end - 5 } else { end - 6 }
+      let before = s.code.push_all(code.copy_bytes(s.done, start))
+      let out = if plain && distance == 0 {
+        before
+      } else {
+        before.push_bytes(if plain { 235 } else { kind - 16 }, 1).push_bytes(0, 1)
+      }
+      Shorter { code: out, done: end, ends: s.ends.push(end), gone: s.gone.push(end - out.byte_count()) }
     }
-    Piece { bytes, refs }
+  }
+  let whole = all.code.push_all(code.copy_bytes(all.done, code.byte_count()))
+  let bytes = for i in 0..fixes.len() / 2 with out = whole {
+    let end = fixes[2 * i] + 4
+    let to = labels[fixes[2 * i + 1]]
+    let width = if fits(to - end, 8) { 1 } else { 4 }
+    let own = new_place(all.ends, all.gone, end)
+    if to == end { out } else { out.set_bytes(own - width, new_place(all.ends, all.gone, to) - own, width) }
+  }
+  let placed = for r in refs with out = [] { out.push(Ref { ..r, at: new_place(all.ends, all.gone, r.at) }) }
+  Piece { bytes, refs: placed }
+}
+// The code up to `done`. `gone` says how many bytes are missing before each of `ends`.
+struct Shorter { code: Bytes, done: Int, ends: List<Int>, gone: List<Int> }
+
+// Where a place in the long code is in the short one.
+fn new_place(ends: List<Int>, gone: List<Int>, at: Int) -> Int {
+  let n = ends_before(ends, at, 0, ends.len())
+  if n == 0 { at } else { at - gone[n - 1] }
+}
+// How many of the ends, which are in order, are not after `at`.
+fn ends_before(ends: List<Int>, at: Int, low: Int, high: Int) -> Int {
+  if low == high {
+    low
+  } else {
+    let middle = (low + high) / 2
+    if ends[middle] <= at { ends_before(ends, at, middle + 1, high) } else { ends_before(ends, at, low, middle) }
   }
 }
 
@@ -397,6 +483,7 @@ fn a_system(n: Int) -> Int {
     3 => 57
     9 => 222
     11 => 215
+    25 => 216
     16 => 29
     56 => 220
     59 => 221
@@ -438,22 +525,25 @@ fn a_merge(code: Bytes, at: Int, bits: Int) -> Bytes {
   code.set_bytes(at, bit_or(old, bits), 4)
 }
 
-layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) for Machine {
+layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
   fn new_label() -> Int {
     become labels = labels.push(-1)
     labels.len() - 1
   }
-  fn place_label(label: Int) { become labels = labels.set(label, code.byte_count()) }
+  fn place_label(label: Int) {
+    become labels = labels.set(label, code.byte_count())
+    become last = Start
+  }
   fn enter_program(globals: Int, limit: Int) {
     become code = a_add(a_number(code, 28, globals), 17, 31, 0)
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, 17, -limit), false, 17, 28, 0)
   }
   fn open_frame(overflow: Option<Key>) {
-    // stp x29, x30, [sp, -16]!; mov x29, sp; mov x16, ..; sub sp, sp, x16
+    // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..
     become code = a_word(a_word(code, 2847898621), 2432697341)
     become frame = code.byte_count()
-    become code = a_word(a_word(code, 3531603984), 3408946175)
+    become code = a_word(code, 0)
     match overflow {
       Some(label) => {
         // ldr x16, [x28]; cmp sp, x16; b.hs +8; b ..
@@ -466,8 +556,10 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
   }
   fn close_frame(words: Int) {
     let size = (words + 1) / 2 * 16
-    if size > 65535 { trap("this function needs too many variables for ARM64") }
-    become code = code.set_bytes(frame, 3531603984 + size * 32, 4)
+    if size >= 16773120 { trap("this function needs too many variables for ARM64") }
+    // The instruction takes 12 bits, or 12 bits times 4096.
+    let bits = if size < 4096 { size } else { (size + 4095) / 4096 + 4096 }
+    become code = code.set_bytes(frame, 3506439167 + bits * 1024, 4)
   }
   // mov sp, x29; ldp x29, x30, [sp], 16; ret
   fn leave_frame() { become code = a_word(a_word(a_word(code, 2432697279), 2831252477), 3596551104) }
@@ -483,8 +575,19 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(a_word(code, 3531603968 + reg), 4070572032 + reg)
   }
   fn copy(to: Int, from: Int) { become code = a_regs(code, 2852126720, to, 31, from) }
-  fn load_slot(reg: Int, slot: Int) { become code = a_mem(code, true, reg, 29, -8 * (slot + 1)) }
-  fn store_slot(slot: Int, reg: Int) { become code = a_mem(code, false, reg, 29, -8 * (slot + 1)) }
+  fn load_slot(reg: Int, slot: Int) {
+    let from = holder(last, code.byte_count(), slot)
+    if from < 0 {
+      become code = a_mem(code, true, reg, 29, -8 * (slot + 1))
+    } else if from != reg {
+      become code = a_regs(code, 2852126720, reg, 31, from)
+    }
+    become last = Holds(code.byte_count(), slot, reg)
+  }
+  fn store_slot(slot: Int, reg: Int) {
+    become code = a_mem(code, false, reg, 29, -8 * (slot + 1))
+    become last = Holds(code.byte_count(), slot, reg)
+  }
   fn clear_slot(slot: Int) { become code = a_mem(code, false, 31, 29, -8 * (slot + 1)) }
   fn slot_address(reg: Int, slot: Int) { become code = a_add(code, reg, 29, -8 * (slot + 1)) }
   fn load_extra(reg: Int, i: Int) { become code = a_mem(code, true, reg, 29, 16 + 8 * i) }
@@ -590,8 +693,11 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(code, 2594113504 + bit_xor(a_condition(condition), 1) * 4096)
   }
   fn jump(label: Int) {
-    become fixes = fixes.push(code.byte_count()).push(label)
-    become code = a_word(code, 335544320)
+    if last != Left(code.byte_count()) {
+      become fixes = fixes.push(code.byte_count()).push(label)
+      become code = a_word(code, 335544320)
+      become last = Left(code.byte_count())
+    }
   }
   fn jump_if(condition: Int, label: Int) {
     become fixes = fixes.push(code.byte_count()).push(label)

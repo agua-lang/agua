@@ -540,12 +540,12 @@ fn item_start(w: Whole, name: Str) -> Int { extent(must(w.items.lookup(name))).s
 
 fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
   if w.target == "linux-arm64" {
-    provide Arm64(empty_bytes(), [], [], [], 0) {
+    provide Arm64(empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
     }
   } else {
-    provide X64(empty_bytes(), [], [], [], 0) {
+    provide X64(empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
     }

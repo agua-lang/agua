@@ -16,8 +16,23 @@ On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler,
 
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
-| `hello` | 4,665 bytes | 5,376 bytes | 10,096 bytes |
-| The compiler | 760,526 bytes | 819,596 bytes | 951,408 bytes |
+| `hello` | 4,665 bytes | 5,620 bytes | 10,096 bytes |
+| The compiler | 742,534 bytes | 816,048 bytes | 957,744 bytes |
+
+Small programs against Zig 0.17.1 and Blood 0.0.24 on Linux x86-64. Each language uses its standard library and its
+setting for the smallest executable (`ReleaseSmall`, stripped and without threads, and `--opt z`). Memory is the peak.
+
+| Program | Agua | Zig | Blood |
+|---|---|---|---|
+| Print a line: size | 4.5 KB | 160 KB | 80 KB |
+| A list of a million numbers: size | 6.2 KB | 161 KB | 101 KB |
+| The same: memory, time | 7.9 MB, 5 ms | 7.9 MB, 3 ms | 9.6 MB, 3 ms |
+| Count 500,000 words, 50,000 of them different: size | 11 KB | 163 KB | 109 KB |
+| The same: memory, time | 4.1 MB, 103 ms | 3.2 MB, 24 ms | 5.0 MB, 26 ms |
+
+So the executables are the smallest here, but memory is not always. A Zig program that skips the standard library and
+calls Linux itself is smaller still: 1.7 KB to print a line. Blood's executables also need the system's C library, and the
+others need nothing.
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
@@ -29,7 +44,8 @@ Next for the native backend:
   about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
 - **macOS**, which needs another file format and a signature. It goes through clang for now.
 - **`agua test`**, whose search is still C, and then removing the C runtime and clang.
-- **Faster code**: values in registers instead of memory, and fewer changes to owner counts.
+- **Faster code**: values in registers instead of memory, and fewer changes to owner counts. Counting words shows the need.
+- **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
 
 ## Proofs
 
