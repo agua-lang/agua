@@ -87,7 +87,7 @@ the same as if they had run in order. Processes are for state that lives over ti
 ## Hot reloading
 
 Between two messages, nothing is running that depends on the old code. The runtime swaps the code there, carries the state
-over by field name, and checks each `where` first. The [roadmap](roadmap.md) has the details.
+over by field name, and checks each `where` first. [Hot reloading](reloading.md) has the details.
 
 ## Decisions still to test
 

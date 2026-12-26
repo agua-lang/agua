@@ -66,8 +66,8 @@ they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to noth
 
 The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua
 takes from [Alien](https://github.com/alienlang/alien) and [Blood](https://github.com/anomalyco/blood), and why. The [roadmap](docs/roadmap.md)
-covers hot reloading, WebAssembly, the web, mobile and packages, and [processes](docs/processes.md) describes the planned
-concurrency model.
+covers WebAssembly, the web, mobile and packages. [Processes](docs/processes.md) and [hot reloading](docs/reloading.md)
+describe designs that are not built yet.
 
 ## Work on the compiler
 
