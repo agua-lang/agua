@@ -17,7 +17,7 @@ On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler,
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
 | `hello` | 4,665 bytes | 5,376 bytes | 10,096 bytes |
-| The compiler | 760,050 bytes | 819,080 bytes | 951,096 bytes |
+| The compiler | 760,526 bytes | 819,596 bytes | 951,408 bytes |
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build

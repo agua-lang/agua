@@ -41,14 +41,17 @@ proved      withdraw
 
 ## Try it
 
-Agua is written in Agua, and on Linux it writes executables without a C compiler or linker. You need clang to build it the
-first time, and for `agua test`, `--optimize` and macOS.
+Install the latest [release](https://github.com/pepicrft/agua/releases) with [mise](https://mise.jdx.dev). There are
+binaries for Linux on x86-64 and ARM64, and for macOS on Apple silicon. Then try an example from this repository:
 
 ```sh
-./build.sh
-build/agua run examples/bank.agua
-build/agua test examples/bank.agua
+mise use -g github:pepicrft/agua
+agua run examples/bank.agua
+agua test examples/bank.agua
 ```
+
+On Linux, Agua writes executables without a C compiler or linker. You need clang for `agua test`, `--optimize` and
+macOS. To build Agua itself, see [below](#work-on-the-compiler).
 
 | Command | What it does |
 |---|---|
@@ -62,6 +65,7 @@ build/agua test examples/bank.agua
 | `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
 | `agua build FILE --target linux-arm64` | Builds for another machine, or `linux-x64` |
 | `agua emit [--test] FILE` | Prints the C a program becomes |
+| `agua version` | Prints which release this is, or `dev` |
 
 `FILE` is one `.agua` file, or a folder whose `.agua` files make up one program. Native builds use all cores and keep what
 they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to nothing to turn this off.
@@ -77,8 +81,8 @@ covers WebAssembly, the web, mobile and packages. [Hot reloading](docs/reloading
 
 The compiler is in [`compiler/`](compiler/). Its runtimes and prelude are in [`runtime/`](runtime/).
 
-`build.sh` compiles `bootstrap/agua.c`, the C that an earlier Agua emitted for itself. It uses that to build the current
-sources, and checks that the result reproduces itself.
+`build.sh` needs clang. It compiles `bootstrap/agua.c`, the C that an earlier Agua emitted for itself, uses that to build
+the current sources, and checks that the result reproduces itself.
 
 ```sh
 ./build.sh

@@ -14,10 +14,14 @@ fn usage() -> Str {
     "             [--optimize]         let clang optimize it: slower to build, faster to run",
     "             [--target TARGET]    build for linux-x64 or linux-arm64 from any machine",
     "  agua emit  [--test] FILE        print the C a program becomes",
+    "  agua version                    print which release this is",
     "",
     "FILE is one .agua file, or a folder whose .agua files make up one program.",
   ].join("\n")
 }
+
+// A release writes its number into this file before it builds.
+fn version() -> Str { embed "version.txt" }
 
 fn main() needs Console, Files, Process {
   let status = command(Process.args()) catch { message => {
@@ -41,6 +45,9 @@ fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
   let file = args.get(1).or("")
   if ["help", "--help", "-h"].contains(verb) && args.len() == 1 {
     Console.print(usage())
+    0
+  } else if ["version", "--version", "-v"].contains(verb) && args.len() == 1 {
+    Console.print(version().trim())
     0
   } else if verb == "check" && args.len() == 2 {
     let source = load(file, false)?

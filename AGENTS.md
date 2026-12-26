@@ -68,4 +68,8 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   it can change without the item's own text. When a build looks stale,
   compare it with one made with `AGUA_CACHE=`, which turns the cache off.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.
+- Start commit titles with `feat:`, `fix:`, `perf:`, `docs:`, `test:`, `ci:`, `refactor:` or `chore:`, and add `!` before
+  the colon for a breaking change. `git-cliff` reads them. After every push to `main`, `.github/workflows/release.yml` runs
+  the tests and publishes a release if there is a feature, a fix, a speedup or a breaking change since the last one. The
+  number is written into `compiler/version.txt` while building and never committed.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.

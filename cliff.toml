@@ -1,0 +1,43 @@
+# git-cliff decides the next version from the commits since the last tag, and writes the release notes.
+# https://git-cliff.org/docs/configuration
+
+[bump]
+initial_tag = "0.1.0"
+# Before 1.0, a breaking change raises the second number.
+breaking_always_bump_major = false
+features_always_bump_minor = true
+
+[changelog]
+header = ""
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+* {{ commit.message | split(pat="\n") | first | trim }}{% if commit.breaking %} (**breaking**){% endif %}
+{%- endfor %}
+{% endfor %}
+{% if version and previous.version %}
+**All changes**: https://github.com/pepicrft/agua/compare/{{ previous.version }}...{{ version }}
+{% endif %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+# The first commits came before this convention.
+filter_unconventional = false
+split_commits = false
+# These parsers decide what a release contains. A push with nothing but skipped commits makes no release.
+commit_parsers = [
+    { message = "^feat", group = "<!-- 0 -->Features" },
+    { message = "^fix", group = "<!-- 1 -->Fixes" },
+    { message = "^perf", group = "<!-- 2 -->Speed and size" },
+    { message = "^(docs|test|ci|chore|refactor|style|build)(\\(.*\\))?!:", group = "<!-- 3 -->Other changes" },
+    { message = "^(docs|test|ci|chore|refactor|style|build)", skip = true },
+    { message = ".*", group = "<!-- 3 -->Other changes" },
+]
+protect_breaking_commits = false
+filter_commits = false
+tag_pattern = "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+topo_order = false
+sort_commits = "newest"
