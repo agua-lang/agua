@@ -10,7 +10,7 @@
 //
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 and 124 scratch,
-// 125 set in a process that helps with a `parallel for`, 128.. services, 1024.. output, 9216.. input.
+// 125 set in a process that helps with a `parallel for`, 127 see "Loading new code", 128.. services, 1024.. output, 9216.. input.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -28,6 +28,11 @@ fn rt_keep(p: Int) -> Int
 fn rt_rel(p: Int)
 // Adds to a word that several processes share, in one step for all of them, and returns what it was before.
 fn rt_claim(at: Int, n: Int) -> Int
+// Calls the function at an address. `rt_give_up` ends that call from anywhere inside it, and it then returns 0. `keep` is
+// the address of a word for them.
+fn rt_call_guarded(f: Int, keep: Int) -> Int
+fn rt_give_up(keep: Int)
+fn rt_call_at(f: Int, x: Int) -> Int
 // Linux on x86-64 numbers system calls differently from ARM64; `n` is the x86-64 number.
 fn rt_syscall(n: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int
 
@@ -949,7 +954,8 @@ fn host_Console_read_line(t: Int) -> Int {
   if line == 0 { rt_none(t) } else { rt_some(t, line) }
 }
 // Reads up to the next line break. `got` says whether there was anything, even an empty line.
-fn rt_read_line(line: Int, got: Int) -> Int {
+fn rt_read_line(line: Int, got: Int) -> Int { rt_read_line_now(line, got) }
+fn rt_read_line_now(line: Int, got: Int) -> Int {
   let from = rt_load(rt_global(121))
   let n = rt_load(rt_global(122))
   if from == n {
@@ -1185,7 +1191,8 @@ fn host_Process_run(command: Int) -> Int {
   let argv = rt_alloc(n * 8 + 8)
   for i in 0..n { rt_store(argv + i * 8, rt_load(command + i * 8 + 32) + 32) }
   rt_store(argv + n * 8, 0)
-  let child = if n == 0 { -1 } else { rt_syscall(56, 17, 0, 0, 0, 0, 0) }
+  // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
+  let child = if n == 0 { -1 } else { rt_syscall(56, 16657, 0, 0, 0, 0, 0) }
   if child == 0 { rt_start(rt_load(command + 32), argv) }
   rt_give_back(argv, n * 8 + 8)
   rt_rel(command)
@@ -1403,10 +1410,19 @@ fn rt_receive(w: Int, memory: Int, started: Int) {
   let child = rt_load(started)
   let file = rt_load(started + 8)
   if child > 0 && rt_wait(child) == 0 && rt_syscall(9, memory, rt_share(), 3, 18, file, 0) == memory {
+    // Small results move, so that their memory can go. Of the others, what was never used goes.
+    let used = (rt_load(memory + 8) - memory + 65535) / 65536 * 65536
+    let small = used <= 1048576
+    let t = rt_load(rt_load(rt_load(w + 8) + 8) + 8)
     for k in 0..rt_load(memory) {
-      rt_store(w + 24, rt_load(memory + 8 + k * 16))
-      rt_end_pass(w, rt_load(memory + 16 + k * 16))
+      let x = rt_load(memory + 24 + k * 16)
+      rt_store(w + 24, rt_load(memory + 16 + k * 16))
+      rt_end_pass(w, if small { rt_carry(x, t, 0) } else { x })
     }
+    let from = if small { 0 } else { used }
+    let _ = rt_syscall(11, memory + from, rt_share() - from, 0, 0, 0, 0)
+  } else {
+    let _ = rt_syscall(11, memory, rt_share(), 0, 0, 0, 0)
   }
   if file >= 0 { rt_close(file) }
 }
@@ -1422,10 +1438,10 @@ fn rt_deliver(w: Int) {
   let count = for i in first..n with count = 0 { count + rt_load_byte(done + i) }
   let end = memory + rt_share()
   rt_store(memory, count)
-  rt_store(rt_global(2), memory + 8 + count * 16)
+  rt_store(rt_global(2), memory + 16 + count * 16)
   rt_store(rt_global(3), end)
   for c in 0..113 { rt_store(rt_global(8) + c * 8, 0) }
-  let _ = for i in first..n with at = memory + 8 {
+  let _ = for i in first..n with at = memory + 16 {
     if rt_load_byte(done + i) == 0 {
       at
     } else {
@@ -1434,6 +1450,7 @@ fn rt_deliver(w: Int) {
       at + 16
     }
   }
+  rt_store(memory + 8, rt_load(rt_global(2)))
   // Running out of room would have moved the end.
   rt_quit(if rt_load(rt_global(3)) == end { 0 } else { 1 })
 }
@@ -1483,4 +1500,165 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
     rt_store(q + 8, t)
     q
   }
+}
+
+// ---- Loading new code ----
+//
+// Only in programs that `agua dev` starts. It writes every new image of the program to a folder, as files named 1, 2.. and
+// then sets the first word of a page that it shares with the program. The program looks at that word at each pass of a
+// function that calls itself, and while it waits for input.
+//
+// An image starts with these words: its address, its size, where its changes to entries are and how many, the address of an
+// expression to evaluate or 0, where the services are that it needs and how many, and where the layers are that got another
+// state and how many. A change is an address and the word to put there.
+//
+// What a live program keeps, in words: 0 how many images it loaded, 1 the folder, 2 whether it is evaluating, 3 a place in
+// the stack, 4 the number of the image with the expression.
+
+fn rt_live_page() -> Int { 1073676288 }
+
+fn rt_live_start() {
+  let folder = rt_variable(rt_environment(), rt_ptr("AGUA_LIVE="))
+  let s = rt_alloc(48)
+  rt_store(s, 0)
+  rt_store(s + 8, if folder == 0 { rt_text(0, 0) } else { rt_text(folder, rt_c_size(folder, 0)) })
+  rt_store(s + 16, 0)
+  rt_store(rt_global(127), s)
+  // Shows each line at once, whoever watches.
+  rt_store(rt_global(7), 1)
+  let path = rt_live_path(s, rt_ptr("pending"))
+  let f = rt_open(path, 2, 0)
+  rt_rel(path)
+  let _ = rt_syscall(9, rt_live_page(), 4096, 3, if f < 0 { 50 } else { 17 }, f, 0)
+}
+fn rt_live_path(s: Int, name: Int) -> Int {
+  let folder = rt_load(s + 8)
+  rt_say(rt_say(rt_text(folder + 32, rt_load(folder + 16)), rt_ptr("/")), name)
+}
+
+fn rt_reload() {
+  let s = rt_load(rt_global(127))
+  if rt_load(s + 16) == 0 && rt_load(rt_global(125)) == 0 {
+    rt_store(rt_live_page(), 0)
+    rt_load_images(s)
+  }
+}
+fn rt_load_images(s: Int) {
+  let n = rt_load(s) + 1
+  let name = rt_show_int(rt_text(0, 0), n)
+  let path = rt_live_path(s, name)
+  let f = rt_open(path, 0, 0)
+  rt_rel(name)
+  rt_rel(path)
+  if f >= 0 {
+    let head = rt_alloc(64)
+    let _ = rt_syscall(0, f, head, 16, 0, 0, 0)
+    let at = rt_load(head)
+    let mapped = rt_syscall(9, at, rt_load(head + 8), 7, 18, f, 0)
+    rt_give_back(head, 64)
+    rt_close(f)
+    if mapped != at { rt_die(rt_ptr("cannot load the new code")) }
+    rt_store(s, n)
+    let changes = rt_load(at + 16)
+    for i in 0..rt_load(at + 24) { rt_store(rt_load(changes + i * 16), rt_load(changes + i * 16 + 8)) }
+    for i in 0..rt_load(at + 64) {
+      let move = rt_load(at + 56) + i * 48
+      for k in 0..896 { rt_move_layers(rt_global(128) + k * 8, move) }
+    }
+    if rt_load(at + 32) != 0 { rt_evaluate(s, at, n) }
+    rt_load_images(s)
+  }
+}
+
+// Puts new layers in place of old ones, from the word at `cell` outwards. The old one stays as it is for the block that
+// provides it. A layer in place is its operations, the layer outside it, then its state.
+//
+// A move, in words: 0 the old operations, 1 the new ones, 2 the type of a struct with the old state, 3 a function from that
+// to a struct with the new state, and the sizes of both.
+fn rt_move_layers(cell: Int, move: Int) {
+  let old = rt_load(cell)
+  // The runtime's own operations are in an image, and nothing is outside them.
+  if old > rt_global(0) {
+    if rt_load(old) == rt_load(move) {
+      let t = rt_load(move + 16)
+      let n = rt_load(move + 32)
+      let types = rt_load(t + 48)
+      let state = rt_data(n, t, 0)
+      for i in 0..n {
+        let x = rt_load(old + 16 + i * 8)
+        rt_store(state + 24 + i * 8, if rt_boxed(rt_load(types + i * 8)) { rt_keep(x) } else { x })
+      }
+      let next = rt_call_at(rt_load(move + 24), state)
+      let count = rt_load(move + 40)
+      let new = rt_alloc(16 + count * 8)
+      rt_store(new, rt_load(move + 8))
+      rt_store(new + 8, rt_load(old + 8))
+      rt_copy(new + 16, next + 24, count * 8)
+      rt_store(cell, new)
+    }
+    rt_move_layers(rt_load(cell) + 8, move)
+  }
+}
+
+// Runs an expression, which gives a text. A mistake in it only ends the expression.
+fn rt_evaluate(s: Int, at: Int, n: Int) {
+  rt_store(s + 32, n)
+  let ready = for i in 0..rt_load(at + 48) with ready = true {
+    ready && rt_load(rt_global(0) + rt_load(rt_load(at + 40) + i * 8) * 8) != 0
+  }
+  if !ready {
+    rt_answer(s, rt_ptr("!"), rt_ptr("error: the program is not providing a service that this needs right now"))
+  } else {
+    // It may leave from inside a `provide`, so the services go back to what they were.
+    let services = rt_alloc(7168)
+    rt_copy(services, rt_global(128), 7168)
+    let limit = rt_load(rt_global(0))
+    rt_store(s + 16, 1)
+    let text = rt_call_guarded(rt_load(at + 32), s + 24)
+    rt_store(s + 16, 0)
+    rt_store(rt_global(0), limit)
+    rt_copy(rt_global(128), services, 7168)
+    rt_give_back(services, 7168)
+    if text != 0 {
+      rt_answer(s, rt_ptr("="), text)
+      rt_rel(text)
+    }
+  }
+}
+// The dot at the end says that the file is complete.
+fn rt_answer(s: Int, kind: Int, text: Int) {
+  let name = rt_say(rt_show_int(rt_text(0, 0), rt_load(s + 32)), rt_ptr(".out"))
+  let path = rt_live_path(s, name)
+  let _ = rt_save(path, rt_say(rt_say(rt_say(rt_text(0, 0), kind), text), rt_ptr(".")), 384)
+  rt_rel(path)
+  rt_rel(name)
+}
+
+// These two take the place of `rt_stop` and `rt_read_line`.
+fn rt_live_stop(message: Int, at: Int) {
+  let s = rt_load(rt_global(127))
+  let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("trap: ")), message)
+  let whole = rt_say(rt_say(start, rt_ptr("\n  at ")), at)
+  if rt_load(rt_global(125)) == 0 && s != 0 && rt_load(s + 16) != 0 {
+    rt_answer(s, rt_ptr("!"), whole)
+    rt_give_up(s + 24)
+  }
+  rt_flush()
+  rt_complain(rt_say(whole, rt_ptr("\n")))
+  rt_exit(101)
+}
+fn rt_live_read_line(line: Int, got: Int) -> Int {
+  if rt_load(rt_global(121)) == rt_load(rt_global(122)) { rt_wait_for_input() }
+  rt_read_line_now(line, got)
+}
+fn rt_wait_for_input() {
+  let wait = rt_alloc(32)
+  rt_store(wait, 4294967296)
+  rt_store(wait + 8, 0)
+  rt_store(wait + 16, 10000000)
+  let ready = rt_syscall(271, wait, 1, wait + 8, 0, 8, 0)
+  rt_give_back(wait, 32)
+  // After the wait, so a line sent once an edit is loaded always meets the new code.
+  if rt_load(rt_live_page()) != 0 { rt_reload() }
+  if ready == 0 || ready == -4 { rt_wait_for_input() }
 }

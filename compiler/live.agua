@@ -1,0 +1,535 @@
+// Images of a program that runs while it is edited. See docs/reloading.md.
+//
+// Each edit gives a complete image of the program, next to the older ones in memory. Images only share the globals, which
+// hold the layers in place, and the entries of functions.
+
+// The word that tells the program to look for new images.
+fn live_page() -> Int { 1073676288 }
+
+// ---- What an image builds on ----
+
+// An entry is a jump through an address that comes right after it. `slot` is where that address is.
+struct Entry { at: Int, slot: Int, key: Bytes }
+
+// `entries` has every entry so far, by the identity of its function. `services` has the identities of services, in the order
+// of their places in the globals. `tables` says where images have the operations of each layer, by its identity. `next` is
+// where the next image goes.
+//
+// The rest is only right while `heads`, a mark of all declarations, stays the same: `ids` has the identity of each function
+// by the digest of its key, `current` the functions that have one of the entries, and `places` where the services are.
+struct Live {
+  entries: Map<Int, Entry>, services: List<Int>, tables: Map<Int, List<Int>>, next: Int,
+  heads: Mark, ids: Map<Int, Int>, current: List<Key>, places: Map<Str, Int>,
+}
+
+fn not_live() -> Live {
+  Live { entries: map(), services: [], tables: map(), next: 0, heads: no_mark(), ids: map(), current: [], places: map() }
+}
+
+// `moved` leads old entries to functions that convert what they get. `run` is a function to run as soon as the image loads.
+// `extra` is where the text starts that is not in any file, or -1.
+struct Wanted { live: Live, marking: Option<Marking>, moved: List<Moved>, layers: List<MovedLayer>, run: Option<Str>, extra: Int }
+struct Moved { identity: Int, to: Str }
+// `state` is a struct with what the layer held, and `to` a function that turns it into a struct with the new state.
+struct MovedLayer { identity: Int, title: Str, state: Str, to: Str, had: Int, has: Int }
+
+struct Loaded { live: Live, marking: Marking, names: Names, seen: Known }
+
+// The text of each item, as a mark, and the functions that call themselves.
+struct Known { wholes: Map<Str, Mark>, loops: Map<Str, Bool> }
+struct Image { program: Bytes, loaded: Option<Loaded> }
+
+fn put_wanted(b: Bytes, l: Wanted) -> Bytes {
+  let entries = for id in l.live.entries.keys() with b = b { b.push_bytes(id, 8) }
+  let services = for id in l.live.services with b = entries { b.push_bytes(id, 8) }
+  let layers = for m in l.layers with b = services { b.push_bytes(m.identity, 8).put_text(m.to) }
+  for m in l.moved with b = layers.put_text(l.run.or("")) { b.push_bytes(m.identity, 8).put_text(m.to) }
+}
+
+// The runtime functions that work differently in a live program.
+fn live_items(items: Map<Str, Item>) -> Map<Str, Item> {
+  items.put("rt_stop", must(items.lookup("rt_live_stop"))).put("rt_read_line", must(items.lookup("rt_live_read_line")))
+}
+
+// ---- Identities ----
+
+// Old and new code agree on every value that they pass to a function whose identity stayed the same.
+fn identity(m: Marking, key: Key) -> Int {
+  let names = match key {
+    FuncKeyOf(name, targs) => for t in targs with out = [name] { type_names(t, out) }
+    LayerOpKey(name, _) => [name]
+    _ => []
+  }
+  identity_of(m, empty_bytes().put_key(key), names)
+}
+
+fn identity_of(m: Marking, start: Bytes, names: List<Str>) -> Int {
+  let done = for name in names with r = (Reached { seen: map(), marks: start }) {
+    reach(m.outlines, m.owners.lookup(name).or([]), r)
+  }
+  done.marks.digest(7)
+}
+
+fn name_identity(m: Marking, name: Str) -> Int { identity_of(m, empty_bytes().put_text(name), [name]) }
+
+fn place_in(all: List<Int>, x: Int, i: Int) -> Int { if i == all.len() || all[i] == x { i } else { place_in(all, x, i + 1) } }
+
+// A service whose declaration changed gets a new place, so new code never calls a layer that implements the old one.
+fn live_services(old: List<Int>, m: Marking, names: List<Str>) -> List<Int> {
+  for name in names with all = old {
+    let id = name_identity(m, name)
+    if all.contains(id) { all } else { all.push(id) }
+  }
+}
+
+// What is known about the functions with entries once the declarations are as in `m`.
+fn renewed(l: Live, heads: Mark, m: Marking, names: Names) -> Live {
+  let all = sort_strs(names.services.keys())
+  let services = live_services(l.services, m, all)
+  let places = for name in all with out = map() { out.put(name, place_in(services, name_identity(m, name), 0)) }
+  let entries = l.entries.keys()
+  let now = parallel for id in entries { identity(m, key_of(NameAt { data: must(l.entries.lookup(id)).key, at: 0, digest: 0 })) }
+  let start = Live { ..l, heads, services, places, ids: map(), current: [] }
+  for i in 0..entries.len() with s = start {
+    if now[i] != entries[i] {
+      s
+    } else {
+      let name = must(l.entries.lookup(entries[i])).key
+      Live { ..s, ids: s.ids.put(key_digest(name), now[i]), current: s.current.push(key_of(NameAt { data: name, at: 0, digest: 0 })) }
+    }
+  }
+}
+
+// Old code may still call anything that has an entry, so all of that is built, even if `main` does not need it any more.
+fn live_ask(l: Wanted) -> Ask {
+  let moved = for x in l.moved with roots = l.live.current { roots.push(FuncKeyOf(x.to, [])) }
+  let layered = for x in l.layers with roots = moved {
+    roots.push(FuncKeyOf(x.to, [])).push(LayerOpsKey(x.title)).push(TypeKey(TyNamed(x.state, [])))
+  }
+  Ask { services: l.live.places, roots: for name in listed(l.run) with roots = layered { roots.push(FuncKeyOf(name, [])) } }
+}
+
+// ---- Moving loops to new types ----
+//
+// A loop whose parameters changed type goes on in the new code if its old values can be converted. The conversion is Agua
+// code like any other, so the checker says whether it is right. It declares the old types again, under other names.
+
+// `decls` has the text for each old type, and `stuck` says why a function or layer cannot move.
+struct Conversion { decls: Map<Str, Str>, text: Str, moved: List<Moved>, layers: List<MovedLayer>, stuck: Map<Str, Str> }
+
+// `n` tells the names of this conversion from those of others. With `only`, nothing else is converted.
+struct Turn { old: Loaded, new: Loaded, n: Int, only: Option<List<Str>> }
+
+fn is_asked(t: Turn, name: Str) -> Bool {
+  match t.only {
+    Some(names) => names.contains(name)
+    None => true
+  }
+}
+
+fn conversion(t: Turn) -> Conversion {
+  for name in t.old.names.layers.keys() with c = moved_loops(t) {
+    let id = name_identity(t.old.marking, name)
+    if !is_asked(t, name) || !t.old.live.tables.has(id) || id == name_identity(t.new.marking, name) {
+      c
+    } else {
+      let done = moved_layer(t, name) catch { why => Refused(why) }
+      match done {
+        Taken(decls, text) => {
+          let all = for n in decls.keys() with all = c.decls { all.put(n, must(decls.lookup(n))) }
+          let state = "${name}StateBefore${t.n}"
+          let had = must(t.old.names.layers.lookup(name)).state.len()
+          let has = must(t.new.names.layers.lookup(name)).state.len()
+          let to = MovedLayer { identity: id, title: name, state, to: "state_of_${name}_${t.n}", had, has }
+          Conversion { ..c, decls: all, text: c.text ++ text, layers: c.layers.push(to) }
+        }
+        Refused(why) => Conversion { ..c, stuck: c.stuck.put(name, why) }
+      }
+    }
+  }
+}
+
+fn moved_layer(t: Turn, name: Str) -> Taking fails Str {
+  let old = must(t.old.names.layers.lookup(name))
+  let new = match t.new.names.layers.lookup(name) {
+    Some(l) => l
+    None => fail "it is gone"
+  }
+  if old.implements != new.implements || changed(t, [old.implements]) != [] { fail "its service changed" }
+  let types = for p in old.state with all = [] { type_names(p.ty, all) }
+  let all = changed_types(t, types, map()).keys()
+  let decls = for n in all with out = map() { out.put(n, old_decl(t, all, n)?) }
+  let fields = for p in old.state with out = [] { out.push("${p.name}: ${old_type(t, all, p.ty)}") }
+  let from = for p in old.state with out = [] { out.push(TypedName { ..p, name: "old.${p.name}" }) }
+  let made = for p in new.state with out = [] {
+    let value = carried(t, all, from, TypedName { ..p, name: "old.${p.name}" })?
+    out.push("${p.name}: ${value}")
+  }
+  let wanted = for p in new.state with out = [] { out.push("${p.name}: ${type_text(p.ty)}") }
+  let before = "${name}StateBefore${t.n}"
+  let after = "${name}StateAfter${t.n}"
+  let structs = "struct ${before} { ${fields.join(", ")} }\nstruct ${after} { ${wanted.join(", ")} }\n"
+  Taken(decls, "${structs}fn state_of_${name}_${t.n}(old: ${before}) -> ${after} { ${after} { ${made.join(", ")} } }\n")
+}
+
+fn moved_loops(t: Turn) -> Conversion {
+  let ids = t.old.live.entries
+  for id in ids.keys() with c = (Conversion { decls: map(), text: "", moved: [], layers: [], stuck: map() }) {
+    let key = key_of(NameAt { data: must(ids.lookup(id)).key, at: 0, digest: 0 })
+    let name = asked_name(key)
+    let is_old = t.old.seen.loops.has(name) && is_asked(t, name) && key == FuncKeyOf(name, []) && identity(t.old.marking, key) == id
+    if !is_old || identity(t.new.marking, key) == id {
+      c
+    } else {
+      let done = moved_loop(t, name) catch { why => Refused(why) }
+      match done {
+        Taken(decls, text) => {
+          let all = for n in decls.keys() with all = c.decls { all.put(n, must(decls.lookup(n))) }
+          let to = Moved { identity: id, to: "${name}_before_${t.n}" }
+          Conversion { ..c, decls: all, text: c.text ++ text, moved: c.moved.push(to) }
+        }
+        Refused(why) => Conversion { ..c, stuck: c.stuck.put(name, why) }
+      }
+    }
+  }
+}
+
+// The text of a conversion, or why there is none.
+enum Taking { Taken(Map<Str, Str>, Str), Refused(Str) }
+
+fn text_of(c: Conversion) -> Str { for n in c.decls.keys() with text = c.text { text ++ must(c.decls.lookup(n)) } }
+
+fn moved_loop(t: Turn, name: Str) -> Taking fails Str {
+  let old = must(t.old.names.sigs.lookup(name))
+  let new = match t.new.names.sigs.lookup(name) {
+    Some(sig) => sig
+    None => fail "it is gone"
+  }
+  if new.tparams != [] { fail "it is generic now" }
+  let back = for f in listed(new.failure) with all = type_names(new.ret, []) { type_names(f, all) }
+  if old.ret != new.ret || old.failure != new.failure || changed(t, back) != [] {
+    fail "it returns another type now, and its caller still waits for the old one"
+  }
+  for s in new.uses { if !old.uses.contains(s) { fail "it needs `${s}` now, and was called without it" } }
+  if changed(t, old.uses) != [] { fail "a service that it needs changed" }
+  let types = for p in old.params with all = [] { type_names(p.ty, all) }
+  let all = changed_types(t, types, map()).keys()
+  let decls = for n in all with out = map() { out.put(n, old_decl(t, all, n)?) }
+  let params = for p in old.params with out = [] { out.push("${p.name}: ${old_type(t, all, p.ty)}") }
+  let args = for p in new.params with out = [] { out.push(carried(t, all, old.params, p)?) }
+  let ret = if new.ret == TyUnit { "" } else { " -> ${type_text(new.ret)}" }
+  let needing = if old.uses == [] { "" } else { " needs ${old.uses.join(", ")}" }
+  let fails_text = match new.failure {
+    Some(f) => " fails ${type_text(f)}"
+    None => ""
+  }
+  let call = "${name}(${args.join(", ")})${if new.failure == None { "" } else { "?" }}"
+  Taken(decls, "fn ${name}_before_${t.n}(${params.join(", ")})${ret}${needing}${fails_text} { ${call} }\n")
+}
+
+fn changed(t: Turn, names: List<Str>) -> List<Str> {
+  for n in names with out = [] {
+    if name_identity(t.old.marking, n) == name_identity(t.new.marking, n) { out } else { out.push(n) }
+  }
+}
+
+// The changed types among these, and in what they declare.
+fn changed_types(t: Turn, names: List<Str>, seen: Map<Str, Bool>) -> Map<Str, Bool> {
+  for n in changed(t, names) with seen = seen {
+    match t.old.names.types.lookup(n) {
+      Some(decl) => {
+        if seen.has(n) {
+          seen
+        } else {
+          let inside = for v in decl.variants with all = [] { for f in v.fields with all = all { type_names(f, all) } }
+          changed_types(t, inside, seen.put(n, true))
+        }
+      }
+      None => seen
+    }
+  }
+}
+
+fn old_type(t: Turn, all: List<Str>, ty: Ty) -> Str {
+  match ty {
+    TyList(e) => "List<${old_type(t, all, e)}>"
+    TyNamed(name, args) => {
+      let own = if all.contains(name) { "${name}Before${t.n}" } else { name }
+      let inside = for a in args with out = [] { out.push(old_type(t, all, a)) }
+      if args == [] { own } else { "${own}<${inside.join(", ")}>" }
+    }
+    _ => type_text(ty)
+  }
+}
+
+// The old declaration, and the function that converts its values.
+fn old_decl(t: Turn, all: List<Str>, name: Str) -> Str fails Str {
+  let old = must(t.old.names.types.lookup(name))
+  let new = match t.new.names.types.lookup(name) {
+    Some(decl) => decl
+    None => fail "the type `${name}` is gone"
+  }
+  if old.tparams != [] || new.tparams != [] { fail "`${name}` is generic, which has no conversion yet" }
+  if (old.field_names == None) != (new.field_names == None) { fail "`${name}` is another kind of type now" }
+  let head = "fn adopt_${name}_${t.n}(old: ${name}Before${t.n}) -> ${name} {"
+  match old.field_names {
+    Some(labels) => {
+      let had = for i in 0..labels.len() with out = [] { out.push(TypedName { name: labels[i], ty: old.variants[0].fields[i] }) }
+      let fields = for f in had with out = [] { out.push("${f.name}: ${old_type(t, all, f.ty)}") }
+      let wanted = must(new.field_names)
+      let made = for i in 0..wanted.len() with out = [] {
+        let from = for f in had with out = [] { out.push(TypedName { ..f, name: "old.${f.name}" }) }
+        let to = TypedName { name: "old.${wanted[i]}", ty: new.variants[0].fields[i] }
+        let value = carried(t, all, from, to) catch { why => fail "`${name}.${wanted[i]}`: ${why}" }
+        out.push("${wanted[i]}: ${value}")
+      }
+      "struct ${name}Before${t.n} { ${fields.join(", ")} }\n${head} ${name} { ${made.join(", ")} } }\n"
+    }
+    None => {
+      let cases = for v in old.variants with out = [] {
+        let types = for f in v.fields with out = [] { out.push(old_type(t, all, f)) }
+        out.push("${v.name}Before${t.n}${if types == [] { "" } else { "(${types.join(", ")})" }}")
+      }
+      let arms = for v in old.variants with out = [] {
+        let same = for x in new.variants with found = None { if x.name == v.name { Some(x) } else { found } }
+        let to = match same {
+          Some(x) => x
+          None => fail "`${name}` has no `${v.name}` any more"
+        }
+        if to.fields.len() != v.fields.len() { fail "`${v.name}` holds another number of values now" }
+        let names = for i in 0..v.fields.len() with out = [] { out.push("a${i}") }
+        let made = for i in 0..names.len() with out = [] { out.push(converted(t, all, names[i], v.fields[i], to.fields[i], 0)?) }
+        let left = if names == [] { "" } else { "(${names.join(", ")})" }
+        let right = if made == [] { "" } else { "(${made.join(", ")})" }
+        out.push("${v.name}Before${t.n}${left} => ${v.name}${right}")
+      }
+      "enum ${name}Before${t.n} { ${cases.join(", ")} }\n${head} match old { ${arms.join(", ")} } }\n"
+    }
+  }
+}
+
+// The value of `to`, from the one with the same name, or an empty one.
+fn carried(t: Turn, all: List<Str>, from: List<TypedName>, to: TypedName) -> Str fails Str {
+  let same = for f in from with found = None { if f.name == to.name { Some(f) } else { found } }
+  match same {
+    Some(f) => converted(t, all, f.name, f.ty, to.ty, 0)?
+    None => match to.ty {
+      TyList(_) => "[]"
+      TyNamed("Option", _) => "None"
+      TyNamed("Map", _) => "map()"
+      _ => fail "`${to.name.split("old.").join("")}` is new, and `${type_text(to.ty)}` has no empty value to start with; `Option` has"
+    }
+  }
+}
+
+fn converted(t: Turn, all: List<Str>, e: Str, from: Ty, to: Ty, depth: Int) -> Str fails Str {
+  let names = type_names(from, [])
+  let touched = for n in names with found = false { found || all.contains(n) }
+  let x = "x${depth}"
+  let out = "out${depth}"
+  if from == to && !touched {
+    e
+  } else {
+    match from {
+      TyList(a) => match to {
+        TyList(b) => "(for ${x} in ${e} with ${out} = [] { ${out}.push(${converted(t, all, x, a, b, depth + 1)?}) })"
+        _ => fail unlike(from, to)
+      }
+      TyNamed(name, args) => match to {
+        TyNamed(other, more) => {
+          if name != other {
+            fail unlike(from, to)
+          } else if name == "Option" {
+            "(match ${e} { Some(${x}) => Some(${converted(t, all, x, args[0], more[0], depth + 1)?}), None => None })"
+          } else if name == "Map" {
+            let key = converted(t, all, "k${depth}", args[0], more[0], depth + 1)?
+            let value = converted(t, all, x, args[1], more[1], depth + 1)?
+            "(for k${depth} in ${e}.keys() with ${out} = map() { match ${e}.lookup(k${depth}) { Some(${x}) => ${out}.put(${key}, ${value}), None => ${out} } })"
+          } else if all.contains(name) {
+            "adopt_${name}_${t.n}(${e})"
+          } else {
+            fail unlike(from, to)
+          }
+        }
+        _ => fail unlike(from, to)
+      }
+      _ => fail unlike(from, to)
+    }
+  }
+}
+
+fn unlike(from: Ty, to: Ty) -> Str { "a `${type_text(from)}` cannot become a `${type_text(to)}`" }
+
+// ---- Expressions ----
+
+// A function that gives the value of an expression as text. It needs every service that the expression names, and those
+// of the functions in it.
+fn evaluator(name: Str, text: Str, names: Names) -> Str {
+  let words = words_in(text, 0, [])
+  let needed = for w in words with all = map() {
+    let own = if names.services.has(w) { all.put(w, true) } else { all }
+    match names.sigs.lookup(w) {
+      Some(sig) => for s in sig.uses with all = own { all.put(s, true) }
+      None => own
+    }
+  }
+  let needing = if needed.keys() == [] { "" } else { " needs ${needed.keys().join(", ")}" }
+  "fn ${name}() -> Str${needing} { let value = ${text}\n  \"\${value}\" }\n"
+}
+
+fn words_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
+  if i >= text.size() {
+    out
+  } else if is_word(text.byte(i)) {
+    let end = word_end(text, i)
+    words_in(text, end, out.push(text.slice(i, end)))
+  } else {
+    words_in(text, i + 1, out)
+  }
+}
+
+// ---- Images ----
+
+struct Entering { live: Live, reached: List<Int>, added: Bytes, changes: Bytes }
+
+// The jump at an entry, before its address.
+fn entry_jump(target: Str) -> Bytes {
+  // jmp [rip]; or ldr x16, +8; br x16
+  if target == "linux-arm64" { empty_bytes().push_bytes(1476395088, 4).push_bytes(3592356352, 4) } else { empty_bytes().push_bytes(9727, 6) }
+}
+
+fn live_image(
+  l: Wanted, all: Gathered, ask: Ask, target: Str, m: Marking, numbers: Map<Str, Int>, names: Names, seen: Known,
+) -> Image {
+  let first = l.live.next == 0
+  let base = if first { image_start() } else { l.live.next }
+  let start = base + (if first { elf_size() } else { 80 })
+  let at = places_from(all.placed, start)
+  let end = for i in 0..at.len() with end = start { most(end, at[i] + all.placed[i].size) }
+  let entries_at = (end + 15) / 16 * 16
+  let jump = entry_jump(target)
+  let empty = Entering { live: l.live, reached: at, added: empty_bytes(), changes: empty_bytes() }
+  let entered = for i in 0..at.len() with s = empty {
+    let name = all.names[i]
+    let kind = name.data.byte_at(name.at)
+    if kind == 11 {
+      match key_of(name) {
+        LayerOpsKey(title) => {
+          let id = name_identity(m, title)
+          let tables = s.live.tables.put(id, s.live.tables.lookup(id).or([]).push(at[i]))
+          Entering { ..s, live: Live { ..s.live, tables } }
+        }
+        _ => s
+      }
+    } else if kind != 0 && kind != 3 {
+      s
+    } else {
+      let key = key_of(name)
+      if !numbers.has(asked_name(key)) || is_extra(l, names, asked_name(key)) {
+        s
+      } else {
+        let id = match s.live.ids.lookup(name.digest) {
+          Some(id) => id
+          None => identity(m, key)
+        }
+        match s.live.entries.lookup(id) {
+          Some(e) => {
+            Entering { ..s, reached: s.reached.set(i, e.at), changes: s.changes.push_bytes(e.slot, 8).push_bytes(at[i], 8) }
+          }
+          None => {
+            let here = entries_at + s.added.byte_count()
+            let slot = here + jump.byte_count()
+            let entry = Entry { at: here, slot, key: empty_bytes().put_key(key) }
+            let added = s.added.push_all(jump).push_bytes(at[i], 8)
+            let live = Live {
+              ..s.live, entries: s.live.entries.put(id, entry), ids: s.live.ids.put(name.digest, id), current: s.live.current.push(key),
+            }
+            Entering { live, reached: s.reached.set(i, here), added, changes: s.changes }
+          }
+        }
+      }
+    }
+  }
+  let place = fn_places(all, at)
+  let changes = for x in l.moved with b = entered.changes {
+    match l.live.entries.lookup(x.identity) {
+      Some(e) => b.push_bytes(e.slot, 8).push_bytes(must(place.lookup(x.to)), 8)
+      None => b
+    }
+  }
+  let halves = filled(all.placed, all.targets, at, entered.reached)
+  let code = halves.code.push_bytes(0, entries_at - end).push_all(entered.added)
+  let live = entered.live
+  if first {
+    let program = elf_file(processor_of(target), 7, halves.data, code, globals_size())
+    Image { program, loaded: Some(Loaded { live: Live { ..live, next: 33554432 }, marking: m, names, seen }) }
+  } else {
+    let changes_at = entries_at + entered.added.byte_count()
+    let slots = match l.run {
+      Some(f) => for s in must(names.sigs.lookup(f)).uses with b = empty_bytes() { b.push_bytes(must(ask.services.lookup(s)) + 128, 8) }
+      None => empty_bytes()
+    }
+    let layers = for x in l.layers with b = empty_bytes() {
+      let new = place_of_name(all, at, LayerOpsKey(x.title))
+      let state = place_of_name(all, at, TypeKey(TyNamed(x.state, [])))
+      let to = must(place.lookup(x.to))
+      for old in l.live.tables.lookup(x.identity).or([]) with b = b {
+        b.push_bytes(old, 8).push_bytes(new, 8).push_bytes(state, 8).push_bytes(to, 8).push_bytes(x.had, 8).push_bytes(x.has, 8)
+      }
+    }
+    let layers_at = changes_at + changes.byte_count() + slots.byte_count()
+    let size = layers_at + layers.byte_count() - base
+    let run = match l.run {
+      Some(f) => must(place.lookup(f))
+      None => 0
+    }
+    let head = empty_bytes().push_bytes(base, 8).push_bytes(size, 8).push_bytes(changes_at, 8).push_bytes(changes.byte_count() / 16, 8)
+    let more = head.push_bytes(run, 8).push_bytes(changes_at + changes.byte_count(), 8).push_bytes(slots.byte_count() / 8, 8)
+    let last = more.push_bytes(layers_at, 8).push_bytes(layers.byte_count() / 48, 8).push_bytes(0, 8)
+    let program = last.push_all(halves.data).push_all(code).push_all(changes).push_all(slots).push_all(layers)
+    let next = (base + size + 65535) / 65536 * 65536
+    Image { program, loaded: Some(Loaded { live: Live { ..live, next }, marking: m, names, seen }) }
+  }
+}
+
+// Text that comes with a request is only in one image, so nothing older calls it.
+fn is_extra(l: Wanted, names: Names, name: Str) -> Bool {
+  l.extra >= 0 && match names.sigs.lookup(name) {
+    Some(sig) => sig.span.start >= l.extra
+    None => false
+  }
+}
+
+fn place_of_name(all: Gathered, at: List<Int>, key: Key) -> Int { at[must(all.ids.lookup(key_digest(empty_bytes().put_key(key))))] }
+
+fn fn_places(all: Gathered, at: List<Int>) -> Map<Str, Int> {
+  for i in 0..at.len() with out = map() {
+    let name = all.names[i]
+    if name.data.byte_at(name.at) != 0 {
+      out
+    } else {
+      match key_of(name) {
+        FuncKeyOf(f, targs) => if targs == [] { out.put(f, at[i]) } else { out }
+        _ => out
+      }
+    }
+  }
+}
+
+fn seen_in(source: Source, items: List<Item>, texts: List<TextMarks>) -> Known {
+  for i in 0..texts.len() with s = (Known { wholes: map(), loops: map() }) {
+    let whole = texts[i].whole
+    match items[i] {
+      FuncItem(f) => {
+        let at = extent(items[i])
+        let again = source.text.slice(at.head, at.end).find_text("${f.name}(", 0) != None
+        Known { wholes: s.wholes.put(f.name, whole), loops: if again { s.loops.put(f.name, true) } else { s.loops } }
+      }
+      LayerItem(n, _, _, _) => Known { ..s, wholes: s.wholes.put(n.name, whole) }
+      StructItem(n, _, _, _) => Known { ..s, wholes: s.wholes.put(n.name, whole) }
+      EnumItem(n, _, _) => Known { ..s, wholes: s.wholes.put(n.name, whole) }
+      ServiceItem(n, _) => Known { ..s, wholes: s.wholes.put(n.name, whole) }
+      _ => s
+    }
+  }
+}

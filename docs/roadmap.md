@@ -11,13 +11,13 @@ On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler,
 
 | Build | Nothing cached | One function edited | All cached | Through clang |
 |---|---|---|---|---|
-| `hello` | 3.3 ms | | 0.5 ms | 78 ms |
-| The compiler, 8,600 lines | 50 ms | 13 ms | 1.1 ms | 5.8 s |
+| `hello` | 3.5 ms | | 0.5 ms | 78 ms |
+| The compiler, 8,600 lines | 47 ms | 13 ms | 1.2 ms | 5.8 s |
 
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
 | `hello` | 4,665 bytes | 5,376 bytes | 10,096 bytes |
-| The compiler | 672,262 bytes | 725,900 bytes | 830,760 bytes |
+| The compiler | 760,050 bytes | 819,080 bytes | 951,096 bytes |
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
@@ -57,11 +57,9 @@ backend then serves the browser, servers and hot reloading during development.
 
 ## 2. Hot reloading
 
-`agua dev` keeps the program running and loads each edit into it. An edit to a function's body loads at once, one that changes a
-declaration waits for a safe moment, and one that does not check never loads. [Hot reloading](reloading.md) has the design,
-and what Clojure, Erlang, Zig and Dart taught us. It starts with native programs on Linux.
-
-The compiler then stays in memory between edits, which also makes ordinary builds faster.
+`agua dev` keeps a program running on Linux and loads every edit into it, also when a type or a signature changes, and
+`agua eval` runs expressions inside it. [Hot reloading](reloading.md) says how it works and what is missing. Most of that is
+speed: an edit takes 12 ms in a small program, and 35 ms in one the size of the compiler.
 
 **Done when** saving a change to one function shows its effect in under 10 ms, in a program the size of the compiler.
 

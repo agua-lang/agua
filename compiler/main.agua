@@ -6,6 +6,8 @@ fn usage() -> Str {
     "",
     "  agua check FILE                 report errors without running anything",
     "  agua run   FILE [ARGS..]        compile and run `main`",
+    "  agua dev   FILE [ARGS..]        run `main`, and load every edit into the running program",
+    "  agua eval  FILE EXPRESSION      print a value from the program that `agua dev` runs",
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
@@ -47,6 +49,11 @@ fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
   } else if verb == "run" && args.len() >= 2 {
     let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
     if is_native() { run_native(file, rest)? } else { execute(to_c(file, false)?, rest)? }
+  } else if verb == "dev" && args.len() >= 2 {
+    if !is_native() { fail "`agua dev` works on Linux only so far" }
+    dev(file, for i in 2..args.len() with rest = [] { rest.push(args[i]) })?
+  } else if verb == "eval" && args.len() == 3 {
+    ask_running(file, args[2])?
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" && args.len() == 2 {
@@ -193,11 +200,18 @@ fn is_native() -> Bool needs Process { native_targets().contains(Process.platfor
 // Where units stay from one build to the next. All programs share 256 files, so the cache cannot grow without end. Two that
 // get the same file push each other out, which costs time and nothing else.
 fn cache_file(path: Str, target: Str) -> Option<Str> needs Process {
+  let program = "${Process.variable("PWD").or("")}/${path} ${target}"
+  match cache_folder() {
+    Some(folder) => Some("${folder}/${bit_and(empty_bytes().push_text(program).digest(0), 255)}")
+    None => None
+  }
+}
+
+fn cache_folder() -> Option<Str> needs Process {
   let home = Process.variable("HOME").or("")
   let shared = Process.variable("XDG_CACHE_HOME").or(if home == "" { "" } else { "${home}/.cache" })
   let folder = Process.variable("AGUA_CACHE").or(if shared == "" { "" } else { "${shared}/agua" })
-  let program = "${Process.variable("PWD").or("")}/${path} ${target}"
-  if folder == "" { None } else { Some("${folder}/${bit_and(empty_bytes().push_text(program).digest(0), 255)}") }
+  if folder == "" { None } else { Some(folder) }
 }
 
 fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
@@ -216,7 +230,7 @@ fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
       let source = join_files(files, true)
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
-      let built = build_program(items, source, target, compiler, read_cache(old, compiler))
+      let built = build_program(items, source, target, compiler, read_cache(old, compiler), None)
       reject(built.diags, source)?
       if built.program == empty_bytes() { fail "${path} has no `fn main()`" }
       if slot != "" {

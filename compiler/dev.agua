@@ -1,0 +1,245 @@
+// `agua dev`, which loads every edit into the running program, and `agua eval`, which asks it for a value.
+//
+// Both meet in a folder that belongs to the program's path. It holds the images, numbered from 1, and requests from
+// `agua eval`, whose names start with `ask`.
+
+// `files` is what was read last, and `good` what runs.
+struct Running {
+  file: Str, folder: Str, target: Str, compiler: Mark, files: List<Written>, good: List<Written>, embedded: Map<Str, Str>, cache: Cache,
+  loaded: Loaded, behind: List<Behind>, number: Int, refused: Str,
+}
+
+// An older version that some functions and layers still run, because their state could not move on yet.
+struct Behind { loaded: Loaded, names: List<Str> }
+
+fn live_folder(file: Str) -> Str needs Process fails Str {
+  let path = if file.starts_with("/") { without_slash(file) } else { "${Process.variable("PWD").or("")}/${without_slash(file)}" }
+  let bytes = empty_bytes().push_text(path)
+  let name = "live-${bit_and(bytes.digest(0), 1152921504606846975)}"
+  match cache_folder() {
+    Some(folder) => "${folder}/${name}"
+    None => fail "`agua dev` needs a folder for its cache; set AGUA_CACHE or HOME"
+  }
+}
+
+fn is_running(folder: Str) -> Bool needs Process {
+  Process.run(["sh", "-c", "test -f \"\$0/pid\" && kill -0 \"\$(cat \"\$0/pid\")\" 2>/dev/null", folder]) == 0
+}
+
+// Leaves the program's input to the program, and notes how it ended.
+fn starter() -> Str {
+  [
+    "exec 3<&0; d=\$0",
+    "(AGUA_LIVE=\$d \"\$d/program\" \"\$@\" <&3 3<&- & p=\$!; exec 3<&-; echo \$p >\"\$d/pid\"; wait \$p",
+    "echo \$? >\"\$d/ending\"; mv \"\$d/ending\" \"\$d/status\") &",
+  ].join("\n")
+}
+
+fn dev(file: Str, args: List<Str>) -> Int needs Console, Files, Process fails Str {
+  let folder = live_folder(file)?
+  if is_running(folder) { fail "${file} is already running under `agua dev`" }
+  if Process.run(["sh", "-c", "rm -rf \"\$0\" && mkdir -p \"\$0\" && chmod 700 \"\$0\"", folder]) != 0 { fail "cannot write to ${folder}" }
+  let target = Process.platform()
+  let itself = Files.read_bytes("/proc/self/exe") catch { _ => empty_bytes() }
+  let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
+  let slot = cache_file(file, "${target} live").or("")
+  let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
+  let files = read_files(file)?
+  let wanted = Wanted { live: not_live(), marking: None, moved: [], layers: [], run: None, extra: -1 }
+  let done = compiled(files, "", target, compiler, read_cache(old, compiler), wanted)?
+  match done.kept {
+    Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
+    None => ()
+  }
+  let blank = for _ in 0..512 with b = empty_bytes() { b.push_bytes(0, 8) }
+  save("${folder}/pending", blank)?
+  Files.write_program("${folder}/program", done.program) catch { e => fail explain(e) }
+  if Process.run(["sh", "-c", starter(), folder] ++ args) != 0 { fail "cannot start the program" }
+  let status = follow(Running {
+    file, folder, target, compiler, files, good: files, embedded: done.embedded, cache: done.cache, loaded: done.loaded, behind: [], number: 0, refused: "",
+  })
+  let _ = Process.run(["rm", "-rf", folder])
+  status
+}
+
+fn save(path: Str, data: Bytes) needs Files fails Str { Files.replace(path, data) catch { e => fail explain(e) } }
+
+struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cache>, embedded: Map<Str, Str> }
+
+// `more` is text that is not in any file.
+fn compiled(
+  files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
+) -> Compiled needs Files fails Str {
+  // Jumps reach 128 MiB on ARM64, and the globals follow the code on x86-64.
+  if wanted.live.next > (if target == "linux-arm64" { 125829120 } else { 1006632960 }) {
+    fail "there is no room for more code; start `agua dev` again"
+  }
+  let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", text: more }) }, true)
+  let extra = if more == "" { -1 } else { source.files[files.len()].start }
+  let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }))
+  reject(built.diags, source)?
+  match built.loaded {
+    Some(loaded) => Compiled { program: built.program, loaded, cache: built.kept.or(cache), kept: built.kept, embedded: source.embedded }
+    None => fail "the program has no `fn main()`"
+  }
+}
+
+// Until the program ends.
+fn follow(s: Running) -> Int needs Console, Files, Process {
+  let status = Files.read("${s.folder}/status") catch { _ => "" }
+  if status != "" {
+    status.trim().parse_int().or(1)
+  } else {
+    let names = Files.list(s.folder) catch { _ => [] }
+    let answered = for name in names with s = s { if name.starts_with("ask") { answer(s, name) } else { s } }
+    let next = look_for_edits(answered)
+    let _ = Process.run(["sleep", "0.01"])
+    follow(next)
+  }
+}
+
+fn look_for_edits(s: Running) -> Running needs Console, Files, Process {
+  // A file can be missing for a moment while an editor saves it.
+  let files = read_files(s.file) catch { _ => s.files }
+  let same = for path in s.embedded.keys() with same = files == s.files {
+    let text = Files.read(path) catch { _ => "" }
+    same && s.embedded.lookup(path) == Some(text)
+  }
+  if same {
+    s
+  } else {
+    let seen = Running { ..s, files }
+    let next = reload(seen) catch { message => {
+      if message != s.refused { Console.print_error("refused    the old code keeps running\n${message}") }
+      Running { ..seen, refused: message }
+    } }
+    next
+  }
+}
+
+struct Catching { all: Conversion, text: Str, behind: List<Behind> }
+
+fn still_behind(loaded: Loaded, c: Conversion, more: List<Behind>) -> List<Behind> {
+  if c.stuck.keys() == [] { more } else { more.push(Behind { loaded, names: c.stuck.keys() }) }
+}
+
+fn reload(s: Running) -> Running needs Console, Files, Process fails Str {
+  let wanted = Wanted { live: s.loaded.live, marking: Some(s.loaded.marking), moved: [], layers: [], run: None, extra: -1 }
+  let plain = compiled(s.files, "", s.target, s.compiler, s.cache, wanted)?
+  if plain.loaded.live.heads == s.loaded.live.heads {
+    announced(s, plain, send(s, plain)?, for b in s.behind with names = [] { names ++ b.names })
+  } else {
+    converted_reload(s, plain, wanted)?
+  }
+}
+
+fn converted_reload(s: Running, plain: Compiled, wanted: Wanted) -> Running needs Console, Files, Process fails Str {
+  let last = conversion(Turn { old: s.loaded, new: plain.loaded, n: (s.number + 1) * 1000, only: None })
+  // What an older version says about a name counts, since that is the one that runs.
+  let older = for b in s.behind with names = [] { names ++ b.names }
+  let stuck = for name in last.stuck.keys() with out = map() {
+    if older.contains(name) { out } else { out.put(name, must(last.stuck.lookup(name))) }
+  }
+  let first = Conversion { ..last, stuck }
+  let start = Catching { all: first, text: text_of(first), behind: still_behind(s.loaded, first, []) }
+  let caught = for i in 0..s.behind.len() with so_far = start {
+    let b = s.behind[i]
+    let c = conversion(Turn { old: b.loaded, new: plain.loaded, n: (s.number + 1) * 1000 + i + 1, only: Some(b.names) })
+    let stuck = for name in c.stuck.keys() with stuck = so_far.all.stuck { stuck.put(name, must(c.stuck.lookup(name))) }
+    let all = Conversion { ..so_far.all, moved: so_far.all.moved ++ c.moved, layers: so_far.all.layers ++ c.layers, stuck }
+    Catching { all, text: so_far.text ++ text_of(c), behind: still_behind(b.loaded, c, so_far.behind) }
+  }
+  let c = caught.all
+  let text = caught.text
+  let done = if text == "" {
+    plain
+  } else {
+    compiled(s.files, text, s.target, s.compiler, plain.cache, Wanted { ..wanted, moved: c.moved, layers: c.layers })?
+  }
+  let after = announced(s, Compiled { ..plain, loaded: Loaded { ..plain.loaded, live: Live { ..done.loaded.live, heads: plain.loaded.live.heads } } }, send(s, done)?, [])
+  for name in c.stuck.keys() { Console.print_error("still old  `${name}`: ${c.stuck.lookup(name).or("")}") }
+  Running { ..after, behind: caught.behind }
+}
+
+// Says what an edit did. `old` are the names that already ran older code, and still do.
+fn announced(s: Running, now: Compiled, sent: Running, old: List<Str>) -> Running needs Console {
+  let names = for name in now.loaded.seen.wholes.keys() with out = [] {
+    if s.loaded.seen.wholes.lookup(name) == now.loaded.seen.wholes.lookup(name) { out } else { out.push(name) }
+  }
+  let gone = for name in s.loaded.seen.wholes.keys() with out = [] { if now.loaded.seen.wholes.has(name) { out } else { out.push(name) } }
+  if names != [] { Console.print_error("loaded     ${names.join(", ")}") }
+  if gone != [] { Console.print_error("removed    ${gone.join(", ")}") }
+  for name in old { if names.contains(name) { Console.print_error("still old  `${name}`") } }
+  Running { ..sent, good: s.files, embedded: now.embedded, cache: now.cache, loaded: now.loaded, refused: "" }
+}
+
+// Gives an image to the program.
+fn send(s: Running, c: Compiled) -> Running needs Files, Process fails Str {
+  let number = s.number + 1
+  save("${s.folder}/${number}", c.program)?
+  // Writes into the page that the program shares, without making the file shorter first.
+  let _ = Process.run(["sh", "-c", "printf 1 1<>\"\$0/pending\"", s.folder])
+  Running { ..s, number, loaded: Loaded { ..s.loaded, live: Live { ..c.loaded.live, heads: s.loaded.live.heads } } }
+}
+
+// A request has the folder for the answer on its first line, then the expression. An answer starts with `=` or `!`.
+fn answer(s: Running, name: Str) -> Running needs Files, Process {
+  let text = Files.read("${s.folder}/${name}") catch { _ => "" }
+  Files.remove("${s.folder}/${name}") catch { _ => () }
+  match text.find_text("\n", 0) {
+    Some(end) => {
+      let done = evaluated(s, text.slice(end + 1, text.size())) catch { message => Evaluated { running: s, text: "!${message}" } }
+      Files.replace("${text.slice(0, end)}/answer", empty_bytes().push_text(done.text)) catch { _ => () }
+      done.running
+    }
+    None => s
+  }
+}
+
+struct Evaluated { running: Running, text: Str }
+
+fn evaluated(s: Running, text: Str) -> Evaluated needs Files, Process fails Str {
+  let run = "evaluate_${s.number + 1}"
+  let wanted = Wanted { live: s.loaded.live, marking: Some(s.loaded.marking), moved: [], layers: [], run: Some(run), extra: -1 }
+  let done = compiled(s.good, evaluator(run, text, s.loaded.names), s.target, s.compiler, s.cache, wanted)?
+  let sent = send(s, done)?
+  Evaluated { running: sent, text: wait_for("${s.folder}/${sent.number}.out", s.folder, 1000) }
+}
+
+fn wait_for(path: Str, folder: Str, tries: Int) -> Str needs Files, Process {
+  let text = Files.read(path) catch { _ => "" }
+  let ended = Files.read("${folder}/status") catch { _ => "" }
+  if text.ends_with(".") {
+    text.slice(0, text.size() - 1)
+  } else if ended != "" {
+    "!the program ended"
+  } else if tries == 0 {
+    "!the program is busy; it evaluates this at the next pass of a function that calls itself, or when it waits for input"
+  } else {
+    let _ = Process.run(["sleep", "0.005"])
+    wait_for(path, folder, tries - 1)
+  }
+}
+
+fn ask_running(file: Str, text: Str) -> Int needs Console, Files, Process fails Str {
+  let folder = live_folder(file)?
+  if !is_running(folder) { fail "${file} is not running; start it with `agua dev ${file}`" }
+  let own = Process.temp_dir()
+  let parts = own.split("/")
+  save("${folder}/ask-${parts[parts.len() - 1]}", empty_bytes().push_text("${own}\n${text}"))?
+  let got = wait_for_answer("${own}/answer", folder)
+  let _ = Process.run(["rm", "-rf", own])
+  if !got.starts_with("=") { fail (if got == "" { "the program ended" } else { got.slice(1, got.size()) }) }
+  Console.print(got.slice(1, got.size()))
+  0
+}
+
+fn wait_for_answer(path: Str, folder: Str) -> Str needs Files, Process {
+  let text = Files.read(path) catch { _ => "" }
+  if text != "" || !is_running(folder) {
+    text
+  } else {
+    let _ = Process.run(["sleep", "0.005"])
+    wait_for_answer(path, folder)
+  }
+}

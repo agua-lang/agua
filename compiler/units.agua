@@ -510,9 +510,10 @@ fn asked(w: Whole, key: Key) -> Bytes {
 }
 
 // The program, which is empty if it has mistakes or no `main`. `kept` is for the next build, unless the cache will do.
-struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache> }
+// `loaded` is what later images of a live program build on.
+struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache>, loaded: Option<Loaded> }
 
-fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None } }
+fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None, loaded: None } }
 
 struct Wheres { names: Names, wrong: Map<Int, Diag> }
 
@@ -565,10 +566,12 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
 }
 
 // `compiler` stands for the compiler itself, since any change to it can change every unit.
-fn build_program(items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache) -> Built {
+fn build_program(
+  items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache, live: Option<Wanted>,
+) -> Built {
   match declare_all(items) {
     Broken(d) => not_built(unread_first(items, source, [d]))
-    Declared(declared) => build_declared(items, declared, source, target, compiler, cache)
+    Declared(declared) => build_declared(items, declared, source, target, compiler, cache, live)
   }
 }
 
@@ -576,6 +579,7 @@ struct Results { units: List<Kept>, wrong: Map<Int, Diag> }
 
 fn build_declared(
   items: List<Item>, declared: Names, source: Source, target: Str, compiler: Mark, cache: Cache,
+  live: Option<Wanted>,
 ) -> Built {
   let wheres = check_wheres(items, declared, source)
   let names = wheres.names
@@ -585,26 +589,40 @@ fn build_declared(
     b.put_text(name).put_text(must(source.embedded.lookup(name)))
   }
   let files = mark_of(embedded)
-  let given = empty_bytes().put_mark(compiler).put_text(target)
+  let given = empty_bytes().put_mark(compiler).put_text(target).push_bytes(if live == None { 0 } else { 1 }, 1)
   let paths = for f in source.files with b = given.put_mark(files) { b.put_text(f.path) }
-  let heads = mark_of(for t in texts with b = paths { b.put_mark(t.head) })
+  let wanted = match live {
+    Some(l) => put_wanted(paths, l)
+    None => paths
+  }
+  let heads = mark_of(for t in texts with b = wanted { b.put_mark(t.head) })
   let steady = cache.heads == heads && cache.items.len() == n
   let provides = for i in 0..n with out = [] {
     out.push(if steady && cache.items[i].whole == texts[i].whole { cache.items[i].provides } else { provided_by(source, items[i]) })
   }
-  let layered = layered_by(provides, names)
+  let layered = if live == None {
+    layered_by(provides, names)
+  } else {
+    // Code that loads later may provide any of them.
+    for name in host_services() with all = layered_by(provides, names) { all.put(name, true) }
+  }
   let base = mark_of(for name in sort_strs(layered.keys()) with b = given { b.put_text(name) })
-  let w = Whole { target, names, items: by_name(items), source, layered }
+  let w = Whole { target, live: live != None, names, items: if live == None { by_name(items) } else { live_items(by_name(items)) }, source, layered }
 
   let alike = steady && cache.base == base
-  let plan = if alike {
-    quick_plan(items, texts, cache)
+  let shape = mark_of(for t in texts with b = given.put_mark(files) { b.put_mark(t.head) })
+  let before = match live {
+    Some(l) => if l.live.heads == shape { l.marking } else { None }
+    None => None
+  }
+  let marking = if alike && (live == None || before != None) {
+    before
   } else {
     let owners = owners_of(items, n)
     let own = parallel for i in 0..n { outline(source, items[i], texts[i], owners) }
-    let outlines = own.push(Outline { head: files, whole: files, heads: [], all: [] })
-    careful_plan(items, Marking { base, outlines, owners }, n, cache)
+    Some(Marking { base, outlines: own.push(Outline { head: files, whole: files, heads: [], all: [] }), owners })
   }
+  let plan = if alike { quick_plan(items, texts, cache) } else { careful_plan(items, must(marking), n, cache) }
   let attempts = parallel for i in plan.todo { attempt(w, items[i]) }
   let start = Results { units: plan.kept, wrong: wheres.wrong }
   let results = for k in 0..plan.todo.len() with s = start {
@@ -622,39 +640,64 @@ fn build_declared(
     not_built(unread_first(items, source, wrong))
   } else {
     let before = for i in 0..n with out = [] { out.push(Before { whole: texts[i].whole, provides: provides[i] }) }
-    let edited = if alike { same_order(cache, texts, results.units) } else { None }
+    let edited = if alike && live == None { same_order(cache, texts, results.units) } else { None }
+    let numbers = numbers_of(items, n)
+    let renewing = match live {
+      Some(l) => if l.live.heads == shape { live } else { Some(Wanted { ..l, live: renewed(l.live, shape, must(marking), names) }) }
+      None => None
+    }
+    let ask = match live {
+      Some(l) => live_ask(must(renewing))
+      None => Ask { services: numbered(sort_strs(names.services.keys())), roots: [] }
+    }
     match edited {
       Some(units) => {
         let program = link(placed_again(w, cache, units), cache.targets, target)
         let kept = if plan.todo == [] { None } else { Some(Cache { ..cache, items: before, kept: units }) }
-        Built { program, diags: [], kept }
+        Built { program, diags: [], kept, loaded: None }
       }
       None => {
-        let all = gather_all(w, plan, results.units, numbers_of(items, n))
-        let program = link(all.placed, all.targets, target)
+        let all = gather_all(w, plan, results.units, numbers, ask)
+        let image = match live {
+          Some(l) => live_image(must(renewing), all, ask, target, must(marking), numbers, names, seen_in(source, items, texts))
+          None => Image { program: link(all.placed, all.targets, target), loaded: None }
+        }
+        let program = image.program
+        let loaded = image.loaded
         if all.fresh || !alike {
           let used = used_units(all)
           let order = put_order(all, used)
           let kept = Cache { compiler, heads, base, items: before, kept: units_of(all, used), order, targets: all.targets }
-          Built { program, diags: [], kept: Some(kept) }
+          Built { program, diags: [], kept: Some(kept), loaded }
         } else {
-          Built { program, diags: [], kept: None }
+          Built { program, diags: [], kept: None, loaded }
         }
       }
     }
   }
 }
 
-fn gather_all(w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>) -> Gathered {
-  let entry = empty_bytes().put_key(EntryKey)
-  let first = NameAt { data: entry, at: 0, digest: key_digest(entry) }
+fn gather_all(w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>, ask: Ask) -> Gathered {
   let pieces = for i in 0..units.len() with all = map() { with_pieces(all, units[i].unit, i) }
   let start = Gathered {
-    ids: map().put(first.digest, 0), names: [first], placed: [], targets: empty_bytes(), units, pieces, fresh: plan.todo != [],
+    ids: map(), names: [], placed: [], targets: empty_bytes(), units, pieces, fresh: plan.todo != [],
   }
-  let services = sort_strs(w.names.services.keys())
-  gather(Asking { w, services, numbers, marking: plan.marking, spare: plan.spare }, start, 0)
+  let asked = for key in [EntryKey] ++ ask.roots with g = start {
+    let name = empty_bytes().put_key(key)
+    let digest = key_digest(name)
+    if g.ids.has(digest) {
+      g
+    } else {
+      Gathered { ..g, ids: g.ids.put(digest, g.names.len()), names: g.names.push(NameAt { data: name, at: 0, digest }) }
+    }
+  }
+  gather(Asking { w, services: ask.services, numbers, marking: plan.marking, spare: plan.spare }, asked, 0)
 }
+
+// What to build besides everything `main` needs, and where the globals hold each service.
+struct Ask { services: Map<Str, Int>, roots: List<Key> }
+
+fn numbered(names: List<Str>) -> Map<Str, Int> { for i in 0..names.len() with out = map() { out.put(names[i], i) } }
 
 fn whole_unit(unit: Bytes) -> Packed { unit_at(unit, 0, unit.byte_count()) }
 
@@ -717,7 +760,7 @@ fn with_pieces(all: Map<Int, Found>, u: Packed, number: Int) -> Map<Int, Found> 
   }
 }
 
-struct Asking { w: Whole, services: List<Str>, numbers: Map<Str, Int>, marking: Option<Marking>, spare: Map<Mark, Kept> }
+struct Asking { w: Whole, services: Map<Str, Int>, numbers: Map<Str, Int>, marking: Option<Marking>, spare: Map<Mark, Kept> }
 
 // `ids` gives a number to the digest of each name that the program needs. Names of places in memory that are no pieces
 // have numbers below zero: -1 for the line of the piece itself, and -2, -3.. for the services.
@@ -786,7 +829,7 @@ fn service_of(key: Key) -> Str {
 struct Reaching { ids: Map<Int, Int>, names: List<NameAt>, targets: Bytes, here: Bool }
 
 // Adds piece `i`, and gives numbers to the names it refers to.
-fn place_piece(g: Gathered, w: Whole, services: List<Str>, i: Int) -> Gathered {
+fn place_piece(g: Gathered, w: Whole, services: Map<Str, Int>, i: Int) -> Gathered {
   let found = must(g.pieces.lookup(g.names[i].digest))
   let u = g.units[found.unit].unit
   let data = u.data
@@ -804,7 +847,7 @@ fn place_piece(g: Gathered, w: Whole, services: List<Str>, i: Int) -> Gathered {
         let name = name_at(u, key)
         let id = match data.byte_at(name.at) {
           14 => -1
-          15 => -2 - position_of(services, service_of(key_of(name)), 0)
+          15 => -2 - must(services.lookup(service_of(key_of(name))))
           _ => s.names.len()
         }
         let names = if id < 0 { s.names } else { s.names.push(name) }

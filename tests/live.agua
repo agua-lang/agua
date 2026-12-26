@@ -1,0 +1,28 @@
+// Keeps what it reads. tests/run.agua edits it while it runs.
+
+struct Item { name: Str, price: Int }
+service Till {
+  fn add(n: Int) -> Int
+  fn total() -> Int
+}
+layer Drawer(sum: Int) for Till {
+  fn add(n: Int) -> Int {
+    become sum = sum + n
+    sum
+  }
+  fn total() -> Int { sum }
+}
+fn show(i: Item) -> Str { "${i.name}: ${i.price}" }
+fn serve(items: List<Item>) needs Console, Till {
+  match Console.read_line() {
+    None => Console.print("bye ${items.len()} ${Till.total()}")
+    Some(line) => {
+      let item = Item { name: line, price: line.size() }
+      let _ = Till.add(item.price)
+      let all = items.push(item)
+      Console.print("${show(item)} | ${all}")
+      serve(all)
+    }
+  }
+}
+fn main() needs Console { provide Drawer(0) { serve([]) } }

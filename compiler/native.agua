@@ -5,8 +5,9 @@
 // own something, so leaving early can release them.
 
 // What every piece may read. `layered` holds the services that some layer in the program provides; operations of the
-// others go straight to the runtime. `items` holds the functions and layers.
-struct Whole { target: Str, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool> }
+// others go straight to the runtime. `items` holds the functions and layers. `live` says that the program can load new code
+// while it runs.
+struct Whole { target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool> }
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
 
@@ -392,7 +393,9 @@ fn write_entry(w: Whole) needs Machine {
   let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
   Machine.enter_program(globals_start(), 6291456)
-  for name in sig.uses {
+  if w.live { Machine.call_piece(raw("rt_live_start")) }
+  // Code that loads later may need any of them.
+  for name in if w.live { host_services() } else { sig.uses } {
     if w.layered.has(name) {
       Machine.address(0, HostOpsKey(name), 0)
       Machine.store_service(name, 0)
@@ -612,30 +615,42 @@ fn origin_of(w: Whole, key: Key) -> Int {
 
 // Lays the pieces out one after the other and fills in their references.
 fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
-  // Constants first, since only they need to be aligned.
+  let start = image_start() + elf_size()
+  let at = places_from(all, start)
+  let out = filled(all, targets, at, at)
+  elf_file(processor_of(target), 5, out.data, out.code, globals_size())
+}
+fn processor_of(target: Str) -> Int { if target == "linux-arm64" { 183 } else { 62 } }
+fn globals_size() -> Int { 139264 }
+
+// Constants first, since only they need to be aligned.
+fn places_from(all: List<Placed>, start: Int) -> List<Int> {
   let data = for x in all with n = 0 { if x.at.is_code { n } else { n + x.size } }
-  let base = image_start() + elf_size()
-  let places = for x in all with s = (Laying { data: base, code: base + data, at: [] }) {
+  let done = for x in all with s = (Laying { data: start, code: start + data, at: [] }) {
     if x.at.is_code {
       Laying { ..s, code: s.code + x.size, at: s.at.push(s.code) }
     } else {
       Laying { ..s, data: s.data + x.size, at: s.at.push(s.data) }
     }
   }
-  let out = for i in 0..all.len() with out = (Halves { data: empty_bytes(), code: empty_bytes() }) {
-    if all[i].at.is_code {
-      Halves { ..out, code: with_piece(out.code, all[i], targets, places.at, i) }
-    } else {
-      Halves { ..out, data: with_piece(out.data, all[i], targets, places.at, i) }
-    }
-  }
-  elf_file(if target == "linux-arm64" { 183 } else { 62 }, out.data, out.code, 139264)
+  done.at
 }
 struct Laying { data: Int, code: Int, at: List<Int> }
 struct Halves { data: Bytes, code: Bytes }
 
+// `at` says where each piece is, and `reached` where others find it.
+fn filled(all: List<Placed>, targets: Bytes, at: List<Int>, reached: List<Int>) -> Halves {
+  for i in 0..all.len() with out = (Halves { data: empty_bytes(), code: empty_bytes() }) {
+    if all[i].at.is_code {
+      Halves { ..out, code: with_piece(out.code, all[i], targets, at[i], reached) }
+    } else {
+      Halves { ..out, data: with_piece(out.data, all[i], targets, at[i], reached) }
+    }
+  }
+}
+
 // Adds the code of a piece, with every reference filled in.
-fn with_piece(b: Bytes, x: Placed, targets: Bytes, places: List<Int>, i: Int) -> Bytes {
+fn with_piece(b: Bytes, x: Placed, targets: Bytes, own: Int, places: List<Int>) -> Bytes {
   let start = b.byte_count()
   for r in 0..x.count with out = b.push_all(x.data.copy_bytes(x.code, x.code + x.size)) {
     let place = x.data.number_at(x.refs + 16 * r, 8)
@@ -647,15 +662,11 @@ fn with_piece(b: Bytes, x: Placed, targets: Bytes, places: List<Int>, i: Int) ->
     let to = target + shift_right(how, 8) - 1099511627776
     let at = start + offset
     if width == 0 {
-      out.set_bytes(at, target - places[i] - offset - 4, 4)
+      out.set_bytes(at, target - own - offset - 4, 4)
     } else if width > 0 {
       out.set_bytes(at, to, width)
     } else {
-      a_fill(out, at, width, target - places[i] - offset, to)
+      a_fill(out, at, width, target - own - offset, to)
     }
   }
-}
-
-fn position_of(names: List<Str>, name: Str, i: Int) -> Int {
-  if names[i] == name { i } else { position_of(names, name, i + 1) }
 }

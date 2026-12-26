@@ -54,6 +54,8 @@ build/agua test examples/bank.agua
 |---|---|
 | `agua check FILE` | Reports errors without running anything |
 | `agua run FILE [ARGS..]` | Compiles and runs `main` |
+| `agua dev FILE [ARGS..]` | Runs `main`, and loads every edit into the running program |
+| `agua eval FILE EXPRESSION` | Prints a value from the program that `agua dev` runs |
 | `agua test FILE [--runs N]` | Runs tests, and searches every contract with N inputs (default 500) |
 | `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
@@ -66,8 +68,8 @@ they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to noth
 
 The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua
 takes from [Alien](https://github.com/alienlang/alien) and [Blood](https://github.com/anomalyco/blood), and why. The [roadmap](docs/roadmap.md)
-covers WebAssembly, the web, mobile and packages. [Processes](docs/processes.md) and [hot reloading](docs/reloading.md)
-describe designs that are not built yet.
+covers WebAssembly, the web, mobile and packages. [Hot reloading](docs/reloading.md) says how `agua dev` works, and
+[processes](docs/processes.md) describes the planned concurrency model.
 
 ## Work on the compiler
 

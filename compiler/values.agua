@@ -953,7 +953,20 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
     let dead = held_at(holds, i, holds.len() - 1) < 0
     if dead { Machine.store_slot(i, 0) } else { replace_slot(i, t) }
   }
-  Machine.jump(0) // the first label of every function
+  if Gen.whole().live && !Gen.is_raw() && n <= 8 {
+    // Every pass looks for new code, and goes through the function's entry, which may lead there.
+    let none = Machine.new_label()
+    Machine.number(0, live_page())
+    Machine.load_at(0, 0, 0)
+    Machine.apply(OpCompare, Num(0), None)
+    Machine.jump_if(if_equal(), none)
+    Machine.call_piece(raw("rt_reload"))
+    Machine.place_label(none)
+    for i in 0..n { Machine.load_slot(i, i) }
+    Machine.leave_to(FuncKeyOf(own.name, own.targs))
+  } else {
+    Machine.jump(0) // the first label of every function
+  }
 }
 
 fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) needs Gen, Machine {
@@ -1042,6 +1055,21 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "rt_claim" => {
       into_second(two(args[0], args[1]))
       Machine.claim()
+      true
+    }
+    "rt_call_guarded" => {
+      into_second(two(args[0], args[1]))
+      Machine.call_guarded()
+      true
+    }
+    "rt_call_at" => {
+      into_second(two(args[0], args[1]))
+      Machine.call_at()
+      true
+    }
+    "rt_give_up" => {
+      value(args[0], false)
+      Machine.give_up()
       true
     }
     "rt_syscall" => {

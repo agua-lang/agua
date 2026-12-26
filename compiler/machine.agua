@@ -50,6 +50,8 @@ service Machine {
   // Sets the frame size of the function being written, in words.
   fn close_frame(words: Int)
   fn leave_frame()
+  // Undoes the frame and goes on in another function, whose arguments are in the registers.
+  fn leave_to(to: Key)
 
   fn number(reg: Int, n: Int)
   fn address(reg: Int, of: Key, add: Int)
@@ -71,6 +73,12 @@ service Machine {
   fn store_byte(offset: Int)
   // Adds register 1 to the word at the address in 0, in one step for all processes. Leaves the old word in 0.
   fn claim()
+  // Calls the function at the address in register 0, after keeping the place in the stack at the address in 1.
+  fn call_guarded()
+  // Calls the function at the address in register 0 with the argument in 1.
+  fn call_at()
+  // Returns 0 from the guarded call whose place in the stack is kept at the address in register 0.
+  fn give_up()
 
   // Register 0 with an operand. With a label, it jumps there on overflow.
   fn apply(op: Op, by: Operand, overflow: Option<Int>)
@@ -197,6 +205,10 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
   }
   fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
   fn leave_frame() { become code = code.push_bytes(50121, 2) }
+  fn leave_to(to: Key) {
+    become code = code.push_bytes(59849, 2).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
+  }
 
   fn number(reg: Int, n: Int) { become code = x_number(code, x_reg(reg), n) }
   fn address(reg: Int, of: Key, add: Int) {
@@ -225,6 +237,12 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
   fn store_byte(offset: Int) { become code = x_mem(code, 136, 1, 1, 0, offset) }
   // lock xadd [rax], rcx; mov rax, rcx
   fn claim() { become code = code.push_bytes(37598742768, 5).push_bytes(13142344, 3) }
+  // push rbp; mov [rcx], rsp; call rax; pop rbp
+  fn call_guarded() { become code = code.push_bytes(26406967031973973, 7) }
+  // xchg rax, rcx; call rcx
+  fn call_at() { become code = code.push_bytes(3523187016, 4) }
+  // mov rsp, [rax]; sub rsp, 8; xor eax, eax; ret
+  fn give_up() { become code = code.push_bytes(2511848408648520, 7).push_bytes(12828721, 3) }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {
     become code = x_apply(code, op, by)
@@ -396,6 +414,7 @@ fn a_system(n: Int) -> Int {
     268 => 53
     318 => 278
     8 => 62 // lseek
+    271 => 73
     _ => trap("system call ${n} has no number on ARM64")
   }
 }
@@ -452,6 +471,11 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
   }
   // mov sp, x29; ldp x29, x30, [sp], 16; ret
   fn leave_frame() { become code = a_word(a_word(a_word(code, 2432697279), 2831252477), 3596551104) }
+  fn leave_to(to: Key) {
+    become code = a_word(a_word(code, 2432697279), 2831252477)
+    become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
+    become code = a_word(code, 335544320)
+  }
 
   fn number(reg: Int, n: Int) { become code = a_number(code, reg, n) }
   fn address(reg: Int, of: Key, add: Int) {
@@ -484,6 +508,18 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     // again: ldaxr x9, [x0]; add x10, x9, x1; stlxr w11, x10, [x0]; cbnz w11, again; mov x0, x9
     let added = a_word(a_word(code, 3361733641), 2332098858)
     become code = a_word(a_word(a_word(added, 3356228618), 905969579), 2852717536)
+  }
+  fn call_guarded() {
+    // adr x9, end; stp x29, x9, [sp, -16]!; mov x10, sp; str x10, [x1]; blr x0; end: ldp x29, x9, [sp], 16
+    let kept = a_word(a_word(a_word(code, 268435625), 2847877117), 2432697322)
+    become code = a_word(a_word(a_word(kept, 4177526826), 3594452992), 2831230973)
+  }
+  // mov x9, x0; mov x0, x1; blr x9
+  fn call_at() { become code = a_word(a_word(a_word(code, 2852127721), 2852193248), 3594453280) }
+  fn give_up() {
+    // ldr x10, [x0]; mov sp, x10; ldp x29, x9, [sp]; mov x0, 0; br x9
+    let moved = a_word(a_word(a_word(code, 4181721098), 2432696671), 2839554045)
+    become code = a_word(a_word(moved, 3531603968), 3592356128)
   }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {
@@ -625,14 +661,14 @@ fn globals_start() -> Int { 1073741824 }
 
 // The file is mapped as it is: these headers, the constants, then the code. Constants are never written to. The globals
 // start out as zeros and take no space in the file.
-fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
+fn elf_file(processor: Int, access: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
   let size = elf_size() + data.byte_count() + code.byte_count()
   let entry = image_start() + elf_size() + data.byte_count()
   let ident = empty_bytes().push_bytes(282584257676671, 8).push_bytes(0, 8)
   let kind = ident.push_bytes(2, 2).push_bytes(processor, 2).push_bytes(1, 4).push_bytes(entry, 8).push_bytes(64, 8)
   let head = kind.push_bytes(0, 8).push_bytes(0, 4).push_bytes(64, 2).push_bytes(56, 2).push_bytes(3, 2).push_bytes(0, 6)
-  // Readable and executable; readable and writable; and a stack that cannot be executed.
-  let one = elf_segment(head, 1, 5, image_start(), size, size, 65536)
+  // Readable and executable, unless `access` also allows writing; readable and writable; and a stack that cannot be executed.
+  let one = elf_segment(head, 1, access, image_start(), size, size, 65536)
   let two = elf_segment(one, 1, 6, globals_start(), 0, globals_size, 65536)
   elf_segment(two, 1685382481, 6, 0, 0, 0, 16).push_all(data).push_all(code)
 }
