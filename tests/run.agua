@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + mistakes(under)? + traps(under)? + backends(under)? + cache(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + cache(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -86,6 +86,51 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
   let vacuous = program(under, "test", "fn f(n: Int) -> Int requires n != n ensures result == 0 { 1 }")?
   let ok = vacuous.status == 1 && has_text(vacuous.output, "none of the inputs tried could be checked")
   missed + verdict("a contract nothing could check does not pass", ok, vacuous)
+}
+
+// A function or test, and what `agua prove` must say about it: "proved", "can stop" when it is proved but a check in it can
+// still stop the program, or "not proved".
+struct Claim { answer: Str, text: Str }
+
+fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let all = [
+    Claim { answer: "proved", text: "fn f(n: Int) -> Int ensures result >= 0 && result < 64 { let r = n % 64; if r < 0 { r + 64 } else { r } }" },
+    Claim { answer: "proved", text: "fn f(r: Range) -> Int ensures result >= r.from ensures result <= r.to { r.from + (r.to - r.from) / 2 }" },
+    Claim { answer: "proved", text: "fn f(n: Int, best: Int) -> Int requires n >= 0 ensures result >= best { if n == 0 { best } else { f(n - 1, if n > best { n } else { best }) } }" },
+    Claim { answer: "proved", text: "fn f(xs: List<Int>) -> List<Int> ensures result.len() == xs.len() { for x in xs with out = [] { out.push(x) } }" },
+    Claim { answer: "proved", text: "fn f<T>(xs: List<T>, i: Int, x: T) -> List<T> requires i >= 0 && i < xs.len() ensures result[i] == x ensures result.len() == xs.len() { xs.set(i, x) }" },
+    Claim { answer: "proved", text: "fn f(o: Option<Range>) -> Int ensures o == None || result >= 0 { match o { Some(r) => r.to - r.from, None => -1 } }" },
+    Claim { answer: "proved", text: "test \"f\" (m: Map<Str, Int>, k: Str, j: Str) { assert j == k || m.put(k, 1).lookup(j) == m.lookup(j) }" },
+    Claim { answer: "proved", text: "fn f(n: Int) needs Clock { if n > Clock.now_ms() { assert n - 1 >= Clock.now_ms() || true } }" },
+    Claim { answer: "proved", text: "fn f(n: Int) -> Int ensures result >= 0 && result < 256 { bit_and(n, 255) }" },
+    // Each of these is right whenever the function returns, but a check can stop it before that.
+    Claim { answer: "can stop", text: "fn f(n: Int) -> Int ensures result >= 0 { if n < 0 { -n } else { n } }" },
+    Claim { answer: "can stop", text: "fn f(n: Int) -> Int ensures result > n { n + 1 }" },
+    Claim { answer: "can stop", text: "fn f(a: Int, b: Int) -> Int ensures b != 0 { a / b }" },
+    Claim { answer: "can stop", text: "fn f(xs: List<Int>) -> Int ensures xs != [] { xs[0] }" },
+    // None of these are true.
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result > n { if n == 4242 { n } else { n + 1 } }" },
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { n % 5 }" },
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { bit_and(n, -2) }" },
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result * 2 == n { n / 2 }" },
+    Claim { answer: "not proved", text: "fn f(a: Int, b: Int) -> Int requires a > -9 && a < 9 && b > -9 && b < 9 ensures result >= 0 { a * b }" },
+    Claim { answer: "not proved", text: "fn f(a: Map<Int, Int>, b: Map<Int, Int>) -> Bool requires a == b ensures result { a.keys() == b.keys() }" },
+    Claim { answer: "not proved", text: "fn f(a: Str, b: Str) -> Bool requires a.size() == b.size() ensures result { a == b }" },
+    Claim { answer: "not proved", text: "fn f(xs: List<Int>) -> List<Int> ensures result.len() == xs.len() { for x in xs with out = [] { if x == 9 { out } else { out.push(x) } } }" },
+    Claim { answer: "not proved", text: "fn f(xs: List<Int>, i: Int) -> List<Int> requires i >= 0 && i < xs.len() ensures result[0] == xs[0] { xs.set(i, 5) }" },
+    Claim { answer: "not proved", text: "fn f(r: Range) -> Range { Range { ..r, to: r.to - 1 } }" },
+    Claim { answer: "not proved", text: "fn g(n: Int) requires n > 0 {}\nfn f() needs Clock { g(Clock.now_ms()) }" },
+    Claim { answer: "not proved", text: "fn f() needs Clock { assert Clock.now_ms() == Clock.now_ms() }" },
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int requires n > n ensures result == 0 { 1 }" },
+    Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result == 0 { trap(\"no\") }" },
+  ]
+  let types = "struct Range { from: Int, to: Int } where from >= 0 && from <= to"
+  for c in all with failed = 0 {
+    let ran = program(under, "prove", "${types}\n${c.text}")?
+    let answer = if !ran.output.starts_with("proved ") { "not proved" } else if has_text(ran.output, "still stop") { "can stop" } else { "proved" }
+    let ok = answer == c.answer && ran.status == (if c.answer == "not proved" { 1 } else { 0 })
+    failed + verdict("${c.answer}: ${c.text.split("\n").join(" ")}", ok, ran)
+  }
 }
 
 struct Mistake { code: Str, text: Str }

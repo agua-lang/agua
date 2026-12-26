@@ -1,0 +1,1336 @@
+// `agua prove`: shows that what a program promises holds for every input, or says where that did not work out.
+//
+// The prover runs a function on unknown inputs and follows every branch. A path is what is known on the way to one point.
+// To prove a condition, it looks for a path on which the condition is false. If the facts on each such path contradict
+// each other, there is none.
+//
+// Contracts are checked whenever a program runs, also those of other functions. So once a call has returned, its `ensures`
+// holds, and a value of a struct always meets its `where`, whether or not anyone proved them.
+//
+// Anything the prover does not understand becomes an unknown value. That can only make a proof fail.
+
+enum Val {
+  VInt(Lin),
+  VBool(Bool),
+  VStr(Str),
+  VUnit,
+  VMake(Int, List<Val>), // a struct or enum value: the variant and its fields
+  VTerm(Int), // any other value, by the number of its node
+}
+
+// What an unknown is: an operation on other values. Equal nodes have the same number, so a pure function that is called
+// twice with the same arguments gives the same unknown.
+struct Node { op: Str, args: List<Val>, ty: Ty }
+
+struct Pair { a: Val, b: Val }
+
+struct Path {
+  vars: Map<Int, Val>,
+  facts: List<Lin>, // each is at least 0
+  same: Map<Int, Val>, // what an unknown turned out to equal
+  shapes: Map<Int, Val>, // the variant and fields of an unknown
+  alike: List<Pair>,
+  apart: List<Pair>,
+  trail: List<Str>, // the decisions that led here
+}
+
+// The paths on which a condition holds, and those on which it does not.
+struct Split { yes: List<Path>, no: List<Path> }
+
+// How an expression ends: with a value, with a failure that `?` or `catch` still has to handle, or by leaving the function
+// with a failure.
+enum How { Gives, Refuses, Leaves }
+struct End { path: Path, how: How, val: Val }
+
+// The code being followed: the types of its variables, and the calls that led to it.
+struct Within { vars: List<Option<Ty>>, by: Map<Str, Ty>, calls: List<Str>, testing: Bool }
+
+// `promised` is false for what stops a program without breaking a contract, such as an overflow.
+struct Doubt { text: Str, at: Span, promised: Bool, trail: List<Str> }
+
+service Proving {
+  fn program() -> Program
+  fn quote(at: Span) -> Str
+  fn node(id: Int) -> Node
+  fn number(n: Node) -> Int
+  fn fresh() -> Int
+  // While hushed, checks are taken to pass: they are not this function's, or they are looked at again later.
+  fn hush(by: Int)
+  fn is_hushed() -> Bool
+  // How many contracts and functions deep the prover is.
+  fn depth() -> Int
+  fn doubt(d: Doubt)
+  fn doubts() -> List<Doubt>
+  // Counts work, and says whether there was too much.
+  fn step() -> Bool
+  fn is_tired() -> Bool
+  fn reach() -> Int
+}
+
+// `inline` is how many calls deep the prover reads functions instead of relying on their contracts alone.
+layer Proof(
+  whole: Program, text: Str, inline: Int, nodes: List<Node>, numbers: Map<Node, Int>, made: Int, hushed: Int,
+  found: List<Doubt>, steps: Int,
+) for Proving {
+  fn program() -> Program { whole }
+  fn quote(at: Span) -> Str { one_line(text, at.start, at.end) }
+  fn node(id: Int) -> Node { nodes[id] }
+  fn number(n: Node) -> Int {
+    match numbers.lookup(n) {
+      Some(id) => id
+      None => {
+        let id = nodes.len()
+        become nodes = nodes.push(n)
+        become numbers = numbers.put(n, id)
+        id
+      }
+    }
+  }
+  fn fresh() -> Int {
+    become made = made + 1
+    made
+  }
+  fn hush(by: Int) { become hushed = hushed + by }
+  fn is_hushed() -> Bool { hushed > 0 }
+  fn depth() -> Int { hushed }
+  fn doubt(d: Doubt) {
+    let known = for old in found with known = false { known || (old.at == d.at && old.text == d.text) }
+    if hushed == 0 && !known { become found = found.push(d) }
+  }
+  fn doubts() -> List<Doubt> { found }
+  fn step() -> Bool {
+    become steps = steps + 1
+    steps > 5000
+  }
+  fn is_tired() -> Bool { steps > 5000 }
+  fn reach() -> Int { inline }
+}
+
+// ---- Values ----
+
+fn type_in(w: Within, t: Ty) -> Ty { subst(resolve(w.vars, t), w.by) }
+
+fn unknown(op: Str, args: List<Val>, ty: Ty) -> Val needs Proving {
+  match ty {
+    TyUnit => VUnit
+    TyInt => VInt(lin_atom(Proving.number(Node { op, args, ty })))
+    _ => VTerm(Proving.number(Node { op, args, ty }))
+  }
+}
+
+fn anything(ty: Ty) -> Val needs Proving { unknown("any", [VInt(lin(Proving.fresh()))], ty) }
+
+fn int_val(n: Int) -> Val { VInt(lin(n)) }
+
+fn lin_of(v: Val) -> Lin {
+  match v {
+    VInt(l) => l
+    _ => trap("the prover expected a number")
+  }
+}
+
+// A sum that got too large to work with becomes an unknown.
+fn modest(l: Lin) -> Lin needs Proving {
+  if is_modest(l) { l } else { lin_of(anything(TyInt)) }
+}
+
+// Whether equal values of a type cannot be told apart. Equal maps can have their keys in another order.
+fn is_exact(ty: Ty, seen: List<Str>) -> Bool needs Proving {
+  match ty {
+    TyList(e) => is_exact(e, seen)
+    TyNamed("Map", _) => false
+    TyNamed(name, args) => {
+      let inside = for a in args with ok = true { ok && is_exact(a, seen) }
+      if seen.contains(name) {
+        inside
+      } else {
+        let decl = must(Proving.program().types.lookup(name))
+        let by = zip_types(decl.tparams, args)
+        for v in decl.variants with ok = inside {
+          for f in v.fields with ok = ok { ok && is_exact(subst(f, by), seen.push(name)) }
+        }
+      }
+    }
+    TyParam(_) => false
+    TyVar(_) => false
+    _ => true
+  }
+}
+
+// `v` with everything that is known by now put in.
+fn now(v: Val, p: Path) -> Val needs Proving {
+  if p.same == map() {
+    v
+  } else {
+    match v {
+      VInt(l) => VInt(now_lin(l, p))
+      VMake(tag, fields) => VMake(tag, for f in fields with out = [] { out.push(now(f, p)) })
+      VTerm(id) => now_term(id, p)
+      _ => v
+    }
+  }
+}
+
+fn now_lin(l: Lin, p: Path) -> Lin needs Proving {
+  let sum = for t in l.parts with sum = Some(Lin { parts: [], k: l.k }) {
+    let one = lin_of(now_term(t.atom, p))
+    match sum {
+      Some(s) => if is_modest(l) && is_modest(one) && is_modest(s) { Some(plus(s, times(one, t.by))) } else { None }
+      None => None
+    }
+  }
+  // `l` itself is still right when a step gets too large.
+  sum.or(l)
+}
+
+fn now_term(id: Int, p: Path) -> Val needs Proving {
+  match p.same.lookup(id) {
+    Some(v) => now(v, p)
+    None => {
+      let n = Proving.node(id)
+      let args = for a in n.args with out = [] { out.push(now(a, p)) }
+      if args == n.args {
+        if n.ty == TyInt { VInt(lin_atom(id)) } else { VTerm(id) }
+      } else {
+        let again = if n.op == "size" { VInt(length(args[0])) } else { unknown(n.op, args, n.ty) }
+        let next = match again {
+          VTerm(other) => p.same.lookup(other)
+          _ => None
+        }
+        // `v` may mention `id` again, so it is not looked into.
+        next.or(again)
+      }
+    }
+  }
+}
+
+// The length of a list, or the size of a text or of bytes.
+fn length(v: Val) -> Lin needs Proving {
+  match v {
+    VStr(s) => lin(s.size())
+    VTerm(id) => {
+      let n = Proving.node(id)
+      match n.op {
+        "list" => lin(n.args.len())
+        "push" => plus_int(length(n.args[0]), 1)
+        "set" => length(n.args[0])
+        "join" => modest(plus(length(n.args[0]), length(n.args[1])))
+        "call push_text" => modest(plus(length(n.args[0]), length(n.args[1])))
+        "call push_all" => modest(plus(length(n.args[0]), length(n.args[1])))
+        "call empty_bytes" => lin(0)
+        _ => lin_of(unknown("size", [v], TyInt))
+      }
+    }
+    _ => trap("the prover expected a list")
+  }
+}
+
+// What holds for an unknown number whatever the program does. No memory holds 2^56 items.
+fn limits(atom: Int) -> List<Lin> needs Proving {
+  let x = lin_atom(atom)
+  match Proving.node(atom).op {
+    "size" => [x, plus_int(times(x, -1), 72057594037927936)]
+    "byte" => [x, plus_int(times(x, -1), 255)]
+    _ => [plus_int(minus(x, lin(-9223372036854775807)), 1), minus(lin(9223372036854775807), x)]
+  }
+}
+
+// ---- Facts ----
+
+// Whether `l` can be at least 0 on this path.
+fn can_be(l: Lin, p: Path) -> Bool needs Proving {
+  let first = now_lin(l, p)
+  if first.parts == [] {
+    first.k.hi >= 0
+  } else {
+    // Only facts that share unknowns with `l`, directly or not, can contradict it.
+    let near = close_to([first], p.facts, first)
+    let atoms: Map<Int, Bool> = for f in near with atoms = map() {
+      for t in f.parts with atoms = atoms { atoms.put(t.atom, true) }
+    }
+    !refuted(for a in atoms.keys() with all = near { all ++ limits(a) })
+  }
+}
+
+fn close_to(near: List<Lin>, rest: List<Lin>, of: Lin) -> List<Lin> {
+  let sorted = for f in rest with s = (Nearby { near, far: [], sum: of.parts }) {
+    if touches(f, s.sum) { Nearby { ..s, near: s.near.push(f), sum: s.sum ++ f.parts } } else { Nearby { ..s, far: s.far.push(f) } }
+  }
+  if sorted.far.len() == rest.len() { near } else { close_to(sorted.near, sorted.far, Lin { ..of, parts: sorted.sum }) }
+}
+struct Nearby { near: List<Lin>, far: List<Lin>, sum: List<Term> }
+
+fn touches(f: Lin, parts: List<Term>) -> Bool {
+  for t in f.parts with yes = false { yes || (for o in parts with yes = false { yes || o.atom == t.atom }) }
+}
+
+// The path with one more fact, unless that contradicts the others.
+fn given(p: Path, l: Lin) -> Option<Path> needs Proving {
+  let fact = now_lin(l, p)
+  if !can_be(fact, p) { None } else if fact.parts == [] { Some(p) } else { Some(Path { ..p, facts: p.facts.push(fact) }) }
+}
+
+fn given_both(p: Path, a: Lin, b: Lin) -> Option<Path> needs Proving {
+  match given(p, a) {
+    Some(q) => given(q, b)
+    None => None
+  }
+}
+
+// Records what an unknown equals. `v` only mentions unknowns with lower numbers, so this cannot go in circles.
+fn settle(p: Path, id: Int, v: Val) -> Option<Path> needs Proving {
+  let q = Path { ..p, same: p.same.put(id, v) }
+  let moved = match p.shapes.lookup(id) {
+    Some(shape) => {
+      match v {
+        VTerm(other) => if q.shapes.has(other) { q } else { Path { ..q, shapes: q.shapes.put(other, shape) } }
+        _ => q
+      }
+    }
+    None => q
+  }
+  let facts = for f in moved.facts with out = [] { out.push(now_lin(f, moved)) }
+  let next = Path { ..moved, facts: [] }
+  let clash = for pair in next.apart with clash = false { clash || now(pair.a, next) == now(pair.b, next) }
+  if clash { None } else { all_given(Some(next), facts) }
+}
+
+fn all_given(p: Option<Path>, facts: List<Lin>) -> Option<Path> needs Proving {
+  for f in facts with p = p {
+    match p {
+      Some(q) => given(q, f)
+      None => None
+    }
+  }
+}
+
+fn joined_splits(a: Split, b: Split) -> Split { Split { yes: a.yes ++ b.yes, no: a.no ++ b.no } }
+fn no_paths() -> Split { Split { yes: [], no: [] } }
+fn swapped(s: Split) -> Split { Split { yes: s.no, no: s.yes } }
+
+fn at_least(a: Lin, b: Lin, p: Path) -> Split needs Proving {
+  Split { yes: listed(given(p, minus(a, b))), no: listed(given(p, plus_int(minus(b, a), -1))) }
+}
+
+fn equal_ints(a: Lin, b: Lin, p: Path) -> Split needs Proving {
+  let d = now_lin(minus(a, b), p)
+  if d.parts == [] {
+    if d.k == wide(0) { Split { yes: [p], no: [] } } else { Split { yes: [], no: [p] } }
+  } else {
+    let last = d.parts[d.parts.len() - 1]
+    let both = given_both(p, d, times(d, -1))
+    let yes = match both {
+      Some(q) => {
+        if last.by == 1 || last.by == -1 {
+          // d = by * last + rest = 0, so last = -by * rest.
+          settle(p, last.atom, VInt(times(plus(d, times(lin_atom(last.atom), -last.by)), -last.by)))
+        } else {
+          Some(q)
+        }
+      }
+      None => None
+    }
+    Split { yes: listed(yes), no: listed(given(p, plus_int(d, -1))) ++ listed(given(p, plus_int(times(d, -1), -1))) }
+  }
+}
+
+fn decide(v: Val, p: Path) -> Split needs Proving {
+  match now(v, p) {
+    VBool(true) => Split { yes: [p], no: [] }
+    VBool(false) => Split { yes: [], no: [p] }
+    VTerm(id) => Split { yes: listed(settle(p, id, VBool(true))), no: listed(settle(p, id, VBool(false))) }
+    _ => trap("the prover expected a condition")
+  }
+}
+
+fn equal(a: Val, b: Val, p: Path) -> Split needs Proving {
+  let x = now(a, p)
+  let y = now(b, p)
+  if Proving.step() {
+    no_paths()
+  } else if x == y {
+    Split { yes: [p], no: [] }
+  } else {
+    match x {
+      VInt(l) => equal_ints(l, lin_of(y), p)
+      VBool(b) => if b { decide(y, p) } else { swapped(decide(y, p)) }
+      VStr(s) => {
+        match y {
+          VTerm(_) => equal(y, x, p)
+          _ => Split { yes: [], no: [p] }
+        }
+      }
+      VUnit => Split { yes: [p], no: [] }
+      VMake(tag, fields) => {
+        match y {
+          VMake(other, others) => if tag == other { equal_all(fields, others, p) } else { Split { yes: [], no: [p] } }
+          _ => equal_shapes(x, y, p)
+        }
+      }
+      VTerm(id) => {
+        match y {
+          VMake(_, _) => equal_shapes(x, y, p)
+          VBool(b) => if b { decide(x, p) } else { swapped(decide(x, p)) }
+          VTerm(other) => if p.shapes.has(id) || p.shapes.has(other) { equal_shapes(x, y, p) } else { equal_terms(id, other, p) }
+          _ => {
+            let yes = if (length(x) == length(y)) { Some(p) } else { given_both(p, minus(length(x), length(y)), minus(length(y), length(x))) }
+            let settled = match yes {
+              Some(q) => settle(q, id, y)
+              None => None
+            }
+            Split { yes: listed(settled), no: listed(kept_apart(x, y, p)) }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn kept_apart(a: Val, b: Val, p: Path) -> Option<Path> {
+  let known = for pair in p.alike with known = false { known || pair == Pair { a, b } || pair == Pair { a: b, b: a } }
+  if known { None } else { Some(Path { ..p, apart: p.apart.push(Pair { a, b }) }) }
+}
+
+fn equal_all(xs: List<Val>, ys: List<Val>, p: Path) -> Split needs Proving {
+  for i in 0..xs.len() with s = (Split { yes: [p], no: [] }) {
+    for q in s.yes with next = (Split { yes: [], no: s.no }) { joined_splits(next, equal(xs[i], ys[i], q)) }
+  }
+}
+
+// Compares field by field.
+fn equal_shapes(a: Val, b: Val, p: Path) -> Split needs Proving {
+  for x in shapes_of(a, p) with s = no_paths() {
+    for y in shapes_of(b, x.path) with s = s { joined_splits(s, equal(x.val, y.val, y.path)) }
+  }
+}
+
+fn equal_terms(id: Int, other: Int, p: Path) -> Split needs Proving {
+  let a = VTerm(id)
+  let b = VTerm(other)
+  let x = Proving.node(id)
+  let y = Proving.node(other)
+  if x.op == "list" && y.op == "list" {
+    if x.args.len() == y.args.len() { equal_all(x.args, y.args, p) } else { Split { yes: [], no: [p] } }
+  } else if x.ty == TyBool {
+    let s = decide(a, p)
+    let when_true = for q in s.yes with out = no_paths() { joined_splits(out, decide(b, q)) }
+    for q in s.no with out = when_true { joined_splits(out, swapped(decide(b, q))) }
+  } else {
+    let apart = for pair in p.apart with yes = false {
+      yes || Pair { a: now(pair.a, p), b: now(pair.b, p) } == Pair { a, b } || Pair { a: now(pair.a, p), b: now(pair.b, p) } == Pair { a: b, b: a }
+    }
+    let sized = if has_length(x.ty) { given_both(p, minus(length(a), length(b)), minus(length(b), length(a))) } else { Some(p) }
+    let yes = match sized {
+      Some(q) => {
+        if apart {
+          None
+        } else if is_exact(x.ty, []) {
+          if id > other { settle(q, id, b) } else { settle(q, other, a) }
+        } else {
+          Some(Path { ..q, alike: q.alike.push(Pair { a, b }) })
+        }
+      }
+      None => None
+    }
+    Split { yes: listed(yes), no: listed(kept_apart(a, b, p)) }
+  }
+}
+
+fn has_length(t: Ty) -> Bool {
+  match t {
+    TyStr => true
+    TyList(_) => true
+    TyNamed("Bytes", _) => true
+    _ => false
+  }
+}
+
+struct Shaped { path: Path, val: Val }
+
+// The variants that a value can be, with a path for each. A struct has one, and its `where` holds.
+fn shapes_of(v: Val, p: Path) -> List<Shaped> needs Proving {
+  let known = match now(v, p) {
+    VTerm(id) => p.shapes.lookup(id).or(VTerm(id))
+    other => other
+  }
+  match known {
+    VTerm(id) => {
+      let ty = Proving.node(id).ty
+      let decl = must(Proving.program().types.lookup(name_of(ty)))
+      let by = zip_types(decl.tparams, arguments_of(ty))
+      for tag in 0..decl.variants.len() with out = [] {
+        let types = decl.variants[tag].fields
+        let fields = for i in 0..types.len() with fields = [] {
+          fields.push(unknown("field ${tag} ${i}", [VTerm(id)], subst(types[i], by)))
+        }
+        let shape = VMake(tag, fields)
+        let q = Path { ..p, shapes: p.shapes.put(id, shape) }
+        // A `where` can look into fields that have a `where` themselves, without end.
+        let met = if Proving.depth() > 4 { [q] } else { meets_where(decl, by, fields, q, None) }
+        for r in met with out = out { out.push(Shaped { path: r, val: shape }) }
+      }
+    }
+    _ => [Shaped { path: p, val: known }]
+  }
+}
+
+fn name_of(t: Ty) -> Str {
+  match t {
+    TyNamed(name, _) => name
+    _ => trap("the prover expected a struct or an enum")
+  }
+}
+
+fn arguments_of(t: Ty) -> List<Ty> {
+  match t {
+    TyNamed(_, args) => args
+    _ => []
+  }
+}
+
+// The paths on which these fields meet the `where` of their struct. With a doubt, that has to be shown.
+fn meets_where(decl: TypeDecl, by: Map<Str, Ty>, fields: List<Val>, p: Path, doubt: Option<Doubt>) -> List<Path>
+  needs Proving
+{
+  match decl.invariant {
+    None => [p]
+    Some(inv) => {
+      let vars = for i in 0..fields.len() with vars = map() { vars.put(inv.ids[i], fields[i]) }
+      let w = Within { vars: inv.vars, by, calls: ["where", "where"], testing: false }
+      for q in held(inv.cond, w, Path { ..p, vars }, doubt) with out = [] { out.push(Path { ..q, vars: p.vars }) }
+    }
+  }
+}
+
+// The paths on which a condition holds. With a doubt, the others are reported; without one, it is known to hold.
+fn held(cond: TExpr, w: Within, p: Path, doubt: Option<Doubt>) -> List<Path> needs Proving {
+  if doubt == None { Proving.hush(1) }
+  let s = test_of(cond, w, p)
+  if doubt == None { Proving.hush(-1) }
+  match doubt {
+    Some(d) => if s.no != [] { Proving.doubt(Doubt { ..d, trail: s.no[0].trail }) }
+    None => ()
+  }
+  s.yes
+}
+
+// A check that can stop the program. Goes on with the paths that pass it.
+fn unless_stopped(s: Split, text: Str, at: Span) -> List<Path> needs Proving {
+  if s.no != [] { Proving.doubt(Doubt { text, at, promised: false, trail: s.no[0].trail }) }
+  s.yes
+}
+
+// The result of arithmetic, if it fits 64 bits.
+fn in_range(l: Lin, p: Path, at: Span) -> List<End> needs Proving {
+  let sum = modest(l)
+  let low = lin(-9223372036854775807 - 1)
+  let high = lin(9223372036854775807)
+  if !can_be(plus_int(minus(low, sum), -1), p) && !can_be(plus_int(minus(sum, high), -1), p) && sum == l {
+    [gives(p, VInt(sum))]
+  } else {
+    if !Proving.is_hushed() {
+      Proving.doubt(Doubt { text: "`${Proving.quote(at)}` could overflow", at, promised: false, trail: p.trail })
+    }
+    for q in listed(given_both(p, minus(sum, low), minus(high, sum))) with out = [] { out.push(gives(q, VInt(sum))) }
+  }
+}
+
+fn gives(path: Path, val: Val) -> End { End { path, how: Gives, val } }
+
+// ---- Expressions ----
+
+struct Many { path: Path, vals: List<Val>, stopped: Option<End> }
+
+// Runs expressions one after another.
+fn run_all(es: List<TExpr>, w: Within, p: Path) -> List<Many> needs Proving {
+  for e in es with all = ([Many { path: p, vals: [], stopped: None }]) {
+    for m in all with out = [] {
+      if m.stopped != None {
+        out.push(m)
+      } else {
+        for x in run(e, w, m.path) with out = out {
+          out.push(if x.how == Gives { Many { path: x.path, vals: m.vals.push(x.val), stopped: None } } else { Many { ..m, stopped: Some(x) } })
+        }
+      }
+    }
+  }
+}
+
+// Follows a condition that ends normally, which conditions of contracts always do.
+fn test_of(cond: TExpr, w: Within, p: Path) -> Split needs Proving {
+  for x in run(cond, w, p) with s = no_paths() {
+    if x.how == Gives { joined_splits(s, decide(x.val, x.path)) } else { s }
+  }
+}
+
+fn ends_of(s: Split) -> List<End> {
+  let yes = for p in s.yes with out = [] { out.push(gives(p, VBool(true))) }
+  for p in s.no with out = yes { out.push(gives(p, VBool(false))) }
+}
+
+fn run(e: TExpr, w: Within, p: Path) -> List<End> needs Proving {
+  if Proving.step() {
+    []
+  } else {
+    match e.kind {
+      KInt(n) => [gives(p, int_val(n))]
+      KBool(b) => [gives(p, VBool(b))]
+      KUnit => [gives(p, VUnit)]
+      KStr(s) => [gives(p, VStr(s))]
+      KVar(id, _) => [gives(p, now(must(p.vars.lookup(id)), p))]
+      KState(_) => [gives(p, anything(type_in(w, e.ty)))]
+      KLayerState(_, _) => [gives(p, anything(type_in(w, e.ty)))]
+      KBlock(all) => run_block(all, w, p)
+      KIf(cond, yes, no) => run_if(cond, yes, no, w, p)
+      KBin("&&", a, b) => run_logic(a, b, true, w, p)
+      KBin("||", a, b) => run_logic(a, b, false, w, p)
+      KMatch(subject, cases) => {
+        for x in run(subject, w, p) with out = [] {
+          if x.how == Gives { out ++ run_arms(cases, x.val, w, x.path) } else { out.push(x) }
+        }
+      }
+      KCatch(call, cases) => {
+        for x in run(call, w, p) with out = [] {
+          if x.how == Refuses { out ++ run_arms(cases, x.val, w, x.path) } else { out.push(x) }
+        }
+      }
+      KTry(call) => {
+        for x in run(call, w, p) with out = [] {
+          if x.how == Refuses {
+            if w.testing {
+              Proving.doubt(Doubt { text: "`${Proving.quote(e.span)}` could fail", at: e.span, promised: true, trail: x.path.trail })
+            }
+            out.push(End { ..x, how: Leaves })
+          } else {
+            out.push(x)
+          }
+        }
+      }
+      KLoop(l) => run_loop(l, e, w, p)
+      _ => {
+        for m in run_all(children(e), w, p) with out = [] {
+          match m.stopped {
+            Some(x) => out.push(x)
+            None => out ++ apply(e, m.vals, w, m.path)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn run_block(all: List<TExpr>, w: Within, p: Path) -> List<End> needs Proving {
+  for e in all with ends = [gives(p, VUnit)] {
+    for x in ends with out = [] { if x.how == Gives { out ++ run(e, w, x.path) } else { out.push(x) } }
+  }
+}
+
+fn run_if(cond: TExpr, yes: TExpr, no: Option<TExpr>, w: Within, p: Path) -> List<End> needs Proving {
+  for x in run(cond, w, p) with out = [] {
+    if x.how != Gives {
+      out.push(x)
+    } else {
+      let s = decide(x.val, x.path)
+      let then = for q in s.yes with out = out { out ++ run(yes, w, noted(q, cond, "true", w)) }
+      for q in s.no with out = then {
+        match no {
+          Some(other) => out ++ run(other, w, noted(q, cond, "false", w))
+          None => out.push(gives(noted(q, cond, "false", w), VUnit))
+        }
+      }
+    }
+  }
+}
+
+fn noted(p: Path, cond: TExpr, answer: Str, w: Within) -> Path needs Proving {
+  if w.calls.len() > 1 { p } else { Path { ..p, trail: p.trail.push("`${Proving.quote(cond.span)}` is ${answer}") } }
+}
+
+// `a && b` is `b` when `a` is true, and `a || b` is `b` when `a` is false.
+fn run_logic(a: TExpr, b: TExpr, when: Bool, w: Within, p: Path) -> List<End> needs Proving {
+  for x in run(a, w, p) with out = [] {
+    if x.how != Gives {
+      out.push(x)
+    } else {
+      let s = decide(x.val, x.path)
+      let settled = for q in (if when { s.no } else { s.yes }) with out = out { out.push(gives(q, VBool(!when))) }
+      for q in (if when { s.yes } else { s.no }) with out = settled { out ++ run(b, w, q) }
+    }
+  }
+}
+
+fn run_arms(cases: List<TArm>, v: Val, w: Within, p: Path) -> List<End> needs Proving {
+  let done = for c in cases with s = (Arms { left: [p], ends: [] }) {
+    for q in s.left with next = (Arms { left: [], ends: s.ends }) {
+      let m = matching(c.pat, v, q)
+      let ends = for r in m.yes with ends = next.ends { ends ++ run(c.body, w, r) }
+      Arms { left: next.left ++ m.no, ends }
+    }
+  }
+  done.ends
+}
+struct Arms { left: List<Path>, ends: List<End> }
+
+fn matching(pat: TPat, v: Val, p: Path) -> Split needs Proving {
+  match pat {
+    PAny => Split { yes: [p], no: [] }
+    PBind(id, _) => Split { yes: [Path { ..p, vars: p.vars.put(id, v) }], no: [] }
+    PInt(n) => equal(v, int_val(n), p)
+    PBool(b) => equal(v, VBool(b), p)
+    PStr(s) => equal(v, VStr(s), p)
+    PVariant(_, tag, pats) => {
+      for x in shapes_of(v, p) with s = no_paths() {
+        match x.val {
+          VMake(other, fields) => {
+            if tag != other {
+              Split { ..s, no: s.no.push(x.path) }
+            } else {
+              let inner = for i in 0..pats.len() with inner = (Split { yes: [x.path], no: [] }) {
+                for q in inner.yes with next = (Split { yes: [], no: inner.no }) { joined_splits(next, matching(pats[i], fields[i], q)) }
+              }
+              joined_splits(s, inner)
+            }
+          }
+          _ => s
+        }
+      }
+    }
+  }
+}
+
+// An expression whose parts have been run.
+fn apply(e: TExpr, vals: List<Val>, w: Within, p: Path) -> List<End> needs Proving {
+  let ty = type_in(w, e.ty)
+  match e.kind {
+    KLet(id, _) => [gives(Path { ..p, vars: p.vars.put(id, vals[0]) }, VUnit)]
+    KNot(_) => ends_of(swapped(decide(vals[0], p)))
+    KNeg(_) => in_range(times(lin_of(vals[0]), -1), p, e.span)
+    KBin(op, a, _) => run_bin(op, vals[0], vals[1], type_in(w, a.ty), e.span, p)
+    KInterp(parts) => {
+      if parts.len() == 1 && type_in(w, parts[0].ty) == TyStr { [gives(p, now(vals[0], p))] } else { [gives(p, unknown("text", vals, TyStr))] }
+    }
+    KList(_) => [gives(p, unknown("list", vals, ty))]
+    KField(_, i) => {
+      for x in shapes_of(vals[0], p) with out = [] {
+        match x.val {
+          VMake(_, fields) => out.push(gives(x.path, now(fields[i], x.path)))
+          _ => out
+        }
+      }
+    }
+    KIndex(_, _) => {
+      let i = lin_of(vals[0])
+      let text = "`${Proving.quote(e.span)}` could be outside the list"
+      for q in within(i, length(now(vals[1], p)), p, text, e.span) with out = [] { out ++ item_at(now(vals[1], q), i, ty, q) }
+    }
+    KMake(tag, fields, base) => run_make(e, tag, fields, base, vals, ty, p)
+    KFail(_) => [End { path: p, how: Leaves, val: vals[0] }]
+    KAssert(_) => {
+      let text = "`${Proving.quote(e.span)}` could be false"
+      let s = decide(vals[0], p)
+      if s.no != [] { Proving.doubt(Doubt { text, at: e.span, promised: true, trail: s.no[0].trail }) }
+      for q in s.yes with out = [] { out.push(gives(q, VUnit)) }
+    }
+    KBecome(_, _) => [gives(p, VUnit)]
+    // Layers are not followed: what an operation returns could be anything. The arguments ran, and the body is the last.
+    KProvide(_, _, _) => [gives(p, vals[vals.len() - 1])]
+    KOp(service_name, op, _) => {
+      let refused = match must(Proving.program().services.lookup(service_name))[op].sig.failure {
+        Some(t) => [End { path: p, how: Refuses, val: anything(t) }]
+        None => []
+      }
+      [gives(p, anything(ty))] ++ refused
+    }
+    KCall("trap", _, _) => {
+      Proving.doubt(Doubt { text: "this `trap` could be reached", at: e.span, promised: false, trail: p.trail })
+      []
+    }
+    KCall(name, targs, _) => {
+      if must(Proving.program().sigs.lookup(name)).has_body {
+        let types = for t in targs with out = [] { out.push(type_in(w, t)) }
+        run_call(name, types, vals, e.span, w, p)
+      } else {
+        run_builtin(name, vals, ty, e.span, p)
+      }
+    }
+    _ => trap("the prover does not know this expression")
+  }
+}
+
+// The paths on which 0 <= i < n.
+fn within(i: Lin, n: Lin, p: Path, text: Str, at: Span) -> List<Path> needs Proving {
+  let low = at_least(i, lin(0), p)
+  let high = for q in low.yes with s = (Split { yes: [], no: low.no }) { joined_splits(s, at_least(n, plus_int(i, 1), q)) }
+  unless_stopped(high, text, at)
+}
+
+// An item of a list, for an index inside it.
+fn item_at(xs: Val, i: Lin, ty: Ty, p: Path) -> List<End> needs Proving {
+  let n = match xs {
+    VTerm(id) => Proving.node(id)
+    _ => trap("the prover expected a list")
+  }
+  let at = now_lin(i, p)
+  if n.op == "push" {
+    let s = equal_ints(at, length(n.args[0]), p)
+    let last = for q in s.yes with out = [] { out.push(gives(q, now(n.args[1], q))) }
+    for q in s.no with out = last { out ++ item_at(now(n.args[0], q), at, ty, q) }
+  } else if n.op == "set" {
+    let s = equal_ints(at, lin_of(n.args[1]), p)
+    let new = for q in s.yes with out = [] { out.push(gives(q, now(n.args[2], q))) }
+    for q in s.no with out = new { out ++ item_at(now(n.args[0], q), at, ty, q) }
+  } else if n.op == "join" {
+    let s = at_least(at, length(n.args[0]), p)
+    let after = for q in s.yes with out = [] { out ++ item_at(now(n.args[1], q), minus(at, length(n.args[0])), ty, q) }
+    for q in s.no with out = after { out ++ item_at(now(n.args[0], q), at, ty, q) }
+  } else {
+    let known = match as_int(at) {
+      Some(k) => if n.op == "list" { n.args.get(k) } else { None }
+      None => None
+    }
+    [gives(p, now(known.or(unknown("item", [xs, VInt(at)], ty)), p))]
+  }
+}
+
+fn run_make(e: TExpr, tag: Int, fields: List<TField>, base: Option<TBase>, vals: List<Val>, ty: Ty, p: Path) -> List<End>
+  needs Proving
+{
+  let decl = must(Proving.program().types.lookup(name_of(ty)))
+  let bases = match base {
+    Some(_) => shapes_of(vals[vals.len() - 1], p)
+    None => [Shaped { path: p, val: VUnit }]
+  }
+  for b in bases with out = [] {
+    let old = match b.val {
+      VMake(_, old) => old
+      _ => for _ in decl.variants[tag].fields with old = [] { old.push(VUnit) }
+    }
+    let new = for i in 0..fields.len() with new = old { new.set(fields[i].index, vals[i]) }
+    let rule = match decl.invariant {
+      Some(inv) => Proving.quote(inv.cond.span)
+      None => ""
+    }
+    let doubt = Doubt { text: "this could break `${name_of(ty)}`'s `where ${rule}`", at: e.span, promised: true, trail: [] }
+    let checked = if Proving.is_hushed() { None } else { Some(doubt) }
+    for q in meets_where(decl, zip_types(decl.tparams, arguments_of(ty)), new, b.path, checked) with out = out {
+      out.push(gives(q, VMake(tag, new)))
+    }
+  }
+}
+
+fn run_bin(op: Str, x: Val, y: Val, ty: Ty, at: Span, p: Path) -> List<End> needs Proving {
+  let a = now(x, p)
+  let b = now(y, p)
+  match op {
+    "==" => ends_of(equal(a, b, p))
+    "!=" => ends_of(swapped(equal(a, b, p)))
+    "++" => [gives(p, joined_values(a, b, ty))]
+    "+" => in_range(plus(lin_of(a), lin_of(b)), p, at)
+    "-" => in_range(minus(lin_of(a), lin_of(b)), p, at)
+    "*" => run_product(lin_of(a), lin_of(b), at, p)
+    "/" => run_division(lin_of(a), lin_of(b), at, false, p)
+    "%" => run_division(lin_of(a), lin_of(b), at, true, p)
+    _ => {
+      if ty == TyInt {
+        let l = lin_of(a)
+        let r = lin_of(b)
+        ends_of(match op {
+          ">=" => at_least(l, r, p)
+          "<=" => at_least(r, l, p)
+          "<" => swapped(at_least(l, r, p))
+          _ => swapped(at_least(r, l, p))
+        })
+      } else {
+        // The order of texts: only that one question has one answer.
+        let less = if op == "<" || op == ">=" { unknown("before", [a, b], TyBool) } else { unknown("before", [b, a], TyBool) }
+        let s = if a == b { Split { yes: [], no: [p] } } else { decide(less, p) }
+        ends_of(if op == "<" || op == ">" { s } else { swapped(s) })
+      }
+    }
+  }
+}
+
+fn joined_values(a: Val, b: Val, ty: Ty) -> Val needs Proving {
+  if as_int(length(a)) == Some(0) {
+    b
+  } else if as_int(length(b)) == Some(0) {
+    a
+  } else {
+    match a {
+      VStr(s) => {
+        match b {
+          VStr(t) => VStr(s ++ t)
+          _ => unknown("join", [a, b], ty)
+        }
+      }
+      _ => unknown("join", [a, b], ty)
+    }
+  }
+}
+
+fn run_product(a: Lin, b: Lin, at: Span, p: Path) -> List<End> needs Proving {
+  let left = as_int(a)
+  let right = as_int(b)
+  if right != None && size_below(must(right), 16777216) && is_modest(a) {
+    in_range(times(a, must(right)), p, at)
+  } else if left != None && size_below(must(left), 16777216) && is_modest(b) {
+    in_range(times(b, must(left)), p, at)
+  } else {
+    Proving.doubt(Doubt { text: "`${Proving.quote(at)}` could overflow", at, promised: false, trail: p.trail })
+    let product = lin_of(unknown("times", [VInt(a), VInt(b)], TyInt))
+    // The sign of a product follows from the signs of its factors.
+    let up = at_least(a, lin(0), p)
+    let one = for q in up.yes with s = no_paths() { joined_splits(s, at_least(b, lin(0), q)) }
+    let two = for q in up.no with s = one { joined_splits(s, swapped(at_least(b, lin(0), q))) }
+    let positive = for q in two.yes with out = [] { out ++ listed(given(q, product)) }
+    let all = for q in two.no with out = positive { out ++ listed(given(q, times(product, -1))) }
+    for q in all with out = [] { out.push(gives(q, VInt(product))) }
+  }
+}
+
+fn size_below(n: Int, limit: Int) -> Bool { n > -limit && n < limit }
+
+// Rounds towards zero, and what remains has the sign of `a`.
+fn run_division(a: Lin, b: Lin, at: Span, rest: Bool, p: Path) -> List<End> needs Proving {
+  let by = as_int(b).or(0)
+  let quotient = lin_of(unknown("over", [VInt(a), VInt(b)], TyInt))
+  let remainder = lin_of(unknown("rest", [VInt(a), VInt(b)], TyInt))
+  if by >= 1 && by < 16777216 && is_modest(a) {
+    let whole = minus(a, plus(times(quotient, by), remainder))
+    let s = at_least(a, lin(0), p)
+    let up = [whole, times(whole, -1), quotient, remainder, minus(lin(by - 1), remainder)]
+    let down = [whole, times(whole, -1), times(quotient, -1), times(remainder, -1), plus_int(remainder, by - 1)]
+    let first = for q in s.yes with all = [] { all ++ listed(all_given(Some(q), up)) }
+    let both = for q in s.no with all = first { all ++ listed(all_given(Some(q), down)) }
+    for q in both with out = [] { out.push(gives(q, VInt(if rest { remainder } else { quotient }))) }
+  } else {
+    let fine = unless_stopped(swapped(equal_ints(b, lin(0), p)), "`${Proving.quote(at)}` could divide by zero", at)
+    if !rest && fine != [] {
+      let negated = for q in fine with all = [] { all ++ equal_ints(b, lin(-1), q).yes }
+      let least = for q in negated with all = [] { all ++ equal_ints(a, lin(-9223372036854775807 - 1), q).yes }
+      let _ = unless_stopped(Split { yes: [], no: least }, "`${Proving.quote(at)}` could overflow", at)
+    }
+    for q in fine with out = [] {
+      // For a positive divisor, the remainder is closer to zero than it.
+      let positive = !can_be(times(b, -1), q)
+      let facts = if positive { [plus_int(minus(b, remainder), -1), plus_int(plus(b, remainder), -1)] } else { [] }
+      for z in listed(all_given(Some(q), facts)) with out = out { out.push(gives(z, VInt(if rest { remainder } else { quotient }))) }
+    }
+  }
+}
+
+// ---- Calls ----
+
+fn run_call(name: Str, targs: List<Ty>, vals: List<Val>, at: Span, w: Within, p: Path) -> List<End> needs Proving {
+  let f = must(Proving.program().funcs.lookup(name))
+  let by = zip_types(f.sig.tparams, targs)
+  let g = Within { vars: f.vars, by, calls: w.calls.push(name), testing: false }
+  let vars = for i in 0..vals.len() with vars = map() { vars.put(f.params[i], vals[i]) }
+  let start = [Path { ..p, vars }]
+  let ready = for cond in f.pre with paths = start {
+    let text = "this call could break `${name}`'s `requires ${Proving.quote(cond.span)}`"
+    let doubt = if Proving.is_hushed() { None } else { Some(Doubt { text, at, promised: true, trail: [] }) }
+    for q in paths with out = [] { out ++ held(cond, g, q, doubt) }
+  }
+  let readable = !w.calls.contains(name) && w.calls.len() <= Proving.reach() && weight(f.body) <= 30
+  for q in ready with out = [] {
+    let ends = if readable { run_hushed(f.body, g, q) } else { [] }
+    // An empty list can also mean that the body never returns, and then the contract says enough.
+    let results = if ends == [] || ends.len() > 8 { called(name, f, vals, by, q) } else { ends }
+    for x in results with out = out {
+      let back = Path { ..x.path, vars: p.vars }
+      if x.how != Gives {
+        out.push(End { path: back, how: Refuses, val: x.val })
+      } else {
+        // Contracts that call functions with contracts have to end somewhere.
+        let inside = Path { ..x.path, vars: vars.put(f.result, x.val) }
+        let known = for cond in f.post with paths = [inside] {
+          if w.calls.len() > 2 || Proving.depth() > 4 { paths } else { for r in paths with out = [] { out ++ held(cond, g, r, None) } }
+        }
+        for r in known with out = out { out.push(gives(Path { ..r, vars: p.vars }, now(x.val, r))) }
+      }
+    }
+  }
+}
+
+fn run_hushed(e: TExpr, w: Within, p: Path) -> List<End> needs Proving {
+  Proving.hush(1)
+  let ends = run(e, w, p)
+  Proving.hush(-1)
+  ends
+}
+
+// What is known about a call without reading the function: pure functions give the same result for the same arguments.
+fn called(name: Str, f: TFunc, vals: List<Val>, by: Map<Str, Ty>, p: Path) -> List<End> needs Proving {
+  let args = for v in vals with out = [] { out.push(now(v, p)) }
+  let ret = subst(f.sig.ret, by)
+  let result = if f.sig.uses == [] { unknown("call ${name}", args, ret) } else { anything(ret) }
+  let refused = match f.sig.failure {
+    Some(t) => [End { path: p, how: Refuses, val: anything(subst(t, by)) }]
+    None => []
+  }
+  [gives(p, result)] ++ refused
+}
+
+// How much there is to read in a function. Loops give a new unknown each time, so a call to a function with a loop says
+// more than its body, and layers are not followed.
+fn weight(e: TExpr) -> Int {
+  let here = match e.kind {
+    KLoop(_) => 1000
+    KProvide(_, _, _) => 1000
+    KBecome(_, _) => 1000
+    _ => 1
+  }
+  for c in children(e) with sum = here { sum + weight(c) }
+}
+
+fn run_builtin(name: Str, vals: List<Val>, ty: Ty, at: Span, p: Path) -> List<End> needs Proving {
+  let args = for v in vals with out = [] { out.push(now(v, p)) }
+  let outside = "`${Proving.quote(at)}` could be outside its text or bytes"
+  let result = unknown("call ${name}", args, ty)
+  match name {
+    "len" => [gives(p, VInt(length(args[0])))]
+    "size" => [gives(p, VInt(length(args[0])))]
+    "byte_count" => [gives(p, VInt(length(args[0])))]
+    "push" => [gives(p, unknown("push", args, ty))]
+    "set" => {
+      let text = "`${Proving.quote(at)}` could be outside the list"
+      for q in within(lin_of(args[1]), length(args[0]), p, text, at) with out = [] { out.push(gives(q, unknown("set", args, ty))) }
+    }
+    "byte" => bytes_at(args, p, outside, at)
+    "byte_at" => bytes_at(args, p, outside, at)
+    "slice" => {
+      for x in part_of_text(args, result, p, outside, at) with out = [] {
+        Proving.doubt(Doubt { text: "`${Proving.quote(at)}` could cut a character in two", at, promised: false, trail: p.trail })
+        out.push(x)
+      }
+    }
+    "copy_text" => part_of_text(args, result, p, outside, at)
+    "copy_bytes" => part_of_text(args, result, p, outside, at)
+    "split" => {
+      let s = at_least(length(args[1]), lin(1), p)
+      for q in unless_stopped(s, "`${Proving.quote(at)}` could split by an empty text", at) with out = [] {
+        for r in listed(given(q, plus_int(length(result), -1))) with out = out { out.push(gives(r, result)) }
+      }
+    }
+    "map" => [gives(p, result)]
+    "bit_and" => {
+      // The result has no bits that a mask lacks, so a mask that is not negative limits it.
+      let facts = for v in args with facts = [] {
+        if as_int(lin_of(v)).or(-1) >= 0 { facts ++ [lin_of(result), minus(lin_of(v), lin_of(result))] } else { facts }
+      }
+      for q in listed(all_given(Some(p), facts)) with out = [] { out.push(gives(q, result)) }
+    }
+    "lookup" => for x in looked_up(args[0], args[1], p) with out = [] {
+      out.push(gives(x.path, match x.val {
+        VUnit => VMake(0, [])
+        VMake(_, found) => VMake(1, found)
+        older => unknown("call lookup", [older, args[1]], ty)
+      }))
+    }
+    "has" => for x in looked_up(args[0], args[1], p) with out = [] {
+      out.push(gives(x.path, match x.val {
+        VUnit => VBool(false)
+        VMake(_, _) => VBool(true)
+        older => unknown("call has", [older, args[1]], ty)
+      }))
+    }
+    _ => {
+      // The other functions that can stop a program all read or write bytes.
+      if ["set_bytes", "number_at"].contains(name) || name.starts_with("rt_") {
+        Proving.doubt(Doubt { text: outside, at, promised: false, trail: p.trail })
+      }
+      [gives(p, result)]
+    }
+  }
+}
+
+fn bytes_at(args: List<Val>, p: Path, text: Str, at: Span) -> List<End> needs Proving {
+  for q in within(lin_of(args[1]), length(args[0]), p, text, at) with out = [] { out.push(gives(q, unknown("byte", args, TyInt))) }
+}
+
+fn part_of_text(args: List<Val>, result: Val, p: Path, text: Str, at: Span) -> List<End> needs Proving {
+  let from = lin_of(args[1])
+  let to = lin_of(args[2])
+  let a = at_least(from, lin(0), p)
+  let b = for q in a.yes with s = (Split { yes: [], no: a.no }) { joined_splits(s, at_least(to, from, q)) }
+  let c = for q in b.yes with s = (Split { yes: [], no: b.no }) { joined_splits(s, at_least(length(args[0]), to, q)) }
+  let size = minus(length(result), minus(to, from))
+  for q in unless_stopped(c, text, at) with out = [] {
+    for r in listed(given_both(q, size, times(size, -1))) with out = out { out.push(gives(r, result)) }
+  }
+}
+
+// What a map holds for a key: `VUnit` for nothing, `VMake` around a value, or the part of the map that decides it.
+fn looked_up(m: Val, key: Val, p: Path) -> List<Shaped> needs Proving {
+  let n = match now(m, p) {
+    VTerm(id) => Proving.node(id)
+    _ => trap("the prover expected a map")
+  }
+  if n.op == "call map" {
+    [Shaped { path: p, val: VUnit }]
+  } else if n.op == "call put" {
+    let s = equal(key, n.args[1], p)
+    let hit = for q in s.yes with out = [] { out.push(Shaped { path: q, val: VMake(1, [now(n.args[2], q)]) }) }
+    for q in s.no with out = hit { out ++ looked_up(n.args[0], key, q) }
+  } else {
+    [Shaped { path: p, val: now(m, p) }]
+  }
+}
+
+// ---- Loops ----
+
+// A guess about what a loop carries, before pass number `t`: its number or length, minus `from` and `each * t`, is at least
+// 0, or at most 0 when `above` is false.
+struct Guess { from: Lin, each: Int, above: Bool }
+
+fn guessed(g: Guess, v: Val, t: Lin) -> Lin needs Proving {
+  let d = minus(measure(v), plus(g.from, times(t, g.each)))
+  if g.above { d } else { times(d, -1) }
+}
+
+fn measure(v: Val) -> Lin needs Proving {
+  match v {
+    VInt(l) => l
+    _ => length(v)
+  }
+}
+
+fn guesses(init: Val, ty: Ty) -> List<Guess> needs Proving {
+  if ty == TyInt || has_length(ty) {
+    let from = measure(init)
+    let starts = if from == lin(0) { [from] } else { [from, lin(0)] }
+    for from in starts with all = [] {
+      all ++ [
+        Guess { from, each: 0, above: true }, Guess { from, each: 0, above: false },
+        Guess { from, each: 1, above: true }, Guess { from, each: 1, above: false },
+        Guess { from, each: -1, above: true }, Guess { from, each: -1, above: false },
+      ]
+    }
+  } else {
+    []
+  }
+}
+
+// The guesses that hold on every path. `t` is the number of the pass they are about.
+fn surviving(all: List<Guess>, v: Val, t: Lin, p: Path) -> List<Guess> needs Proving {
+  for g in all with out = [] {
+    let l = guessed(g, v, t)
+    if is_modest(l) && !can_be(plus_int(times(l, -1), -1), p) { out.push(g) } else { out }
+  }
+}
+
+fn run_loop(l: TLoop, e: TExpr, w: Within, p: Path) -> List<End> needs Proving {
+  let init = match l.acc {
+    Some(a) => [a.init]
+    None => []
+  }
+  for m in run_all([l.iter] ++ listed(l.end) ++ init, w, p) with out = [] {
+    match m.stopped {
+      Some(x) => out.push(x)
+      None => {
+        let start = now(m.vals[m.vals.len() - 1], m.path)
+        let count = match l.end {
+          Some(_) => minus(lin_of(m.vals[1]), lin_of(m.vals[0]))
+          None => length(now(m.vals[0], m.path))
+        }
+        let s = at_least(count, lin(1), m.path)
+        let none = for q in s.no with out = out {
+          out.push(gives(q, if l.apart { unknown("list", [], type_in(w, e.ty)) } else if l.acc == None { VUnit } else { start }))
+        }
+        for q in s.yes with out = none { out ++ run_passes(l, e, m.vals[0], start, count, w, q) }
+      }
+    }
+  }
+}
+
+// A loop with at least one pass. What holds before the first pass, and after any pass if it held before it, holds at the end.
+fn run_passes(l: TLoop, e: TExpr, first: Val, init: Val, count: Lin, w: Within, p: Path) -> List<End> needs Proving {
+  let ty = type_in(w, e.ty)
+  let t = lin_of(anything(TyInt))
+  match given_both(p, t, plus_int(minus(count, t), -1)) {
+    None => []
+    Some(q) => {
+      let all = if l.acc == None { [] } else { surviving(guesses(init, ty), init, lin(0), p) }
+      Proving.hush(1)
+      let sure = settled_guesses(l, all, first, ty, t, w, q)
+      Proving.hush(-1)
+      let ends = run_pass(l, sure, first, ty, t, w, q)
+      let left = for x in ends with out = [] { if x.how == Gives { out } else { out.push(End { ..x, path: Path { ..x.path, vars: p.vars } }) } }
+      let result = if l.acc == None && !l.apart { VUnit } else { anything(ty) }
+      let facts = if l.apart {
+        [minus(length(result), count), minus(count, length(result))]
+      } else {
+        for g in sure with facts = [] { facts.push(guessed(g, result, count)) }
+      }
+      for z in listed(all_given(Some(p), facts)) with out = left { out.push(gives(z, result)) }
+    }
+  }
+}
+
+// One pass, about which only the guesses are known.
+fn run_pass(l: TLoop, sure: List<Guess>, first: Val, ty: Ty, t: Lin, w: Within, p: Path) -> List<End> needs Proving {
+  let held = match l.acc {
+    Some(a) => {
+      let v = anything(ty)
+      all_given(Some(Path { ..p, vars: p.vars.put(a.id, v) }), for g in sure with facts = [] { facts.push(guessed(g, v, t)) })
+    }
+    None => Some(p)
+  }
+  for q in listed(held) with out = [] {
+    let items = if l.end == None { item_at(now(first, q), t, item_type(type_in(w, l.iter.ty)), q) } else { [gives(q, VInt(modest(plus(lin_of(first), t))))] }
+    for x in items with out = out { out ++ run(l.body, w, Path { ..x.path, vars: x.path.vars.put(l.id, x.val) }) }
+  }
+}
+
+fn item_type(t: Ty) -> Ty {
+  match t {
+    TyList(item) => item
+    _ => trap("the prover expected a list")
+  }
+}
+
+// Drops guesses that a pass can break, until none is left to drop.
+fn settled_guesses(l: TLoop, all: List<Guess>, first: Val, ty: Ty, t: Lin, w: Within, p: Path) -> List<Guess> needs Proving {
+  if all == [] {
+    all
+  } else {
+    let kept = for x in run_pass(l, all, first, ty, t, w, p) with kept = all {
+      if x.how == Gives { surviving(kept, now(x.val, x.path), plus_int(t, 1), x.path) } else { kept }
+    }
+    if kept.len() == all.len() || Proving.is_tired() { kept } else { settled_guesses(l, kept, first, ty, t, w, p) }
+  }
+}
+
+// ---- Results ----
+
+struct Verdict { name: Str, doubts: List<Doubt>, problem: Str }
+
+fn prove_function(whole: Program, text: Str, name: Str, f: TFunc) -> Verdict {
+  // Contracts of other functions are often enough. Reading their bodies finds more, but gives more cases to follow.
+  let first = attempt_function(whole, text, name, f, 0)
+  if first.doubts == [] && first.problem == "" {
+    first
+  } else {
+    let second = attempt_function(whole, text, name, f, 2)
+    if is_shown(second) || (!is_shown(first) && second.problem == "") { second } else { first }
+  }
+}
+
+// Whether there is something to show about this code.
+fn has_promise(e: TExpr, whole: Program) -> Bool {
+  let here = match e.kind {
+    KAssert(_) => true
+    KCall(name, _, _) => name != "trap" && must(whole.sigs.lookup(name)).pre != []
+    KMake(_, _, _) => {
+      match e.ty {
+        TyNamed(name, _) => must(whole.types.lookup(name)).invariant != None
+        _ => false
+      }
+    }
+    _ => false
+  }
+  for c in children(e) with found = here { found || has_promise(c, whole) }
+}
+
+fn too_many() -> Str { "it has too many cases to follow" }
+
+fn is_shown(v: Verdict) -> Bool {
+  for d in v.doubts with ok = v.problem == "" { ok && !d.promised }
+}
+
+fn empty_path() -> Path {
+  Path { vars: map(), facts: [], same: map(), shapes: map(), alike: [], apart: [], trail: [] }
+}
+
+fn attempt_function(whole: Program, text: Str, name: Str, f: TFunc, inline: Int) -> Verdict {
+  provide Proof(whole, text, inline, [], map(), 0, 0, [], 0) {
+    let w = Within { vars: f.vars, by: map(), calls: [name], testing: false }
+    let vars = for i in 0..f.params.len() with vars = map() { vars.put(f.params[i], anything(f.sig.params[i].ty)) }
+    let start = for cond in f.pre with paths = ([Path { ..empty_path(), vars }]) {
+      for p in paths with out = [] { out ++ held(cond, w, p, None) }
+    }
+    let returned = for p in start with any = false {
+      for x in run(f.body, w, p) with any = any {
+        if x.how != Gives {
+          any
+        } else {
+          let end = Path { ..x.path, vars: vars.put(f.result, x.val) }
+          let _ = for cond in f.post with paths = [end] {
+            let doubt = Doubt { text: "`ensures ${Proving.quote(cond.span)}` could be false", at: cond.span, promised: true, trail: [] }
+            for q in paths with out = [] { out ++ held(cond, w, q, Some(doubt)) }
+          }
+          true
+        }
+      }
+    }
+    let problem = if Proving.is_tired() {
+      too_many()
+    } else if start == [] {
+      "no input can meet its `requires`"
+    } else if !returned && f.post != [] {
+      "it never returns, so its `ensures` says nothing"
+    } else {
+      ""
+    }
+    Verdict { name, doubts: Proving.doubts(), problem }
+  }
+}
+
+fn prove_test(whole: Program, text: Str, t: TTest) -> Verdict {
+  provide Proof(whole, text, 2, [], map(), 0, 0, [], 0) {
+    let w = Within { vars: t.vars, by: map(), calls: ["test"], testing: true }
+    let vars = for i in t.params with vars = map() { vars.put(i.id, anything(i.ty)) }
+    let _ = run(t.body, w, Path { ..empty_path(), vars })
+    let problem = if Proving.is_tired() { too_many() } else { "" }
+    Verdict { name: "test \"${t.name}\"", doubts: Proving.doubts(), problem }
+  }
+}
+
+enum Claim { ClaimFunction(Str, TFunc), ClaimTest(TTest) }
+
+// Every function of the program itself that promises something, and every test that takes inputs, in the order of the text.
+fn claims(items: List<Item>, whole: Program, user: Int) -> List<Claim> {
+  let tests = for t in whole.tests with tests = map() { tests.put(t.span.start, t) }
+  for item in items with out = [] {
+    match item {
+      FuncItem(f) => {
+        match whole.funcs.lookup(f.name) {
+          Some(typed) => if f.span.start < user && (typed.post != [] || has_promise(typed.body, whole)) { out.push(ClaimFunction(f.name, typed)) } else { out }
+          None => out
+        }
+      }
+      TestItem(n, _, _) => {
+        match tests.lookup(n.span.start) {
+          Some(t) => if t.params == [] { out } else { out.push(ClaimTest(t)) }
+          None => out
+        }
+      }
+      _ => out
+    }
+  }
+}
+
+fn prove_all(items: List<Item>, whole: Program, source: Source) -> List<Verdict> {
+  let all = claims(items, whole, source.user)
+  parallel for c in all {
+    match c {
+      ClaimFunction(name, f) => prove_function(whole, source.text, name, f)
+      ClaimTest(t) => prove_test(whole, source.text, t)
+    }
+  }
+}
+
+fn show_verdict(v: Verdict, source: Source) -> Str {
+  let head = if is_shown(v) { "proved      ${v.name}" } else { "not proved  ${v.name}" }
+  let start = if v.problem == "" { [head] } else { [head, "  ${v.problem}"] }
+  let promised = for d in v.doubts with lines = start { if d.promised { lines ++ show_doubt(d, source) } else { lines } }
+  let stops = for d in v.doubts with lines = [] { if d.promised { lines } else { lines ++ show_doubt(d, source) } }
+  (if stops == [] { promised } else { promised ++ ["  It can still stop:"] ++ stops }).join("\n")
+}
+
+fn show_doubt(d: Doubt, source: Source) -> List<Str> {
+  let at = place(source, d.at.start)
+  let line = "  ${at.path}:${at.line}:${at.column}: ${d.text}"
+  if d.trail == [] { [line] } else { [line, "    when ${d.trail.join(", and ")}"] }
+}

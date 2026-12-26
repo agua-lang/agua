@@ -7,6 +7,7 @@ fn usage() -> Str {
     "  agua check FILE                 report errors without running anything",
     "  agua run   FILE [ARGS..]        compile and run `main`",
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
+    "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         let clang optimize it: slower to build, faster to run",
     "             [--target TARGET]    build for linux-x64 or linux-arm64 from any machine",
@@ -46,6 +47,8 @@ fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
   } else if verb == "run" && args.len() >= 2 {
     let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
     if is_native() { run_native(file, rest)? } else { execute(to_c(file, false)?, rest)? }
+  } else if verb == "prove" && args.len() == 2 {
+    prove(file)?
   } else if verb == "test" && args.len() == 2 {
     execute(to_c(file, true)?, ["500"])?
   } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
@@ -211,6 +214,18 @@ fn parse_all(s: Source) -> List<Item> needs Files fails Str {
 
 fn reject(diags: List<Diag>, source: Source) fails Str {
   if diags != [] { fail (for d in diags with out = [] { out.push(render(d, source)) }).join("\n\n") }
+}
+
+fn prove(path: Str) -> Int needs Console, Files fails Str {
+  let source = load(path, false)?
+  let items = parse_all(source)?
+  let checked = check(items)
+  reject(checked.diags, source)?
+  let verdicts = prove_all(items, checked.program, source)
+  for v in verdicts { Console.print(show_verdict(v, source)) }
+  let shown = for v in verdicts with n = 0 { if is_shown(v) { n + 1 } else { n } }
+  Console.print("${shown} of ${verdicts.len()} proved")
+  if shown == verdicts.len() { 0 } else { 1 }
 }
 
 fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {

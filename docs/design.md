@@ -22,14 +22,16 @@ that shows it.
 | Memory | Garbage collector, arenas, unique types | Ownership | Reference counts, edited in place when unshared |
 | Effects | Capability tags such as `!net` | `needs { Service }` | `needs Service` |
 | Errors | `Option`, `Result`, `!try` | `fails { E }`, `?`, `catch` | `fails E`, `?`, `catch` |
-| Contracts | Proved with Lean or a native verifier | Checked when the program runs | Checked when it runs, and searched by `agua test` |
+| Contracts | Proved with Lean or a native verifier; checked at run time only on request | Checked when the program runs; the compiler proves bounds and overflow checks away | Checked when it runs, proved by `agua prove`, and searched by `agua test` |
 | Test doubles | | Layers for a service | Layers for a service |
 | Syntax | S-expressions | Braces | Braces |
 
 ## Decisions worth questioning
 
-- **Searching is not proving.** "Held for 500 inputs" means exactly that. Alien's proofs cover every input. Agua accepts
-  weaker evidence so that contracts cost nothing beyond writing them.
+- **Searching is not proving.** "Held for 500 inputs" means exactly that. Agua searches everything and proves what it can,
+  so a contract costs nothing beyond writing it, and says which evidence it has.
+- **There is no proof language.** Alien can send a contract to Lean, where people write the harder proofs by hand. In Agua,
+  a proof that needs help gets it from another contract, which also runs and is searched.
 - **Contracts always run**, also in optimized builds. An expensive `ensures` slows the program down.
 - **`needs` is exact.** Declaring a service and not using it is an error.
 - **A failure has one type** per function. Combining errors takes an explicit `catch`.
@@ -66,6 +68,23 @@ The first process starts the passes in order. When enough work is left to be wor
 share all values without copying them and hand their results back through shared memory. The first process repeats, in
 order, whatever a copy did not deliver, for example because of a mistake. So splitting changes neither the result nor
 which mistake is reported. Programs built through clang run the loop in order.
+
+## How proofs work
+
+`agua prove` runs a function on unknown inputs and follows every branch. To prove a condition, it takes each path on which
+the condition is false and shows that the facts on that path contradict each other. Facts about numbers are sums that are
+at least zero; [`solve.agua`](../compiler/solve.agua) combines them until one says that a negative number is not negative.
+It uses no outside solver.
+
+**Contracts that always run make proofs simpler.** Once a call has returned, its `ensures` was checked, so a proof can
+rely on it even if nobody proved it. The same holds for the `where` of any struct. That is also why a function that calls
+itself may rely on its own contract. Alien leaves contracts out of ordinary builds, and Agua keeps them. Leaving out the
+checks that were proved is a next step, and would make proofs pay for themselves.
+
+What the prover does not understand becomes an unknown value, which can only make a proof fail. The danger is a rule that
+is almost right. For example, two maps can be equal and still list their keys in different orders, so the prover may not
+swap one for the other. Unlike Alien's verifier, this one does not check its reasoning a second time with a small kernel
+yet.
 
 ## What is missing
 

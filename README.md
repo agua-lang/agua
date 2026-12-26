@@ -1,7 +1,7 @@
 # Agua
 
-Agua is a pure, compiled language. A function's signature says what it needs, how it can fail and what it promises, and
-`agua test` looks for inputs that break the promise.
+Agua is a pure, compiled language. A function's signature says what it needs, how it can fail and what it promises.
+`agua prove` shows that a promise holds for every input, and `agua test` looks for inputs that break it.
 
 ```rust
 struct Account { owner: Str, balance: Int } where balance >= 0
@@ -30,6 +30,12 @@ FAIL  withdraw
 It can do this because the function is pure. The compiler may call it with any input, as often as it likes, and nothing
 outside changes.
 
+With the mistake fixed, `agua prove` shows that there is no such input left:
+
+```
+proved      withdraw
+```
+
 > [!WARNING]
 > Agua is an experiment at version 0.1. Expect everything to change.
 
@@ -49,6 +55,7 @@ build/agua test examples/bank.agua
 | `agua check FILE` | Reports errors without running anything |
 | `agua run FILE [ARGS..]` | Compiles and runs `main` |
 | `agua test FILE [--runs N]` | Runs tests, and searches every contract with N inputs (default 500) |
+| `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
 | `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
 | `agua build FILE --target linux-arm64` | Builds for another machine, or `linux-x64` |

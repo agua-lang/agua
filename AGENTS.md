@@ -25,7 +25,9 @@ When two principles conflict, correctness wins over speed, and speed of feedback
 1. **Values never change.** So they form no cycles, need no collector, and can be sent anywhere without locks.
 2. **Effects are declared.** Code reaches the outside world only through a service named in `needs`.
 3. **Failures are typed, bugs trap.** `fails` is for what a caller can handle. A broken contract stops the work at once.
-4. **Contracts are searched.** `agua test` looks for counterexamples without anyone writing a test. Never call this proof.
+4. **Contracts are proved where possible, and searched everywhere.** `agua prove` shows that a contract holds for every
+   input. `agua test` looks for counterexamples without anyone writing a test; never call that proof. The prover may give
+   up, but it must never claim something false.
 5. **Concurrency is isolated processes**, after Erlang: each owns its state and handles one message at a time. No shared
    memory, no locks, no unbounded queues, no process without an owner. See [`docs/processes.md`](docs/processes.md).
 6. **Code reloads while it runs**, as well as in Clojure, but an edit that does not check is never loaded.
@@ -45,9 +47,9 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 ## Working here
 
 - `compiler/` is the compiler, in the order the files run: `source`, `lexer`, `parser`, `check` (which produces the
-  typed tree in `tree`) and `lastuse`. `units` splits a program into units, looks them up in the cache and compiles the
-  rest in parallel. For that, `native` and `values` write machine code through the layers in `machine`, and link it, while
-  `emit` writes C. `main` is the command line.
+  typed tree in `tree`) and `lastuse`. `prove` and `solve` prove contracts on the typed tree. `units` splits a program
+  into units, looks them up in the cache and compiles the rest in parallel. For that, `native` and `values` write machine
+  code through the layers in `machine`, and link it, while `emit` writes C. `main` is the command line.
 - `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `agua test`, `--optimize`
   and macOS.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
@@ -58,6 +60,9 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `runtime/runtime.c`, and list it in `known` in `compiler/check.agua`.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   The compiler built that way must produce the same bytes as the x86-64 one.
+- `compiler/prove.agua` must follow exactly what a running program does. Whatever it does not know has to become an
+  unknown value, never a guess. When you change it or the meaning of the language, add a false claim that a wrong version
+  would accept to `proofs` in `tests/run.agua`.
 - Anything new that a unit's code depends on belongs in its mark in `compiler/units.agua`. When a build looks stale,
   compare it with one made with `AGUA_CACHE=`, which turns the cache off.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.

@@ -1,0 +1,202 @@
+// Linear arithmetic over the integers, for proofs. It can only refute: "these facts cannot all be true".
+//
+// Facts have the form `parts + k >= 0`. An unknown is removed by adding each fact that bounds it from below to each that
+// bounds it from above (Fourier and Motzkin). Every fact made this way follows from the first ones, so a contradiction is
+// certain. Finding none says nothing, and numbers that get too large are dropped, which only loses contradictions.
+
+// hi * 2^32 + lo. The facts of a proof go beyond 64 bits, for example when they ask whether a sum overflows.
+struct Wide { hi: Int, lo: Int } where lo >= 0 && lo < 4294967296
+
+struct Term { atom: Int, by: Int }
+
+// A sum of unknowns, sorted by their number, and a constant.
+struct Lin { parts: List<Term>, k: Wide }
+
+fn wide(n: Int) -> Wide {
+  let lo = bit_and(n, 4294967295)
+  Wide { hi: (n - lo) / 4294967296, lo }
+}
+
+fn wide_sum(a: Wide, b: Wide) -> Wide {
+  let lo = a.lo + b.lo
+  if lo >= 4294967296 { Wide { hi: a.hi + b.hi + 1, lo: lo - 4294967296 } } else { Wide { hi: a.hi + b.hi, lo } }
+}
+
+fn wide_times(a: Wide, by: Int) -> Wide
+  requires a.hi >= -274877906944 && a.hi <= 274877906944
+  requires by >= -16777216 && by <= 16777216
+{
+  let low = a.lo * by
+  let lo = bit_and(low, 4294967295)
+  Wide { hi: a.hi * by + (low - lo) / 4294967296, lo }
+}
+
+// Rounds down.
+fn wide_over(a: Wide, by: Int) -> Wide
+  requires by > 0 && by <= 16777216
+{
+  let hi = if a.hi >= 0 || a.hi % by == 0 { a.hi / by } else { a.hi / by - 1 }
+  Wide { hi, lo: ((a.hi - hi * by) * 4294967296 + a.lo) / by }
+}
+
+fn lin(n: Int) -> Lin { Lin { parts: [], k: wide(n) } }
+
+fn lin_atom(atom: Int) -> Lin { Lin { parts: [Term { atom, by: 1 }], k: wide(0) } }
+
+fn plus(a: Lin, b: Lin) -> Lin { Lin { parts: merged(a.parts, b.parts, 0, 0, []), k: wide_sum(a.k, b.k) } }
+
+fn merged(a: List<Term>, b: List<Term>, i: Int, j: Int, out: List<Term>) -> List<Term> {
+  if i == a.len() && j == b.len() {
+    out
+  } else if j == b.len() || (i < a.len() && a[i].atom < b[j].atom) {
+    merged(a, b, i + 1, j, out.push(a[i]))
+  } else if i == a.len() || b[j].atom < a[i].atom {
+    merged(a, b, i, j + 1, out.push(b[j]))
+  } else {
+    let by = a[i].by + b[j].by
+    merged(a, b, i + 1, j + 1, if by == 0 { out } else { out.push(Term { atom: a[i].atom, by }) })
+  }
+}
+
+fn times(a: Lin, by: Int) -> Lin {
+  if by == 0 {
+    lin(0)
+  } else {
+    Lin { parts: for p in a.parts with out = [] { out.push(Term { ..p, by: p.by * by }) }, k: wide_times(a.k, by) }
+  }
+}
+
+fn minus(a: Lin, b: Lin) -> Lin { plus(a, times(b, -1)) }
+
+fn plus_int(a: Lin, n: Int) -> Lin { Lin { ..a, k: wide_sum(a.k, wide(n)) } }
+
+// The number that `a` is, if it is one and fits an `Int`.
+fn as_int(a: Lin) -> Option<Int> {
+  if a.parts == [] && a.k.hi >= -2147483648 && a.k.hi <= 2147483647 { Some(a.k.hi * 4294967296 + a.k.lo) } else { None }
+}
+
+// Whether `a` is small enough to multiply and add once more without overflow.
+fn is_modest(a: Lin) -> Bool {
+  let fits = a.k.hi >= -137438953472 && a.k.hi <= 137438953472
+  for p in a.parts with fits = fits { fits && p.by >= -16777216 && p.by <= 16777216 }
+}
+
+fn without_sign(n: Int) -> Int { if n < 0 { -n } else { n } }
+
+fn common_factor(a: Int, b: Int) -> Int { if b == 0 { a } else { common_factor(b, a % b) } }
+
+// The strongest fact about integers that follows from `a >= 0`: 2x - 1 >= 0 means x - 1 >= 0.
+fn tightened(a: Lin) -> Lin {
+  let g = for p in a.parts with g = 0 { common_factor(without_sign(p.by), g) }
+  if g <= 1 {
+    a
+  } else {
+    Lin { parts: for p in a.parts with out = [] { out.push(Term { ..p, by: p.by / g }) }, k: wide_over(a.k, g) }
+  }
+}
+
+fn factor_of(a: Lin, atom: Int) -> Int {
+  for p in a.parts with by = 0 { if p.atom == atom { p.by } else { by } }
+}
+
+fn is_less(a: Wide, b: Wide) -> Bool { a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo) }
+
+struct Uses { above: Int, below: Int }
+
+// Whether no integers meet all the facts. `false` means that this did not find out.
+fn refuted(facts: List<Lin>) -> Bool {
+  let strongest: Map<List<Term>, Wide> = for f in facts with all = map() {
+    if is_modest(f) {
+      let t = tightened(f)
+      match all.lookup(t.parts) {
+        Some(k) => if is_less(t.k, k) { all.put(t.parts, t.k) } else { all }
+        None => all.put(t.parts, t.k)
+      }
+    } else {
+      all
+    }
+  }
+  let uses: Map<Int, Uses> = for parts in strongest.keys() with uses = map() {
+    for p in parts with uses = uses {
+      let u = uses.lookup(p.atom).or(Uses { above: 0, below: 0 })
+      uses.put(p.atom, if p.by > 0 { Uses { ..u, below: u.below + 1 } } else { Uses { ..u, above: u.above + 1 } })
+    }
+  }
+  if strongest.lookup([]).or(wide(0)).hi < 0 {
+    true
+  } else if uses.keys() == [] || strongest.keys().len() > 200 {
+    false
+  } else {
+    let best = for atom in uses.keys() with best = uses.keys()[0] {
+      if growth(must(uses.lookup(atom))) < growth(must(uses.lookup(best))) { atom } else { best }
+    }
+    refuted(without_atom(strongest, best))
+  }
+}
+
+fn growth(u: Uses) -> Int { u.above * u.below - u.above - u.below }
+
+fn without_atom(facts: Map<List<Term>, Wide>, atom: Int) -> List<Lin> {
+  let all = for parts in facts.keys() with all = [] { all.push(Lin { parts, k: must(facts.lookup(parts)) }) }
+  let rest = for f in all with rest = [] { if factor_of(f, atom) == 0 { rest.push(f) } else { rest } }
+  for low in all with out = rest {
+    let a = factor_of(low, atom)
+    if a <= 0 {
+      out
+    } else {
+      for high in all with out = out {
+        let b = -factor_of(high, atom)
+        if b <= 0 {
+          out
+        } else {
+          let g = common_factor(a, b)
+          let sum = plus(times(low, b / g), times(high, a / g))
+          out.push(sum)
+        }
+      }
+    }
+  }
+}
+
+test "wide numbers" {
+  let most = 9223372036854775807
+  let least = -most - 1
+  assert as_int(plus(lin(most), lin(-1))) == Some(most - 1)
+  assert as_int(plus(lin(most), lin(1))) == None
+  assert as_int(plus(plus(lin(most), lin(1)), lin(-1))) == Some(most)
+  assert as_int(times(lin(least), -1)) == None
+  assert as_int(times(times(lin(least), -1), -1)) == Some(least)
+}
+
+test "wide numbers agree with small ones" (a: Int, b: Int, c: Int) {
+  let x = a % 1000000000
+  let y = b % 1000000
+  let by = without_sign(c % 1000) + 1
+  assert as_int(minus(times(lin(x), y), lin(b % 77))) == Some(x * y - b % 77)
+  let floor = if x < 0 && x % by != 0 { x / by - 1 } else { x / by }
+  assert wide_over(wide(x), by) == wide(floor)
+}
+
+// Whether some small numbers meet the facts `a x + b y + c >= 0`. If so, nothing may refute them.
+test "facts with a solution are not refuted" (rows: List<Row>, x: Int, y: Int) {
+  let u = x % 20
+  let v = y % 20
+  let met = for r in rows with met = [] {
+    let sum = r.a % 9 * u + r.b % 9 * v
+    let k = r.c % 9
+    let slack = if sum + k >= 0 { k } else { -sum }
+    met.push(plus_int(plus(times(lin_atom(1), r.a % 9), times(lin_atom(2), r.b % 9)), slack))
+  }
+  assert !refuted(met)
+}
+struct Row { a: Int, b: Int, c: Int }
+
+test "facts without a solution are refuted" {
+  let x = lin_atom(1)
+  let y = lin_atom(2)
+  // x < y and y < x
+  assert refuted([plus_int(minus(y, x), -1), plus_int(minus(x, y), -1)])
+  // 0 < 2x < 2 holds for a fraction, but for no integer.
+  assert refuted([plus_int(times(x, 2), -1), plus_int(times(x, -2), 1)])
+  assert !refuted([plus_int(times(x, 2), -1), plus_int(times(x, -2), 2)])
+}

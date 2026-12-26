@@ -98,6 +98,33 @@ value of a struct. All three are checked whenever the program runs, and cannot h
 `agua test` also calls each function that has a contract, or that takes or returns a struct with `where`, with generated
 inputs. It skips functions that are generic or have `needs`. Generated numbers stay mostly small and within about 32 bits.
 
+## Proofs
+
+`agua prove` tries to show that contracts hold for every input, including in functions that are generic or have `needs`.
+It covers each `ensures`, each `assert`, the `where` of every struct a function makes, and the `requires` of every
+function it calls. A test with parameters is proved like a function.
+
+```
+proved      withdraw
+proved      deposit
+  It can still stop:
+  bank.agua:25:33: `account.balance + amount` could overflow
+not proved  find
+  bank.agua:30:11: `ensures accounts[result].owner == owner` could be false
+```
+
+- **`proved`** means that whenever the function returns, its promise was kept. It does not say that the function ends.
+- **It can still stop** lists the overflows, indexes, divisions and `trap`s that it could not rule out. A `requires` that
+  limits the inputs usually removes them.
+- **`not proved`** does not mean wrong. Run `agua test` to look for a counterexample.
+
+The exit status is 0 when everything is proved, and 1 otherwise.
+
+A function is followed branch by branch, with sums, comparisons, division by constants, structs, enums, lists, maps and
+the lengths of lists and texts. Of a loop, the prover only finds out how the number or the length it carries grows. To
+prove more about a loop, write it as a function that calls itself, with a contract: calls rely on the contract of what
+they call. The code of layers is not checked.
+
 ## Services
 
 A function that touches the outside world says so with `needs`, and so do its callers. `main` can need these:

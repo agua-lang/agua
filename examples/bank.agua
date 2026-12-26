@@ -62,7 +62,10 @@ fn explain(error: BankError) -> Str {
   }
 }
 
-fn pay(accounts: List<Account>, from: Str, to: Str, amount: Int) needs Console {
+fn pay(accounts: List<Account>, from: Str, to: Str, amount: Int)
+  needs Console
+  requires amount > 0
+{
   let line = moved(accounts, from, to, amount) catch { error => "refused: ${explain(error)}" }
   Console.print(line)
 }

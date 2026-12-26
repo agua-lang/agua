@@ -1,6 +1,6 @@
 # Roadmap
 
-These goals shape what comes next: the fastest compiler and linker, hot reloading as good as Clojure's, the smallest
+These goals shape what comes next: proofs, the fastest compiler and linker, hot reloading as good as Clojure's, the smallest
 binaries, safe processes, builds that are cached and spread over machines, and programs that run on the web and on
 phones.
 
@@ -11,13 +11,13 @@ On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler,
 
 | Build | Nothing cached | One function edited | All cached | Through clang |
 |---|---|---|---|---|
-| `hello` | 6.6 ms | | 6.2 ms | 78 ms |
-| The compiler, 7,000 lines | 51 ms | 39 ms | 37 ms | 4.5 s |
+| `hello` | 6.7 ms | | 6.0 ms | 78 ms |
+| The compiler, 8,600 lines | 56 ms | 43 ms | 42 ms | 5.8 s |
 
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
 | `hello` | 4,475 bytes | 5,184 bytes | 10,096 bytes |
-| The compiler | 523,361 bytes | 563,916 bytes | 644,360 bytes |
+| The compiler | 633,787 bytes | 684,228 bytes | 786,376 bytes |
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
@@ -26,10 +26,26 @@ times with other languages, so "fastest" is a goal and not a claim.
 Next for the native backend:
 
 - **Faster small builds.** Every build still reads and parses the whole program and the runtime. That is about 5 of the
-  6 ms for `hello`, and 14 of the 37 ms for the compiler.
+  6 ms for `hello`, and more than a third of the time for the compiler.
 - **macOS**, which needs another file format and a signature. It goes through clang for now.
 - **`agua test`**, whose search is still C, and then removing the C runtime and clang.
 - **Faster code**: values in registers instead of memory, and fewer changes to owner counts.
+
+## Proofs
+
+`agua prove` handles branches, numbers, structs, enums and simple loops. In `examples/bank.agua` it proves 7 of 9
+functions and tests in 15 ms, and in the compiler 8 of 47 in 0.9 s. Next, in this order:
+
+- **What a loop keeps true:** a condition on the value a loop carries, checked like every other contract. This is what
+  `find` in the bank example is missing, and most of the compiler.
+- **Conditions about every item of a list**, such as "sorted" or "contains no duplicates".
+- **Faster programs:** leave out a check at run time when it was proved.
+- **One report:** `agua test` proves first and searches only what is left.
+- **A second opinion:** the solver writes down its steps, and a much smaller program checks them.
+- **Proofs that functions end**, from a number that gets smaller with each call.
+- **The code of layers**, with a condition that their state always meets.
+
+**Done when** every contract in the compiler is proved or has a stated reason why not.
 
 ## 1. WebAssembly
 
@@ -67,7 +83,7 @@ local cache. An edit compiles again only what it touched, and callers only when 
 [design notes](design.md#how-builds-are-cached) say what a cached unit depends on. Still to build:
 
 - **Cached parsing**, which is now the largest part of a small build.
-- **Cached checks:** `agua check` takes 20 ms for the compiler and does not use the cache yet. A contract's result can be
+- **Cached checks:** `agua check` takes 24 ms for the compiler and does not use the cache yet. A contract's result can be
   cached too, since the search is deterministic.
 - **Remote cache:** machines share units by key, so a branch another machine built only needs linking. Keys need a
   cryptographic hash first, because today's digest does not resist someone who looks for collisions.
