@@ -1,0 +1,1112 @@
+// Machine code for expressions. See native.agua for how values and owners are kept.
+
+// ---- Operands ----
+
+// An expression that is as cheap to load late as early: a constant, or a variable that nothing owns.
+fn is_easy(e: TExpr) -> Bool needs Gen {
+  match e.kind {
+    KInt(_) => true
+    KBool(_) => true
+    KStr(_) => true
+    KUnit => true
+    KVar(_, _) => !is_boxed(known_type(e.ty))
+    KNeg(a) => constant(a) != None
+    KCall("rt_ptr", _, _) => true
+    KMake(_, fields, base) => fields == [] && base == None
+    _ => false
+  }
+}
+
+fn constant(e: TExpr) -> Option<Int> {
+  match e.kind {
+    KInt(n) => Some(n)
+    KBool(b) => Some(if b { 1 } else { 0 })
+    KNeg(a) => match a.kind { KInt(n) => Some(0 - n), _ => None }
+    _ => None
+  }
+}
+
+fn load_easy(reg: Int, e: TExpr) needs Gen, Machine {
+  match e.kind {
+    KStr(s) => Machine.address(reg, TextKey(s), 0)
+    KVar(id, _) => Machine.load_slot(reg, Gen.var_slot(id))
+    KCall(_, _, args) => load_easy(reg, args[0])
+    KMake(tag, _, _) => {
+      let t = known_type(e.ty)
+      match t {
+        TyNamed(name, _) => {
+          let decl = must(Gen.whole().program.types.lookup(name))
+          Machine.address(reg, TypeKey(t), constant_offset(decl, tag))
+        }
+        _ => ()
+      }
+    }
+    KUnit => ()
+    _ => Machine.number(reg, constant(e).or(0))
+  }
+}
+
+// An operand of a machine instruction, if the expression can be one.
+fn operand(e: TExpr) -> Option<Operand> needs Gen {
+  match e.kind {
+    KVar(id, _) => if is_boxed(known_type(e.ty)) { None } else { Some(InSlot(Gen.var_slot(id))) }
+    _ => match constant(e) { Some(n) => Some(Num(n)), None => None }
+  }
+}
+
+// Evaluates two plain values: `a` into register 0, and `b` wherever the result says.
+fn two(a: TExpr, b: TExpr) -> Operand needs Gen, Machine {
+  match operand(b) {
+    Some(o) => {
+      value(a, false)
+      o
+    }
+    None => {
+      let depth = Gen.depth()
+      value(a, false)
+      let slot = stash(TyInt)
+      value(b, false)
+      Machine.copy(1, 0)
+      Machine.load_slot(0, slot)
+      Gen.set_depth(depth)
+      Second
+    }
+  }
+}
+
+fn into_second(o: Operand) needs Machine {
+  match o {
+    Num(n) => Machine.number(1, n)
+    InSlot(slot) => Machine.load_slot(1, slot)
+    Second => ()
+  }
+}
+
+// Puts arguments in registers, from `first` on. Heap values arrive owned.
+fn arguments(args: List<TExpr>, first: Int) needs Gen, Machine {
+  let depth = Gen.depth()
+  let last = for i in 0..args.len() with last = -1 { if is_easy(args[i]) { last } else { i } }
+  let slots = for i in 0..args.len() with slots = [] {
+    if is_easy(args[i]) || i == last {
+      if i == last { value(args[i], false) }
+      slots.push(-1)
+    } else {
+      value(args[i], false)
+      slots.push(stash(known_type(args[i].ty)))
+    }
+  }
+  // Register 0 gets its own argument last, so it can carry the others to the frame first.
+  if last >= 0 {
+    if first + last < 8 {
+      if first + last > 0 { Machine.copy(first + last, 0) }
+    } else {
+      Machine.store_extra(first + last - 8, 0)
+    }
+  }
+  let spare = if first + last == 7 { 6 } else { 7 }
+  for i in 0..args.len() {
+    if i != last && first + i >= 8 {
+      argument(spare, args[i], slots[i])
+      Machine.store_extra(first + i - 8, spare)
+    }
+  }
+  for i in 0..args.len() { if i != last && first + i < 8 { argument(first + i, args[i], slots[i]) } }
+  Gen.need_extra(first + args.len() - 8)
+  Gen.set_depth(depth)
+}
+
+fn argument(reg: Int, e: TExpr, slot: Int) needs Gen, Machine {
+  if slot < 0 { load_easy(reg, e) } else { take_slot(reg, slot, known_type(e.ty)) }
+}
+
+// A value that is only looked at.
+enum Seen {
+  Cheap(TExpr),
+  Theirs(Int), // in a slot, with an owner that outlives the look
+  Ours(Int, Ty), // in a slot, to be released after the look
+}
+
+// `soon` says that nothing moves a variable between now and the look.
+fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
+  let t = known_type(e.ty)
+  if is_easy(e) {
+    Cheap(e)
+  } else {
+    match e.kind {
+      KVar(id, mention) => if soon {
+        if Gen.whole().last.has(mention) { Ours(Gen.var_slot(id), t) } else { Theirs(Gen.var_slot(id)) }
+      } else {
+        value(e, false)
+        Ours(stash(t), t)
+      }
+      _ => {
+        value(e, false)
+        Ours(stash(t), t)
+      }
+    }
+  }
+}
+
+fn is_moveless(e: TExpr) -> Bool needs Gen {
+  match e.kind {
+    KVar(_, _) => true
+    _ => is_easy(e)
+  }
+}
+
+fn fetch(reg: Int, s: Seen) needs Gen, Machine {
+  match s {
+    Cheap(e) => load_easy(reg, e)
+    Theirs(slot) => Machine.load_slot(reg, slot)
+    Ours(slot, _) => Machine.load_slot(reg, slot)
+  }
+}
+
+fn owes(s: Seen) -> Bool {
+  match s {
+    Ours(_, t) => is_boxed(t)
+    _ => false
+  }
+}
+
+// Releases what was looked at, keeping register 0.
+fn done_looking(all: List<Seen>) needs Gen, Machine {
+  if (for s in all with any = false { any || owes(s) }) {
+    let depth = Gen.depth()
+    let saved = Gen.new_slot()
+    Machine.store_slot(saved, 0)
+    for s in all {
+      match s {
+        Ours(slot, t) => if is_boxed(t) { discard(slot, t) }
+        _ => ()
+      }
+    }
+    Machine.load_slot(0, saved)
+    Gen.set_depth(depth)
+  }
+}
+
+fn discard(slot: Int, t: Ty) needs Gen, Machine {
+  take_slot(0, slot, t)
+  Machine.call_piece(ReleaseKey)
+}
+
+// ---- Expressions ----
+
+fn value(e: TExpr, tail: Bool) needs Gen, Machine {
+  let ty = known_type(e.ty)
+  match e.kind {
+    KVar(id, mention) => {
+      let slot = Gen.var_slot(id)
+      if is_boxed(ty) && Gen.whole().last.has(mention) {
+        take_slot(0, slot, ty)
+      } else {
+        Machine.load_slot(0, slot)
+        if is_boxed(ty) { Machine.add_owner() }
+      }
+    }
+    KInterp(parts) => interpolate(parts)
+    KState(i) => {
+      Machine.load_slot(1, 0)
+      Machine.load_at(0, 1, 16 + 8 * i)
+      if is_boxed(ty) {
+        if Gen.replacing() == Some(i) {
+          Machine.number(2, 0)
+          Machine.store_at(1, 16 + 8 * i, 2)
+        } else {
+          Machine.add_owner()
+        }
+      }
+    }
+    KLayerState(name, i) => {
+      let base = for s in Gen.states() with base = 0 { if s.by == name { s.slot } else { base } }
+      Machine.load_slot(0, base - i)
+      if is_boxed(ty) { Machine.add_owner() }
+    }
+    KCall("trap", _, args) => {
+      value(args[0], false)
+      put_place(1, place_of(e.span))
+      Machine.call_piece(raw("rt_trap"))
+    }
+    KCall(_, _, _) => {
+      let _ = call(e, tail)
+    }
+    KOp(_, _, _) => {
+      let _ = call(e, tail)
+    }
+    KTry(inner) => {
+      if !call(inner, tail) {
+        Machine.copy(2, 0)
+        Machine.copy(0, 1)
+        Machine.apply(OpCompare, Num(0), None)
+        Machine.copy(0, 2)
+        Machine.jump_if(if_unequal(), failure_exit())
+      }
+    }
+    KCatch(inner, cases) => {
+      let depth = Gen.depth()
+      let fail_ty = fails_with(inner)
+      let fine = Machine.new_label()
+      let _ = call(inner, false)
+      Machine.copy(2, 0)
+      Machine.copy(0, 1)
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.copy(0, 2)
+      Machine.jump_if(if_equal(), fine)
+      let around = Gen.open_region()
+      let slot = stash(fail_ty)
+      let count = Gen.held().len() - (if is_boxed(fail_ty) { 1 } else { 0 })
+      match_arms(cases, Ours(slot, fail_ty), slot, tail)
+      Gen.set_held(first_holds(Gen.held(), count))
+      Gen.set_region(around)
+      Machine.place_label(fine)
+      Gen.set_depth(depth)
+    }
+    KFail(inner) => {
+      value(inner, false)
+      Machine.jump(failure_exit())
+    }
+    KMake(tag, fields, base) => if is_easy(e) { load_easy(0, e) } else { make(ty, tag, fields, base, e.span) }
+    KField(object, i) => {
+      let depth = Gen.depth()
+      let seen = look(object, true)
+      part_of(seen, ty, 24 + 8 * i)
+      Gen.set_depth(depth)
+    }
+    KIndex(index, list) => {
+      let depth = Gen.depth()
+      let i = look(index, is_moveless(list))
+      let xs = look(list, true)
+      fetch(0, xs)
+      fetch(1, i)
+      let outside = Machine.new_label()
+      Gen.add_cold(ColdItem(outside, place_of(e.span)))
+      Machine.load_item(outside, false)
+      if is_boxed(ty) { Machine.add_owner() }
+      done_looking([xs])
+      Gen.set_depth(depth)
+    }
+    KList(items) => {
+      if items == [] {
+        Machine.address(0, NothingKey(ty), 0)
+      } else {
+        let depth = Gen.depth()
+        let slots = for item in items with slots = [] { slots.push(waiting(item)) }
+        Machine.address(0, TypeKey(ty), 0)
+        Machine.number(1, items.len())
+        Machine.number(2, items.len())
+        Machine.call_piece(raw("rt_list"))
+        for i in 0..items.len() {
+          argument(1, items[i], slots[i])
+          Machine.store_at(0, 32 + 8 * i, 1)
+        }
+        Gen.set_depth(depth)
+      }
+    }
+    KNot(a) => {
+      value(a, false)
+      Machine.apply(OpXor, Num(1), None)
+    }
+    KNeg(a) => match constant(e) {
+      Some(n) => Machine.number(0, n)
+      None => {
+        value(a, false)
+        Machine.negate(if Gen.is_raw() { None } else { Some(trap_label("integer overflow in `-`", e.span)) })
+      }
+    }
+    KBin(op, a, b) => binary_value(op, a, b, e.span)
+    KIf(cond, then, other) => {
+      let otherwise = Machine.new_label()
+      branch(cond, false, otherwise)
+      scoped(then, tail)
+      match other {
+        Some(o) => {
+          let end = Machine.new_label()
+          if known_type(then.ty) != TyNever { Machine.jump(end) }
+          Machine.place_label(otherwise)
+          scoped(o, tail)
+          Machine.place_label(end)
+        }
+        None => Machine.place_label(otherwise)
+      }
+    }
+    KMatch(subject, cases) => {
+      let depth = Gen.depth()
+      let count = Gen.held().len()
+      let seen = look(subject, true)
+      let slot = match seen {
+        Theirs(slot) => slot
+        Ours(slot, _) => slot
+        Cheap(plain) => {
+          load_easy(0, plain)
+          stash(TyInt)
+        }
+      }
+      match_arms(cases, seen, slot, tail)
+      Gen.set_held(first_holds(Gen.held(), count))
+      Gen.set_depth(depth)
+    }
+    KBlock(stmts) => {
+      let depth = Gen.depth()
+      let count = Gen.held().len()
+      for i in 0..stmts.len() { value(stmts[i], tail && i + 1 == stmts.len()) }
+      close_scope(count, ty)
+      Gen.set_depth(depth)
+    }
+    KLet(id, inner) => {
+      value(inner, false)
+      Gen.set_var(id, stash(known_type(inner.ty)))
+    }
+    KLoop(l) => loop_over(ty, l)
+    KProvide(name, args, body) => provide_layer(ty, name, args, body)
+    KAssert(cond) => check_assert(cond, e.span)
+    KBecome(i, inner) => {
+      let t = known_type(inner.ty)
+      Gen.set_replacing(if state_reads(inner, i) == 1 { Some(i) } else { None })
+      value(inner, false)
+      Gen.set_replacing(None)
+      Machine.load_slot(1, 0)
+      if is_boxed(t) {
+        Machine.load_at(2, 1, 16 + 8 * i)
+        Machine.store_at(1, 16 + 8 * i, 0)
+        Machine.copy(0, 2)
+        Machine.call_piece(ReleaseKey)
+      } else {
+        Machine.store_at(1, 16 + 8 * i, 0)
+      }
+    }
+    _ => load_easy(0, e)
+  }
+}
+
+fn first_holds(all: List<Hold>, count: Int) -> List<Hold> {
+  for i in 0..count with out = [] { out.push(all[i]) }
+}
+
+// A value that waits in a slot, or -1 for one that can be loaded later.
+fn waiting(e: TExpr) -> Int needs Gen, Machine {
+  if is_easy(e) {
+    -1
+  } else {
+    value(e, false)
+    stash(known_type(e.ty))
+  }
+}
+
+// Code that may not run, and what it declares.
+fn scoped(e: TExpr, tail: Bool) needs Gen, Machine {
+  let depth = Gen.depth()
+  let count = Gen.held().len()
+  let around = Gen.open_region()
+  value(e, tail)
+  close_scope(count, known_type(e.ty))
+  Gen.set_region(around)
+  Gen.set_depth(depth)
+}
+
+// Loads one word of an object that was looked at, as a value of type `t`.
+fn part_of(seen: Seen, t: Ty, offset: Int) needs Gen, Machine {
+  match seen {
+    Ours(slot, object) => {
+      take_slot(0, slot, object)
+      Machine.number(1, offset)
+      Machine.call_piece(raw(if is_boxed(t) { "rt_take_value" } else { "rt_take_word" }))
+    }
+    _ => {
+      fetch(0, seen)
+      Machine.load_at(0, 0, offset)
+      if is_boxed(t) { Machine.add_owner() }
+    }
+  }
+}
+
+fn interpolate(parts: List<TExpr>) needs Gen, Machine {
+  let depth = Gen.depth()
+  Machine.address(0, TextKey(""), 0)
+  let out = stash(TyStr)
+  let around = Gen.open_region() // the text is replaced after every part, so its slot always owns one
+  for p in parts {
+    let t = known_type(p.ty)
+    let seen = look(p, true)
+    fetch(1, seen)
+    Machine.load_slot(0, out)
+    if t == TyStr {
+      Machine.call_piece(raw("rt_say"))
+    } else if t == TyInt {
+      Machine.call_piece(raw("rt_show_int"))
+    } else {
+      Machine.address(2, TypeKey(t), 0)
+      Machine.call_piece(raw("rt_show"))
+    }
+    Machine.store_slot(out, 0)
+    match seen {
+      Ours(slot, _) => if is_boxed(t) { discard(slot, t) }
+      _ => ()
+    }
+    Gen.set_depth(out + 1)
+  }
+  Gen.set_region(around)
+  take_slot(0, out, TyStr)
+  Gen.set_depth(depth)
+}
+
+fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TExpr>, at: Span) needs Gen, Machine {
+  let depth = Gen.depth()
+  let slots = for f in fields with slots = [] { slots.push(waiting(f.value)) }
+  match ty {
+    TyNamed(name, targs) => {
+      let decl = must(Gen.whole().program.types.lookup(name))
+      match base {
+        Some(b) => {
+          value(b, false)
+          Machine.call_piece(raw("rt_edit"))
+          let types = subst_all(decl.variants[0].fields, zip_types(decl.tparams, targs))
+          // The fields being replaced still hold the base's values.
+          let object = Gen.new_slot()
+          for i in 0..fields.len() {
+            let offset = 24 + 8 * fields[i].index
+            if is_boxed(types[fields[i].index]) {
+              Machine.store_slot(object, 0)
+              Machine.load_at(0, 0, offset)
+              Machine.call_piece(ReleaseKey)
+              Machine.load_slot(0, object)
+            }
+            argument(1, fields[i].value, slots[i])
+            Machine.store_at(0, offset, 1)
+          }
+        }
+        None => {
+          Machine.number(0, fields.len())
+          Machine.address(1, TypeKey(ty), 0)
+          Machine.number(2, tag)
+          Machine.call_piece(raw("rt_data"))
+          for i in 0..fields.len() {
+            argument(1, fields[i].value, slots[i])
+            Machine.store_at(0, 24 + 8 * fields[i].index, 1)
+          }
+        }
+      }
+      match decl.invariant {
+        Some(inv) => {
+          let object = Gen.new_slot()
+          Machine.store_slot(object, 0)
+          Machine.call_piece(WhereKey(ty))
+          Machine.apply(OpCompare, Num(0), None)
+          Machine.jump_if(if_equal(), trap_label("`${name}` broke `where ${words_of(inv.cond.span)}`", at))
+          Machine.load_slot(0, object)
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  Gen.set_depth(depth)
+}
+
+fn op_of(op: Str) -> Op { if op == "+" { OpAdd } else if op == "-" { OpSub } else { OpMul } }
+
+fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
+  if op == "+" || op == "-" || op == "*" {
+    let by = two(a, b)
+    Machine.apply(op_of(op), by, if Gen.is_raw() { None } else { Some(trap_label("integer overflow in `${op}`", at)) })
+  } else if op == "/" || op == "%" {
+    let by = two(a, b)
+    into_second(by)
+    let safe = match by {
+      Num(n) => n != 0 && n != -1
+      _ => Gen.is_raw()
+    }
+    if safe {
+      Machine.divide(op == "%")
+    } else {
+      put_place(2, place_of(at))
+      Machine.call_piece(raw(if op == "/" { "rt_div" } else { "rt_mod" }))
+    }
+  } else if op == "++" {
+    let t = known_type(a.ty)
+    arguments([a, b], 0)
+    Machine.call_piece(raw(if t == TyStr { "rt_cat_text" } else { "rt_cat_list" }))
+  } else if op == "&&" || op == "||" {
+    let end = Machine.new_label()
+    value(a, false)
+    Machine.apply(OpCompare, Num(0), None)
+    Machine.jump_if(if op == "&&" { if_equal() } else { if_unequal() }, end)
+    scoped(b, false)
+    Machine.place_label(end)
+  } else {
+    Machine.truth(compare_values(op, a, b))
+  }
+}
+
+fn condition_of(op: Str) -> Int {
+  match op {
+    "==" => if_equal()
+    "!=" => if_unequal()
+    "<" => if_less()
+    "<=" => if_at_most()
+    ">" => if_more()
+    _ => if_at_least()
+  }
+}
+
+// Compares two values and returns the condition under which `op` holds.
+fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
+  let t = known_type(a.ty)
+  if !is_boxed(t) {
+    if t == TyUnit {
+      value(a, false)
+      value(b, false)
+      Machine.number(0, 0)
+      Machine.apply(OpCompare, Num(0), None)
+    } else {
+      Machine.apply(OpCompare, two(a, b), None)
+    }
+    condition_of(op)
+  } else {
+    let depth = Gen.depth()
+    let x = look(a, is_moveless(b))
+    let y = look(b, true)
+    let condition = compare_seen(op, t, x, y)
+    done_looking([x, y])
+    Machine.apply(OpCompare, Num(0), None)
+    Gen.set_depth(depth)
+    condition
+  }
+}
+
+// Leaves a number in register 0 that `op`'s condition tells apart from 0.
+fn compare_seen(op: Str, t: Ty, x: Seen, y: Seen) -> Int needs Gen, Machine {
+  fetch(0, x)
+  fetch(1, y)
+  if op == "==" || op == "!=" {
+    if t == TyStr {
+      Machine.call_piece(raw("rt_same_text"))
+    } else {
+      Machine.address(2, TypeKey(t), 0)
+      Machine.call_piece(raw("rt_same"))
+    }
+    if op == "==" { if_unequal() } else { if_equal() }
+  } else {
+    Machine.call_piece(raw("rt_order"))
+    condition_of(op)
+  }
+}
+
+fn opposite(condition: Int) -> Int { bit_xor(condition, 1) }
+
+// Jumps to `label` when `e` is `wanted`, and goes on otherwise.
+fn branch(e: TExpr, wanted: Bool, label: Int) needs Gen, Machine {
+  match e.kind {
+    KBool(b) => if b == wanted { Machine.jump(label) }
+    KNot(a) => branch(a, !wanted, label)
+    KBin(op, a, b) => {
+      if op == "&&" || op == "||" {
+        // `&&` is settled by a false side, and `||` by a true one.
+        let settled = op == "||"
+        if settled == wanted {
+          branch(a, wanted, label)
+          branch_apart(b, wanted, label)
+        } else {
+          let end = Machine.new_label()
+          branch(a, settled, end)
+          branch_apart(b, wanted, label)
+          Machine.place_label(end)
+        }
+      } else {
+        let condition = compare_values(op, a, b)
+        Machine.jump_if(if wanted { condition } else { opposite(condition) }, label)
+      }
+    }
+    _ => {
+      value(e, false)
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if wanted { if_unequal() } else { if_equal() }, label)
+    }
+  }
+}
+
+fn branch_apart(e: TExpr, wanted: Bool, label: Int) needs Gen, Machine {
+  let around = Gen.open_region()
+  branch(e, wanted, label)
+  Gen.set_region(around)
+}
+
+fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
+  let depth = Gen.depth()
+  let count = Gen.held().len()
+  value(l.iter, false)
+  let from = stash(known_type(l.iter.ty))
+  let end = match l.end {
+    Some(e) => match operand(e) {
+      Some(o) => o
+      None => {
+        value(e, false)
+        InSlot(stash(TyInt))
+      }
+    }
+    None => Num(0)
+  }
+  match l.acc {
+    Some(a) => {
+      value(a.init, false)
+      Gen.set_var(a.id, stash(ty))
+    }
+    None => ()
+  }
+  let over_list = l.end == None
+  let k = if over_list { Gen.new_slot() } else { from }
+  if over_list { Machine.clear_slot(k) }
+  let top = Machine.new_label()
+  let done = Machine.new_label()
+  let around = Gen.open_region()
+  let inner = Gen.held().len()
+  Machine.place_label(top)
+  if over_list {
+    Machine.load_slot(0, from)
+    Machine.load_slot(1, k)
+    Machine.load_item(done, false)
+    let item = match known_type(l.iter.ty) {
+      TyList(item) => item
+      _ => TyInt
+    }
+    if is_boxed(item) { Machine.add_owner() }
+    Gen.set_var(l.id, stash(item))
+  } else {
+    Machine.load_slot(0, k)
+    Machine.apply(OpCompare, end, None)
+    Machine.jump_if(if_at_least(), done)
+    Gen.set_var(l.id, k)
+  }
+  value(l.body, false)
+  close_scope(inner, known_type(l.body.ty))
+  match l.acc {
+    Some(a) => if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty) }
+    None => ()
+  }
+  Machine.load_slot(0, k)
+  Machine.apply(OpAdd, Num(1), None)
+  Machine.store_slot(k, 0)
+  Machine.jump(top)
+  Machine.place_label(done)
+  Gen.set_region(around)
+  match l.acc {
+    Some(a) => {
+      take_slot(0, Gen.var_slot(a.id), ty)
+      close_scope(count, ty)
+    }
+    None => close_scope(count, TyUnit)
+  }
+  Gen.set_depth(depth)
+}
+
+// Puts register 0 in a slot and releases what was there.
+fn replace_slot(slot: Int, t: Ty) needs Machine {
+  if is_boxed(t) {
+    Machine.load_slot(1, slot)
+    Machine.store_slot(slot, 0)
+    Machine.copy(0, 1)
+    Machine.call_piece(ReleaseKey)
+  } else {
+    Machine.store_slot(slot, 0)
+  }
+}
+
+// A layer in place is a block of slots: its operations, the layer that was there before, then its state. Slots count
+// downwards in memory, so the block starts at its last slot.
+fn provide_layer(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) needs Gen, Machine {
+  let depth = Gen.depth()
+  let count = Gen.held().len()
+  let service_name = must(Gen.whole().program.layers.lookup(name)).implements
+  let n = args.len()
+  for i in 0..n + 2 { let _ = Gen.new_slot() }
+  for i in 0..n {
+    let slot = depth + n - 1 - i
+    value(args[i], false)
+    Machine.store_slot(slot, 0)
+    if is_boxed(known_type(args[i].ty)) { Gen.hold(slot, None) }
+  }
+  Machine.address(0, LayerOpsKey(name), 0)
+  Machine.store_slot(depth + n + 1, 0)
+  Machine.load_service(0, service_name)
+  Machine.store_slot(depth + n, 0)
+  Machine.slot_address(0, depth + n + 1)
+  Machine.store_service(service_name, 0)
+  Gen.hold(depth + n, Some(service_name))
+  let states = Gen.states()
+  Gen.set_states(states.push(State { by: name, slot: depth + n - 1 }))
+  value(body, false)
+  Gen.set_states(states)
+  close_scope(count, ty)
+  Gen.set_depth(depth)
+}
+
+fn check_assert(cond: TExpr, at: Span) needs Gen, Machine {
+  let text = "assert ${words_of(cond.span)}"
+  let compared = match cond.kind {
+    KBin(op, a, b) => ["==", "!=", "<", "<=", ">", ">="].contains(op) && known_type(a.ty) != TyUnit
+    _ => false
+  }
+  match cond.kind {
+    KBin(op, a, b) => if compared {
+      let depth = Gen.depth()
+      let t = known_type(a.ty)
+      let x = look(a, is_moveless(b))
+      let y = look(b, true)
+      let fine = Machine.new_label()
+      if is_boxed(t) {
+        let condition = compare_seen(op, t, x, y)
+        Machine.apply(OpCompare, Num(0), None)
+        Machine.jump_if(condition, fine)
+      } else {
+        fetch(0, x)
+        fetch(1, y)
+        Machine.apply(OpCompare, Second, None)
+        Machine.jump_if(condition_of(op), fine)
+      }
+      fetch(0, x)
+      fetch(1, y)
+      Machine.address(2, TypeKey(t), 0)
+      Machine.address(3, TextKey(text), 0)
+      put_place(4, place_of(at))
+      Machine.call_piece(raw("rt_unequal"))
+      Machine.place_label(fine)
+      done_looking([x, y])
+      Gen.set_depth(depth)
+    }
+    _ => ()
+  }
+  if !compared { branch(cond, false, trap_label("`test` broke `${text}`", at)) }
+}
+
+// ---- Calls ----
+
+fn fails_with(call: TExpr) -> Ty needs Gen {
+  let p = Gen.whole().program
+  match call.kind {
+    KCall(name, targs, _) => {
+      let sig = must(p.sigs.lookup(name))
+      subst(must(sig.failure), zip_types(sig.tparams, known_types(targs)))
+    }
+    KOp(name, op, _) => must(must(p.services.lookup(name))[op].sig.failure)
+    _ => trap("only calls fail")
+  }
+}
+
+// Returns whether the call became a jump to the start of this function.
+fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
+  let w = Gen.whole()
+  match e.kind {
+    KCall(name, open_types, args) => {
+      let sig = must(w.program.sigs.lookup(name))
+      let targs = known_types(open_types)
+      if !sig.has_body {
+        if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args) }
+        false
+      } else {
+        let again = match Gen.own() {
+          Some(own) => tail && own.name == name && own.targs == targs
+          None => false
+        }
+        let checked = must(w.program.funcs.lookup(name)).pre != []
+        if checked || again {
+          let depth = Gen.depth()
+          let slots = for a in args with slots = [] {
+            // A jump to the start changes the variables, so they cannot be read later.
+            slots.push(if constant(a) != None { -1 } else { waiting_value(a) })
+          }
+          if checked {
+            for i in 0..args.len() { if i >= 8 { pass_borrowed(i, args[i], slots[i]) } }
+            for i in 0..args.len() { if i < 8 { pass_borrowed(i, args[i], slots[i]) } }
+            Gen.need_extra(args.len() - 8)
+            Machine.call_piece(PreKey(name, targs))
+            Machine.apply(OpCompare, Num(0), None)
+            let label = Machine.new_label()
+            Gen.add_cold(ColdCall(label, name, place_of(e.span)))
+            Machine.jump_if(if_at_least(), label)
+          }
+          if again {
+            start_again(args, slots)
+          } else {
+            for i in 0..args.len() {
+              if i >= 8 {
+                argument(7, args[i], slots[i])
+                Machine.store_extra(i - 8, 7)
+              }
+            }
+            for i in 0..args.len() { if i < 8 { argument(i, args[i], slots[i]) } }
+            Machine.call_piece(FuncKeyOf(name, targs))
+          }
+          Gen.set_depth(depth)
+        } else {
+          arguments(args, 0)
+          Machine.call_piece(FuncKeyOf(name, targs))
+        }
+        again
+      }
+    }
+    KOp(name, op, args) => {
+      let operation = must(w.program.services.lookup(name))[op]
+      if host_services().contains(name) && !w.layered.has(name) {
+        runtime_call("host_${name}_${operation.name}", operation.sig, map(), args)
+      } else {
+        arguments(args, 1)
+        Machine.load_service(0, name)
+        Machine.call_op(op)
+      }
+      false
+    }
+    _ => trap("only calls can be called")
+  }
+}
+
+fn waiting_value(e: TExpr) -> Int needs Gen, Machine {
+  value(e, false)
+  stash(known_type(e.ty))
+}
+
+fn pass_borrowed(i: Int, e: TExpr, slot: Int) needs Gen, Machine {
+  let reg = if i < 8 { i } else { 0 }
+  if slot < 0 { load_easy(reg, e) } else { Machine.load_slot(reg, slot) }
+  if i >= 8 {
+    Machine.store_extra(i - 8, 0)
+  }
+}
+
+fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
+  let own = must(Gen.own())
+  let holds = Gen.held()
+  let n = own.params.len()
+  // Everything but the parameters and the waiting arguments goes out of scope.
+  for h in live_holds(holds, 0).reverse() { if h.slot >= n && !slots.contains(h.slot) { release_hold(h) } }
+  for i in 0..n {
+    let t = own.params[i].ty
+    argument(0, args[i], slots[i])
+    let dead = held_at(holds, i, holds.len() - 1) < 0
+    if dead { Machine.store_slot(i, 0) } else { replace_slot(i, t) }
+  }
+  Machine.jump(0) // the first label of every function
+}
+
+fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) needs Gen, Machine {
+  let more = result_types(must(Gen.whole().program.sigs.lookup(target)), sig, by)
+  arguments(args, 0)
+  for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
+  Machine.call_piece(raw(target))
+}
+
+// Splits `x + 8` into `x` and 8, so that a load or store can add the 8 itself.
+struct Address { base: TExpr, offset: Int }
+fn split_address(e: TExpr) -> Address {
+  match e.kind {
+    KBin("+", a, b) => match b.kind {
+      KInt(n) => Address { base: a, offset: n }
+      _ => Address { base: e, offset: 0 }
+    }
+    _ => Address { base: e, offset: 0 }
+  }
+}
+
+// Writes a call to a small runtime function in place. Returns false if `name` is not one.
+fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
+  match name {
+    "rt_load" => {
+      let a = split_address(args[0])
+      value(a.base, false)
+      Machine.load_at(0, 0, a.offset)
+      true
+    }
+    "rt_load_byte" => {
+      let a = split_address(args[0])
+      value(a.base, false)
+      Machine.load_byte(a.offset)
+      true
+    }
+    "rt_store" => {
+      let a = split_address(args[0])
+      into_second(two(a.base, args[1]))
+      Machine.store_at(0, a.offset, 1)
+      true
+    }
+    "rt_store_byte" => {
+      let a = split_address(args[0])
+      into_second(two(a.base, args[1]))
+      Machine.store_byte(a.offset)
+      true
+    }
+    "rt_shl" => shift_value(true, args)
+    "rt_shr" => shift_value(false, args)
+    "shift_left" => is_small(args[1]) && shift_value(true, args)
+    "shift_right" => is_small(args[1]) && shift_value(false, args)
+    "bit_and" => bits(OpAnd, args)
+    "bit_or" => bits(OpOr, args)
+    "bit_xor" => bits(OpXor, args)
+    "rt_global" => {
+      Machine.global_address(0, constant(args[0]).or(0))
+      true
+    }
+    "rt_ptr" => {
+      load_easy(0, args[0])
+      true
+    }
+    "rt_text_type" => {
+      Machine.address(0, TypeKey(TyStr), 0)
+      true
+    }
+    "rt_paths" => {
+      Machine.address(0, PathsKey, 0)
+      true
+    }
+    "rt_platform" => {
+      Machine.address(0, TextKey(Gen.whole().target), 0)
+      true
+    }
+    "rt_keep" => {
+      value(args[0], false)
+      Machine.add_owner()
+      true
+    }
+    "rt_rel" => {
+      value(args[0], false)
+      Machine.call_piece(ReleaseKey)
+      true
+    }
+    "rt_syscall" => {
+      arguments(args, 0)
+      Machine.call_system(constant(args[0]).or(0))
+      true
+    }
+    "len" => size_of(args[0])
+    "size" => size_of(args[0])
+    "byte_count" => size_of(args[0])
+    "byte" => byte_of(args)
+    "byte_at" => byte_of(args)
+    _ => false
+  }
+}
+
+fn is_small(e: TExpr) -> Bool {
+  let n = constant(e).or(-1)
+  n >= 0 && n < 64
+}
+
+fn shift_value(left: Bool, args: List<TExpr>) -> Bool needs Gen, Machine {
+  let by = two(args[0], args[1])
+  match by {
+    Num(n) => Machine.shift_by(left, n)
+    _ => {
+      into_second(by)
+      Machine.shift(left)
+    }
+  }
+  true
+}
+
+fn bits(op: Op, args: List<TExpr>) -> Bool needs Gen, Machine {
+  Machine.apply(op, two(args[0], args[1]), None)
+  true
+}
+
+fn size_of(e: TExpr) -> Bool needs Gen, Machine {
+  let depth = Gen.depth()
+  part_of(look(e, true), TyInt, 16)
+  Gen.set_depth(depth)
+  true
+}
+
+fn byte_of(args: List<TExpr>) -> Bool needs Gen, Machine {
+  let depth = Gen.depth()
+  let s = look(args[0], is_moveless(args[1]))
+  let i = look(args[1], true)
+  fetch(0, s)
+  fetch(1, i)
+  let outside = Machine.new_label()
+  Gen.add_cold(ColdByte(outside))
+  Machine.load_item(outside, true)
+  done_looking([s])
+  Gen.set_depth(depth)
+  true
+}
+
+// ---- Patterns ----
+
+struct Bit { id: Int, ty: Ty, path: List<Int> }
+
+// Tests the arms in order. The subject is in `slot`.
+fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen, Machine {
+  let end = Machine.new_label()
+  for i in 0..cases.len() {
+    let depth = Gen.depth()
+    let count = Gen.held().len()
+    let next = Machine.new_label()
+    // The checker proved the arms cover everything, so the last one needs no test.
+    if i + 1 < cases.len() { test_pattern(cases[i].pat, slot, [], next) }
+    let around = Gen.open_region()
+    for part in parts_of(cases[i].pat, [], []) {
+      load_path(slot, part.path)
+      let t = known_type(part.ty)
+      if is_boxed(t) { Machine.add_owner() }
+      Gen.set_var(part.id, stash(t))
+    }
+    match subject {
+      Ours(own, t) => if is_boxed(t) { discard(own, t) }
+      _ => ()
+    }
+    value(cases[i].body, tail)
+    close_scope(count, known_type(cases[i].body.ty))
+    Gen.set_region(around)
+    Gen.set_depth(depth)
+    if i + 1 < cases.len() {
+      if known_type(cases[i].body.ty) != TyNever { Machine.jump(end) }
+      Machine.place_label(next)
+    }
+  }
+  Machine.place_label(end)
+  // Every arm released the subject.
+  match subject {
+    Ours(own, t) => if is_boxed(t) { let _ = Gen.give(own) }
+    _ => ()
+  }
+}
+
+fn load_path(slot: Int, path: List<Int>) needs Machine {
+  Machine.load_slot(0, slot)
+  for i in path { Machine.load_at(0, 0, 24 + 8 * i) }
+}
+
+fn parts_of(p: TPat, path: List<Int>, found: List<Bit>) -> List<Bit> {
+  match p {
+    PBind(id, t) => found.push(Bit { id, ty: t, path })
+    PVariant(_, _, args) => for i in 0..args.len() with found = found { parts_of(args[i], path.push(i), found) }
+    _ => found
+  }
+}
+
+fn test_pattern(p: TPat, slot: Int, path: List<Int>, next: Int) needs Machine {
+  match p {
+    PInt(n) => {
+      load_path(slot, path)
+      Machine.apply(OpCompare, Num(n), None)
+      Machine.jump_if(if_unequal(), next)
+    }
+    PBool(b) => {
+      load_path(slot, path)
+      Machine.apply(OpCompare, Num(if b { 1 } else { 0 }), None)
+      Machine.jump_if(if_unequal(), next)
+    }
+    PStr(s) => {
+      load_path(slot, path)
+      Machine.address(1, TextKey(s), 0)
+      Machine.call_piece(raw("rt_same_text"))
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_equal(), next)
+    }
+    PVariant(_, tag, args) => {
+      load_path(slot, path)
+      Machine.load_at(0, 0, 16)
+      Machine.apply(OpCompare, Num(tag), None)
+      Machine.jump_if(if_unequal(), next)
+      for i in 0..args.len() { test_pattern(args[i], slot, path.push(i), next) }
+    }
+    _ => ()
+  }
+}

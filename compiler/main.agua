@@ -1,0 +1,274 @@
+// The command line.
+
+fn usage() -> Str {
+  [
+    "agua, a pure language that searches your contracts for counterexamples",
+    "",
+    "  agua check FILE                 report errors without running anything",
+    "  agua run   FILE [ARGS..]        compile and run `main`",
+    "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
+    "  agua build FILE [-o OUTPUT]     write a native executable",
+    "             [--optimize]         let clang optimize it: slower to build, faster to run",
+    "             [--target TARGET]    build for linux-x64 or linux-arm64 from any machine",
+    "  agua emit  [--test] FILE        print the C a program becomes",
+    "",
+    "FILE is one .agua file, or a folder whose .agua files make up one program.",
+  ].join("\n")
+}
+
+fn main() needs Console, Files, Process {
+  let status = command(Process.args()) catch { message => {
+    Console.print_error(message)
+    2
+  } }
+  Process.exit(status)
+}
+
+fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
+  let building = given.get(0) == Some("build")
+  let optimize = building && given.contains("--optimize")
+  let asked = if building { given.split_at("--target") } else { [given] }
+  let target = if asked.len() == 2 { asked[1].get(0).or("") } else { Process.platform() }
+  if asked.len() > 1 && (optimize || !native_targets().contains(target)) {
+    fail "--target takes one of ${native_targets().join(", ")}, and not together with --optimize"
+  }
+  let plain = asked[0] ++ (if asked.len() == 2 { without_first(asked[1]) } else { [] })
+  let args = for a in plain with rest = [] { if building && a == "--optimize" { rest } else { rest.push(a) } }
+  let verb = args.get(0).or("")
+  let file = args.get(1).or("")
+  if ["help", "--help", "-h"].contains(verb) && args.len() == 1 {
+    Console.print(usage())
+    0
+  } else if verb == "check" && args.len() == 2 {
+    let _ = compile(file, false)?
+    0
+  } else if verb == "run" && args.len() >= 2 {
+    let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
+    if is_native() { run_native(file, rest)? } else { execute(to_c(file, false)?, rest)? }
+  } else if verb == "test" && args.len() == 2 {
+    execute(to_c(file, true)?, ["500"])?
+  } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
+    execute(to_c(file, true)?, [args[3]])?
+  } else if verb == "build" && args.len() == 2 {
+    build(file, without_extension(file), if optimize { None } else { Some(target) })?
+  } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
+    build(file, args[3], if optimize { None } else { Some(target) })?
+  } else if verb == "emit" && args.len() == 2 {
+    Console.print(to_c(file, false)?)
+    0
+  } else if verb == "emit" && args.len() == 3 && file == "--test" {
+    Console.print(to_c(args[2], true)?)
+    0
+  } else {
+    fail usage()
+  }
+}
+
+// What comes before and after the first `word`, if it is there.
+fn split_at(all: List<Str>, word: Str) -> List<List<Str>> {
+  for a in all with parts = [[]] {
+    let last = parts.len() - 1
+    if a == word && last == 0 { parts.push([]) } else { parts.set(last, parts[last].push(a)) }
+  }
+}
+
+fn without_first(all: List<Str>) -> List<Str> { for i in 1..all.len() with rest = [] { rest.push(all[i]) } }
+
+fn without_extension(path: Str) -> Str {
+  if path.ends_with(".agua") { path.slice(0, path.size() - 5) } else { path }
+}
+
+fn explain(e: FileError) -> Str {
+  match e {
+    NotFound(path) => "${path} does not exist"
+    Denied(path) => "no permission for ${path}"
+    Other(message) => message
+  }
+}
+
+// ---- Reading a program ----
+
+// The files of a program: one file, or every `.agua` file in a folder.
+fn files_of(path: Str) -> List<Str> needs Files fails Str {
+  if path.ends_with(".agua") {
+    [path]
+  } else {
+    let folder = without_slash(path)
+    let names = Files.list(folder) catch { e => fail "cannot read ${path}: ${explain(e)}" }
+    let found = for n in names with found = [] {
+      if n.ends_with(".agua") { found.push("${folder}/${n}") } else { found }
+    }
+    if found == [] { fail "${path} has no .agua files" }
+    found
+  }
+}
+
+fn without_slash(path: Str) -> Str {
+  if path.ends_with("/") { without_slash(path.slice(0, path.size() - 1)) } else { path }
+}
+
+fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
+
+fn native_text() -> Str { embed "../runtime/native.agua" }
+
+fn load(path: Str, native: Bool) -> Source needs Files fails Str {
+  let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [] }
+  let user = for file in files_of(path)? with s = empty {
+    let text = Files.read(file) catch { e => fail "cannot read ${file}: ${explain(e)}" }
+    Source { ..s, files: s.files.push(File { path: file, start: s.text.size() }), text: s.text ++ text ++ "\n" }
+  }
+  let shared = user.text ++ prelude_text()
+  let text = if native { shared ++ native_text() } else { shared }
+  Source { ..user, user: user.text.size(), runtime: shared.size(), text, lines: line_starts(text, 0, [0]) }
+}
+
+fn folder_of(path: Str, i: Int) -> Str {
+  if i == 0 { "" } else if path.byte(i - 1) == 47 { path.slice(0, i) } else { folder_of(path, i - 1) }
+}
+
+// Replaces `embed "name"` by the text of that file, which sits next to the program's.
+fn embed_files(toks: List<Token>, folder: Str) -> List<Token> needs Files fails Diag {
+  for t in toks with out = [] {
+    let before = if out == [] { t } else { out[out.len() - 1] }
+    match t.tok {
+      TokStr(parts) => {
+        if before.tok != TokLower("embed") {
+          out.push(t)
+        } else {
+          let name = match plain(parts) {
+            Some(name) => name
+            None => fail oops("cannot_embed", t.span, "`embed` takes the name of a file")
+          }
+          let file = folder ++ name
+          let text = Files.read(file) catch { _ => fail oops("cannot_embed", t.span, "cannot read ${file}") }
+          let tok = TokStr(if text == "" { [] } else { [PartText(text)] })
+          out.set(out.len() - 1, Token { tok, span: until(before.span, t.span), fresh: before.fresh })
+        }
+      }
+      _ => out.push(t)
+    }
+  }
+}
+
+fn parse_files(s: Source) -> List<Item> needs Files fails Diag {
+  let user = for i in 0..s.files.len() with items = [] {
+    let start = s.files[i].start
+    let end = if i + 1 < s.files.len() { s.files[i + 1].start } else { s.user }
+    let text = s.text.slice(start, end)
+    let path = s.files[i].path
+    items ++ parse(text, start, embed_files(lex(text, start)?, folder_of(path, path.size()))?)?
+  }
+  let prelude = s.text.slice(s.user, s.text.size())
+  user ++ parse(prelude, s.user, lex(prelude, s.user)?)?
+}
+
+struct Compiled { source: Source, program: Program }
+
+fn compile(path: Str, native: Bool) -> Compiled needs Files fails Str {
+  let source = load(path, native)?
+  let items = parse_files(source) catch { d => fail render(d, source) }
+  let checked = check(items)
+  if checked.diags != [] {
+    fail (for d in checked.diags with out = [] { out.push(render(d, source)) }).join("\n\n")
+  }
+  Compiled { source, program: checked.program }
+}
+
+fn to_program(path: Str, target: Str) -> Bytes needs Files fails Str {
+  let c = compile(path, true)?
+  if !c.program.funcs.has("main") { fail "${path} has no `fn main()`" }
+  link(c.program, c.source, target)
+}
+
+fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {
+  let c = compile(path, false)?
+  if !testing && !c.program.funcs.has("main") { fail "${path} has no `fn main()`" }
+  emit(c.program, c.source, testing)
+}
+
+// ---- Native programs ----
+
+// Programs for other platforms go through clang.
+fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64"] }
+fn is_native() -> Bool needs Process { native_targets().contains(Process.platform()) }
+
+fn write_native(file: Str, out: Str, target: Str) needs Files fails Str {
+  Files.write_program(out, to_program(file, target)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
+}
+
+fn run_native(file: Str, args: List<Str>) -> Int needs Files, Process fails Str {
+  let program = to_program(file, Process.platform())?
+  let folder = Process.temp_dir()
+  let exe = "${folder}/program"
+  let problem = written(exe, program) catch { e => explain(e) }
+  let status = if problem == "" { Process.run([exe] ++ args) } else { 0 }
+  Files.remove(exe) catch { _ => () }
+  Files.remove(folder) catch { _ => () }
+  if problem != "" { fail "cannot write the program: ${problem}" }
+  status
+}
+
+// Nothing, so that a caller can tell success from an error message.
+fn written(path: Str, program: Bytes) -> Str needs Files fails FileError {
+  Files.write_program(path, program)?
+  ""
+}
+
+// ---- Running clang ----
+
+// Leaves out unused code, symbols, unwind tables and padding between sections.
+fn small(opt: Str) -> List<Str> needs Process {
+  let shared = [opt, "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables"]
+  if Process.run(["sh", "-c", "test \"\$(uname)\" = Linux"]) == 0 {
+    shared ++ ["-s", "-no-pie", "-Wl,--gc-sections,--build-id=none,--hash-style=gnu,-z,norelro,-z,noseparate-code"]
+  } else {
+    shared ++ ["-Wl,-dead_strip,-x"]
+  }
+}
+
+fn clang(c: Str, flags: List<Str>, folder: Str, out: Str) needs Files, Process fails Str {
+  let file = "${folder}/program.c"
+  Files.write(file, c) catch { e => fail "cannot write ${file}: ${explain(e)}" }
+  let status = Process.run(["clang", "-std=gnu11", "-w"] ++ flags ++ [file, "-o", out])
+  Files.remove(file) catch { _ => () }
+  if status == 127 { fail "cannot run clang, which Agua compiles through" }
+  if status != 0 { fail "this is a bug in Agua: clang refused the generated code" }
+}
+
+// Without a target, clang optimizes the program for this machine.
+fn build(file: Str, out: Str, target: Option<Str>) -> Int needs Files, Process fails Str {
+  if out == file { fail "the output would overwrite ${file}; choose another name with -o" }
+  let direct = target.or("")
+  if native_targets().contains(direct) {
+    write_native(file, out, direct)?
+  } else {
+    let c = to_c(file, false)?
+    let folder = Process.temp_dir()
+    let result = built(c, small("-O2"), folder, out)
+    Files.remove(folder) catch { _ => () }
+    if result != "" { fail result }
+  }
+  0
+}
+
+// The error message, or nothing.
+fn built(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Process {
+  let done = built_text(c, flags, folder, out) catch { message => message }
+  done
+}
+
+fn built_text(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Process fails Str {
+  clang(c, flags, folder, out)?
+  ""
+}
+
+fn execute(c: Str, args: List<Str>) -> Int needs Files, Process fails Str {
+  let folder = Process.temp_dir()
+  let exe = "${folder}/program"
+  let problem = built(c, ["-O1"], folder, exe)
+  let status = if problem == "" { Process.run([exe] ++ args) } else { 0 }
+  Files.remove(exe) catch { _ => () }
+  Files.remove(folder) catch { _ => () }
+  if problem != "" { fail problem }
+  status
+}

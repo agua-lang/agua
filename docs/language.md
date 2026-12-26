@@ -1,0 +1,145 @@
+# Language guide
+
+A program is one file, or a folder of `.agua` files that share their names. It holds functions, types, services, layers
+and tests, in any order. Types and variants start with a
+capital letter; everything else starts lowercase. A new line ends a statement, and `;` does too.
+
+## Values
+
+| Type | Example |
+|---|---|
+| `Int` | `42`, `1_000`, `-7` (64 bits; overflow stops the program) |
+| `Bool` | `true` |
+| `Str` | `"hi ${name}"` (`\$` writes a dollar) |
+| `List<T>` | `[1, 2]`, `xs[0]`, `xs ++ ys` |
+| `Map<K, V>` | `map().put("a", 1)`; keys can be of any type and keep their order |
+| `Option<T>` | `Some(3)`, `None` |
+| `Bytes` | any data, built with `empty_bytes()` and `push_bytes` |
+| `Unit` | `()`, which a function without `->` returns |
+
+Nothing can be changed after it is made. `let` names a value; a later `let` may reuse the name.
+
+```rust
+struct Point { x: Int, y: Int }
+enum Shape { Dot, Circle(Int), Box(Point, Point) }
+
+let p = Point { x: 1, y: 2 }
+let q = Point { ..p, y: 5 }
+```
+
+`==`, `!=` and `"${..}"` work on every type. `<`, `<=`, `>` and `>=` work on `Int` and `Str`. `++` joins texts or lists.
+
+`embed "notes.txt"` is the text of a file next to the source, read when the program is compiled.
+
+## Functions
+
+The last expression is the result. `f(x, y)` can also be written `x.f(y)`. A type parameter goes after the name.
+
+```rust
+fn first_or<T>(xs: List<T>, default: T) -> T {
+  xs.get(0).or(default)
+}
+```
+
+A function that ends by calling itself runs as a loop and does not use up the stack, unless it has an `ensures`.
+
+## Control flow
+
+`if` and `match` are expressions. A `match` must cover every case.
+
+```rust
+match shape {
+  Dot => 0
+  Circle(0) => 0
+  Circle(r) => 3 * r * r
+  Box(a, b) => (b.x - a.x) * (b.y - a.y)
+}
+```
+
+`for` repeats an action. With `with`, it carries a value: each pass returns the next one, and the loop returns the last.
+
+```rust
+for line in lines { Console.print(line) }
+let sum = for n in 1..11 with sum = 0 { sum + n }   // 55; the end is not included
+```
+
+## Failures
+
+`fails E` says how a function can fail. `fail` ends it. Every call that can fail must say what happens then: `?` passes
+the failure on, and `catch` handles it.
+
+```rust
+fn port(text: Str) -> Int fails ConfigError {
+  match text.parse_int() {
+    Some(n) => n
+    None => fail BadPort(text)
+  }
+}
+
+let n = port(text) catch { BadPort(_) => 80 }
+```
+
+Mistakes in the program itself stop it: overflow, a bad index, a broken contract, a failed `assert` or `trap("why")`.
+The exit status is 101. A failure that `main` passes on exits with 1.
+
+## Contracts
+
+`requires` is what callers must ensure. `ensures` is what the function promises, about `result`. `where` holds for every
+value of a struct. All three are checked whenever the program runs, and cannot have effects.
+
+`agua test` also calls each function that has a contract, or that takes or returns a struct with `where`, with generated
+inputs. It skips functions that are generic or have `needs`. Generated numbers stay mostly small and within about 32 bits.
+
+## Services
+
+A function that touches the outside world says so with `needs`, and so do its callers. `main` can need these:
+
+| Service | Operations |
+|---|---|
+| `Console` | `print(line)`, `print_error(line)`, `read_line() -> Option<Str>` |
+| `Files` | `read(path) -> Str`, `write(path, text)`, `write_program(path, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
+| `Clock` | `now_ms() -> Int` |
+| `Process` | `args() -> List<Str>`, `run(command) -> Int`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+
+You can declare your own with `service`. A `layer` implements a service, and `provide` puts it in place for a block. A
+layer can hold state, which `become` replaces and the block can read.
+
+```rust
+layer Recorder(lines: List<Str>) for Console {
+  fn print(line: Str) { become lines = lines.push(line) }
+  fn print_error(line: Str) {}
+  fn read_line() -> Option<Str> { None }
+}
+
+test "greets" {
+  provide Recorder([]) {
+    greet("Ada")
+    assert Recorder.lines == ["hello, Ada"]
+  }
+}
+```
+
+## Tests
+
+A test has no access to the outside world, so it must `provide` every service it uses. A test with parameters runs with
+generated inputs.
+
+```rust
+test "reversing twice changes nothing" (xs: List<Int>) {
+  assert xs.reverse().reverse() == xs
+}
+```
+
+## Built-in functions
+
+| On | Functions |
+|---|---|
+| Lists | `len`, `push`, `set(index, x)`, `get(index) -> Option`, `contains`, `reverse`, `join(separator)` |
+| Text | `chars`, `split(separator)`, `trim`, `parse_int -> Option<Int>`, `starts_with`, `ends_with` |
+| Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)` |
+| Maps | `put(key, value)`, `lookup(key) -> Option`, `has(key)`, `keys` |
+| Options | `or(default)` |
+| Bytes | `push_bytes(value, width)`, `set_bytes(index, value, width)`, `push_text`, `push_all`, `byte_count`, `byte_at(index)` |
+| Bits of an `Int` | `bit_and`, `bit_or`, `bit_xor`, `shift_left`, `shift_right`, which fills with zeros |
+
+Numbers in `Bytes` are written lowest byte first, `width` bytes wide.

@@ -1,0 +1,102 @@
+// A small bank: contracts the compiler searches, failures in signatures, and output a test can read back.
+
+struct Account { owner: Str, balance: Int } where balance >= 0
+
+enum BankError {
+  Overdrawn(Int),
+  UnknownOwner(Str),
+}
+
+fn withdraw(account: Account, amount: Int) -> Account
+  fails BankError
+  requires amount > 0
+  ensures result.balance == account.balance - amount
+{
+  if amount > account.balance {
+    fail Overdrawn(amount - account.balance)
+  }
+  Account { ..account, balance: account.balance - amount }
+}
+
+fn deposit(account: Account, amount: Int) -> Account
+  requires amount > 0
+  ensures result.balance > account.balance
+{
+  Account { ..account, balance: account.balance + amount }
+}
+
+fn find(accounts: List<Account>, owner: Str) -> Int
+  fails BankError
+  ensures accounts[result].owner == owner
+{
+  let found = for i in 0..accounts.len() with found = None {
+    if found == None && accounts[i].owner == owner { Some(i) } else { found }
+  }
+  match found {
+    Some(i) => i
+    None => fail UnknownOwner(owner)
+  }
+}
+
+fn total(accounts: List<Account>) -> Int
+  ensures result >= 0
+{
+  for account in accounts with sum = 0 { sum + account.balance }
+}
+
+fn transfer(accounts: List<Account>, from: Str, to: Str, amount: Int) -> List<Account>
+  fails BankError
+  requires amount > 0
+  ensures total(result) == total(accounts)
+{
+  let source = accounts.find(from)?
+  let debited = accounts.set(source, accounts[source].withdraw(amount)?)
+  let target = debited.find(to)?
+  debited.set(target, debited[target].deposit(amount))
+}
+
+fn explain(error: BankError) -> Str {
+  match error {
+    Overdrawn(missing) => "short by ${missing}"
+    UnknownOwner(name) => "nobody is called ${name}"
+  }
+}
+
+fn pay(accounts: List<Account>, from: Str, to: Str, amount: Int) needs Console {
+  let line = moved(accounts, from, to, amount) catch { error => "refused: ${explain(error)}" }
+  Console.print(line)
+}
+
+fn moved(accounts: List<Account>, from: Str, to: Str, amount: Int) -> Str
+  fails BankError
+  requires amount > 0
+{
+  let after = transfer(accounts, from, to, amount)?
+  "${from} has ${after[after.find(from)?].balance}, ${to} has ${after[after.find(to)?].balance}"
+}
+
+fn main() needs Console {
+  let accounts = [Account { owner: "Ada", balance: 100 }, Account { owner: "Bo", balance: 20 }]
+  pay(accounts, "Ada", "Bo", 30)
+  pay(accounts, "Bo", "Ada", 30)
+  pay(accounts, "Ada", "Cy", 30)
+}
+
+// A layer stands in for a service. This one keeps what was printed.
+layer Recorder(lines: List<Str>) for Console {
+  fn print(line: Str) { become lines = lines.push(line) }
+  fn print_error(line: Str) {}
+  fn read_line() -> Option<Str> { None }
+}
+
+test "a refused payment says why" {
+  provide Recorder([]) {
+    pay([Account { owner: "Ada", balance: 5 }, Account { owner: "Bo", balance: 0 }], "Ada", "Bo", 8)
+    assert Recorder.lines == ["refused: short by 3"]
+  }
+}
+
+test "deposit then withdraw changes nothing" (account: Account, n: Int) {
+  let amount = if n > 0 { n } else { 1 - n }
+  assert account.deposit(amount).withdraw(amount)? == account
+}

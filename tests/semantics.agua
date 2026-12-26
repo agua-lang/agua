@@ -1,0 +1,227 @@
+// What programs mean. Run by `agua test tests/semantics.agua`.
+
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
+enum Chain { End, Link(Int, Chain) }
+struct Box<T> { value: T, items: List<Int> }
+enum E { Bad(Str), Worse }
+
+fn swap_down(a: Int, b: Int, n: Int) -> Int { if n == 0 { a * 10 + b } else { swap_down(b, a, n - 1) } }
+fn count(n: Int, acc: Int) -> Int { if n == 0 { acc } else { count(n - 1, acc + 1) } }
+fn build(n: Int, c: Chain) -> Chain { if n == 0 { c } else { build(n - 1, Link(n, c)) } }
+fn swap_str(a: Str, b: Str, n: Int) -> Str { if n == 0 { a ++ "|" ++ b } else { swap_str(b, a, n - 1) } }
+fn pair<T>(x: T) -> List<T> {
+  let xs: List<T> = [x, x]
+  xs
+}
+fn risky(n: Int) -> Int fails E {
+  if n > 10 { fail Bad("n=${n}") }
+  if n < 0 { fail Worse }
+  n * 2
+}
+fn outer(n: Int) -> Int fails E {
+  let held = "held ${n}"
+  let r = risky(n)? + risky(n + 5)?
+  if held.chars().len() > 0 { r } else { 0 }
+}
+fn loop_fail(xs: List<Int>) -> Int fails E { for x in xs with acc = 0 { acc + risky(x)? } }
+service Log {
+  fn note(s: Str) -> Int
+  fn boom(s: Str) -> Str fails E
+}
+layer Count(n: Int, seen: List<Str>) for Log {
+  fn note(s: Str) -> Int { become n = n + 1; become seen = seen.push(s); n }
+  fn boom(s: Str) -> Str fails E { if s == "x" { fail Bad(s) } else { s ++ "!" } }
+}
+fn noisy(k: Int) -> Int needs Log { for i in 0..k with t = 0 { t + Log.note("i${i}") } }
+fn through() -> Str needs Log fails E {
+  let a = Log.boom("a")?
+  provide Count(100, []) { let q = Log.note(a); let z = Log.boom("x")?; z ++ "${q}" }
+}
+
+test "tail calls" {
+  assert swap_down(1, 2, 3) == 21
+  assert count(3000000, 0) == 3000000
+  assert swap_str("a", "b", 3) == "b|a"
+}
+
+test "long chain is freed" {
+  let c = build(1000000, End)
+  match c { Link(n, _) => { assert n == 1 }, End => { assert false } }
+}
+
+test "aliasing" {
+  let a = [1, 2, 3]
+  let b = a.push(4)
+  let c = a.set(0, 9)
+  assert a == [1, 2, 3]
+  assert b == [1, 2, 3, 4]
+  assert c == [9, 2, 3]
+  let n = [[1], [2]]
+  let m = n.set(0, n[0].push(7))
+  assert n == [[1], [2]]
+  assert m == [[1, 7], [2]]
+  let s = "ab"
+  let t = s ++ s
+  let u = t ++ t
+  assert t == "abab"
+  assert u == "abababab"
+  assert s == "ab"
+  let x = Box { value: "v", items: a }
+  let y = Box { ..x, items: x.items.push(5) }
+  let z = Box { ..y, value: y.value ++ "w" }
+  assert x.items == [1, 2, 3]
+  assert y.value == "v"
+  assert z.value == "vw"
+  assert z.items == [1, 2, 3, 5]
+  let d = a ++ a
+  assert d == [1, 2, 3, 1, 2, 3]
+}
+
+test "self args" {
+  let xs = [1, 2]
+  assert xs[xs.len() - 1] == 2
+  let ys = xs.push(xs.len())
+  assert ys == [1, 2, 2]
+  let zs = ys.push(ys[ys.len() - 1])
+  assert zs.len() == 4
+}
+
+test "generics" {
+  assert pair("a") == ["a", "a"]
+  assert pair(Some(3)) == [Some(3), Some(3)]
+  assert [None, Some([1])].reverse() == [Some([1]), None]
+  assert ([1].get(4)).or(8) == 8
+}
+
+test "failures" {
+  assert (outer(2) catch { _ => 0 }) == 18
+  let m = outer(7) catch { Bad(s) => { assert s == "n=12"; 1 }, Worse => 2 }
+  assert m == 1
+  assert (loop_fail([1, 2, -1]) catch { Bad(_) => 1, Worse => 2 }) == 2
+}
+
+test "layers" {
+  provide Count(0, []) {
+    assert noisy(3) == 6
+    assert Count.n == 3
+    let e = through() catch { Bad(s) => "caught " ++ s, Worse => "w" }
+    assert e == "caught x"
+    let after = Log.note("z")
+    assert after == 4
+    assert Count.seen == ["i0", "i1", "i2", "z"]
+    let inner = provide Count(50, []) { Log.note("in") }
+    assert inner == 51
+    assert Count.n == 4
+  }
+}
+
+test "patterns" {
+  let f = match Node(Leaf, 3, Node(Leaf, 4, Leaf)) { Node(_, 3, Node(_, 5, _)) => 1, Node(_, 3, Node(_, k, Leaf)) => k * 10, Node(_, _, _) => 3, Leaf => 4 }
+  assert f == 40
+  let g = match "hé" { "he" => 1, "hé" => 2, _ => 3 }
+  assert g == 2
+  let h = match -3 { 3 => 1, -3 => 2, _ => 0 }
+  assert h == 2
+}
+
+test "text" {
+  assert "a,b,,c".split(",") == ["a", "b", "", "c"]
+  assert ["x", "y"].join("--") == "x--y"
+  assert " hi\n".trim() == "hi"
+  assert "né水".chars().len() == 3
+  assert "-9223372036854775808".parse_int() == Some(-9223372036854775807 - 1)
+  assert "9223372036854775808".parse_int() == None
+  assert "".parse_int() == None
+  assert "-".parse_int() == None
+  assert "42".parse_int() == Some(42)
+  assert "${Some("q\"")}" == "Some(\"q\\\"\")"
+  assert "${[1, 2]} ${true} \${x}" == "[1, 2] true \${x}"
+  assert "a" < "b"
+}
+
+test "short circuit" {
+  let xs: List<Int> = []
+  assert xs.len() == 0 || xs[0] == 1
+  assert !(xs.len() > 0 && xs[0] == 1)
+}
+
+test "arith" {
+  assert 7 / -2 == -3
+  assert -7 % 3 == -1
+  assert 2 + 3 * 4 - 1 == 13
+  assert 10 - 3 - 2 == 5
+}
+
+layer Notes(all: List<Str>, last: Str) for Console {
+  fn print(line: Str) {
+    become all = all.push(line)
+    become last = last ++ line ++ last
+  }
+  fn print_error(line: Str) { become all = if line == "" { all } else { all.push(line).push(line) } }
+  fn read_line() -> Option<Str> { None }
+}
+
+test "layer state is replaced, not shared" {
+  provide Notes([], "") {
+    Console.print("a")
+    let before = Notes.all
+    Console.print("b")
+    Console.print_error("")
+    Console.print_error("c")
+    assert before == ["a"]
+    assert Notes.all == ["a", "b", "c", "c"]
+    assert Notes.last == "aba"
+  }
+}
+
+fn pick<T>(x: T, y: T, first: Bool) -> T { if first { x } else { y } }
+
+test "a generic result keeps its value" {
+  assert pick("one" ++ "!", "two", true) == "one!"
+  assert Some("a" ++ "b").or("c") == "ab"
+  assert [["x" ++ "y"]].get(0).or([]) == ["xy"]
+}
+
+test "maps" {
+  let m = map().put("a", 1).put("b", 2)
+  let n = m.put("a", 3)
+  assert m.lookup("a") == Some(1)
+  assert n.lookup("a") == Some(3)
+  assert n.lookup("z") == None
+  assert n.keys() == ["a", "b"]
+  assert m == map().put("b", 2).put("a", 1)
+  assert m != n
+  assert "${m}" == "{\"a\": 1, \"b\": 2}"
+  let big = for i in 0..5000 with big = map() { big.put([i], "${i}") }
+  assert big.keys().len() == 5000
+  assert big.lookup([4321]) == Some("4321")
+  assert !big.has([5000])
+}
+
+test "a map holds what was put last" (m: Map<Int, Str>, k: Int, a: Str, b: Str) {
+  let n = m.put(k, a).put(k + 1, b)
+  assert n.lookup(k) == Some(a)
+  assert n.lookup(k + 1) == Some(b)
+  for key in m.keys() { assert key == k || key == k + 1 || n.lookup(key) == m.lookup(key) }
+}
+
+test "bytes" {
+  assert "né".size() == 3
+  assert "né".byte(0) == 110
+  assert "né!".slice(1, 3) == "é"
+  assert "agua.agua".ends_with(".agua") && "agua".starts_with("ag") && !"a".starts_with("ag")
+}
+
+test "binary data" {
+  let b = empty_bytes().push_bytes(-2, 8).push_text("hé").set_bytes(0, 513, 2)
+  assert [b.byte_at(0), b.byte_at(1), b.byte_at(2), b.byte_at(9), b.byte_count()] == [1, 2, 255, 195, 11]
+  assert b.push_all(b).byte_count() == 22
+  assert b.byte_count() == 11
+  assert empty_bytes().push_bytes(258, 2) == empty_bytes().push_bytes(2, 1).push_bytes(1, 1)
+}
+
+test "bits" {
+  assert [bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10)] == [8, 14, 6]
+  assert [shift_left(3, 2), shift_left(1, 64), shift_left(1, -1)] == [12, 0, 0]
+  assert [shift_right(-1, 60), shift_right(12, 2), shift_right(-1, 64)] == [15, 3, 0]
+}

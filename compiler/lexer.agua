@@ -1,0 +1,176 @@
+// Text to tokens.
+
+enum Part {
+  PartText(Str),
+  // Where the expression inside `${ }` starts and ends, in the lexed text.
+  PartCode(Int, Int),
+}
+
+enum Tok {
+  TokInt(Int),
+  TokStr(List<Part>),
+  TokLower(Str),
+  TokUpper(Str),
+  TokWord(Str), // a keyword
+  TokSign(Str),
+  TokEnd,
+}
+
+// `fresh` is true when a line break separates this token from the previous one.
+struct Token { tok: Tok, span: Span, fresh: Bool }
+
+struct Quoted { parts: List<Part>, end: Int }
+
+fn is_keyword(word: Str) -> Bool {
+  [
+    "fn", "struct", "enum", "service", "layer", "test", "let", "if", "else", "match", "for", "in", "with", "needs",
+    "fails", "requires", "ensures", "where", "fail", "catch", "provide", "assert", "become", "true", "false",
+  ].contains(word)
+}
+
+fn sign_at(text: Str, i: Int) -> Option<Str> {
+  let two = ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "++", ".."]
+  let one = [
+    "+", "-", "*", "/", "%", "<", ">", "=", "!", "(", ")", "{", "}", "[", "]", ",", ":", ".", "?", ";",
+  ]
+  match first_at(text, i, two) {
+    None => first_at(text, i, one)
+    found => found
+  }
+}
+
+fn first_at(text: Str, i: Int, signs: List<Str>) -> Option<Str> {
+  for s in signs with found = None { if found == None && text.has_at(i, s) { Some(s) } else { found } }
+}
+
+fn is_digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn is_capital(c: Int) -> Bool { c >= 65 && c <= 90 }
+fn is_word(c: Int) -> Bool { is_digit(c) || is_capital(c) || c >= 97 && c <= 122 || c == 95 }
+fn is_blank(c: Int) -> Bool { c == 32 || c >= 9 && c <= 13 && c != 11 }
+
+fn word_end(text: Str, i: Int) -> Int {
+  if i < text.size() && is_word(text.byte(i)) { word_end(text, i + 1) } else { i }
+}
+
+// Where the character that starts at `i` ends.
+fn char_end(text: Str, i: Int) -> Int {
+  let c = text.byte(i)
+  i + if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+}
+
+fn lex(text: Str, base: Int) -> List<Token> fails Diag {
+  lex_from(text, base, 0, false, [])?
+}
+
+fn lex_from(text: Str, base: Int, i: Int, fresh: Bool, out: List<Token>) -> List<Token> fails Diag {
+  if i == text.size() {
+    out.push(Token { tok: TokEnd, span: span(base + i, base + i), fresh: true })
+  } else {
+    let c = text.byte(i)
+    if is_blank(c) {
+      lex_from(text, base, i + 1, fresh || c == 10, out)?
+    } else if text.has_at(i, "//") {
+      lex_from(text, base, line_end(text, i), fresh, out)?
+    } else {
+      let next = token_at(text, base, i, c)?
+      let end = next.span.end - base
+      lex_from(text, base, end, false, out.push(Token { ..next, fresh }))?
+    }
+  }
+}
+
+fn token_at(text: Str, base: Int, i: Int, c: Int) -> Token fails Diag {
+  if c == 34 {
+    let quoted = string_from(text, base, i, i + 1, [], "")?
+    Token { tok: TokStr(quoted.parts), span: span(base + i, base + quoted.end), fresh: false }
+  } else if is_word(c) {
+    let end = word_end(text, i)
+    let word = text.slice(i, end)
+    let at = span(base + i, base + end)
+    let tok = if is_digit(c) {
+      match word.split("_").join("").parse_int() {
+        Some(n) => TokInt(n)
+        None => fail oops("invalid_number", at, "this is not a 64-bit integer")
+      }
+    } else if is_keyword(word) {
+      TokWord(word)
+    } else if is_capital(c) {
+      TokUpper(word)
+    } else {
+      TokLower(word)
+    }
+    Token { tok, span: at, fresh: false }
+  } else {
+    match sign_at(text, i) {
+      Some(sign) => Token { tok: TokSign(sign), span: span(base + i, base + i + sign.size()), fresh: false }
+      None => {
+        let end = char_end(text, i)
+        fail oops("syntax_error", span(base + i, base + end), "unexpected character `${text.slice(i, end)}`")
+      }
+    }
+  }
+}
+
+fn endless(base: Int, open: Int) -> Diag {
+  oops("syntax_error", span(base + open, base + open + 1), "this string never ends")
+}
+
+// The string that opens at `open`, read from `i` on. `so_far` is text not yet in `parts`.
+fn string_from(text: Str, base: Int, open: Int, i: Int, parts: List<Part>, so_far: Str) -> Quoted fails Diag {
+  if i >= text.size() || text.byte(i) == 10 { fail endless(base, open) }
+  let c = text.byte(i)
+  if c == 34 {
+    Quoted { parts: with_text(parts, so_far), end: i + 1 }
+  } else if c == 92 {
+    let e = if i + 1 < text.size() { text.byte(i + 1) } else { 0 }
+    let plain = if e == 110 {
+      "\n"
+    } else if e == 116 {
+      "\t"
+    } else if e == 34 {
+      "\""
+    } else if e == 92 {
+      "\\"
+    } else if e == 36 {
+      "\$"
+    } else {
+      let help = "use \\n, \\t, \\\", \\\\ or \\\$"
+      fail oops_help("syntax_error", span(base + i, base + i + 1), "unknown escape", help)
+    }
+    string_from(text, base, open, i + 2, parts, so_far ++ plain)?
+  } else if text.has_at(i, "\${") {
+    let end = code_end(text, base, open, i + 2, 1)?
+    string_from(text, base, open, end, with_text(parts, so_far).push(PartCode(i + 2, end - 1)), "")?
+  } else {
+    let end = char_end(text, i)
+    string_from(text, base, open, end, parts, so_far ++ text.slice(i, end))?
+  }
+}
+
+fn with_text(parts: List<Part>, text: Str) -> List<Part> {
+  if text == "" { parts } else { parts.push(PartText(text)) }
+}
+
+// Just past the `}` that closes an interpolation, skipping strings and braces inside it.
+fn code_end(text: Str, base: Int, open: Int, i: Int, depth: Int) -> Int fails Diag {
+  if i >= text.size() || text.byte(i) == 10 { fail endless(base, open) }
+  let c = text.byte(i)
+  if c == 34 {
+    code_end(text, base, open, string_from(text, base, i, i + 1, [], "")?.end, depth)?
+  } else if c == 125 && depth == 1 {
+    i + 1
+  } else {
+    code_end(text, base, open, i + 1, if c == 123 { depth + 1 } else if c == 125 { depth - 1 } else { depth })?
+  }
+}
+
+test "tokens" {
+  let toks = lex("let x2 = 1_0 // no\n<= \"a\${b}\\n\"", 5)?
+  let kinds = for t in toks with kinds = [] { kinds.push(t.tok) }
+  assert kinds == [
+    TokWord("let"), TokLower("x2"), TokSign("="), TokInt(10), TokSign("<="),
+    TokStr([PartText("a"), PartCode(26, 27), PartText("\n")]), TokEnd,
+  ]
+  assert toks[1].span == Span { start: 9, end: 11 }
+  assert toks[4].fresh && !toks[3].fresh
+}

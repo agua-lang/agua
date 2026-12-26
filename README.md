@@ -1,0 +1,79 @@
+# Agua
+
+Agua is a pure, compiled language. A function's signature says what it needs, how it can fail and what it promises, and
+`agua test` looks for inputs that break the promise.
+
+```rust
+struct Account { owner: Str, balance: Int } where balance >= 0
+
+fn withdraw(account: Account, amount: Int) -> Account
+  fails BankError
+  requires amount > 0
+  ensures result.balance == account.balance - amount
+{
+  if amount > account.balance + 1 {
+    fail Overdrawn(amount - account.balance)
+  }
+  Account { ..account, balance: account.balance - amount }
+}
+```
+
+Nobody wrote a test for this function. `agua test` finds the mistake anyway:
+
+```
+FAIL  withdraw
+  counterexample: withdraw(Account { owner: "", balance: 0 }, 1)
+  `Account` broke `where balance >= 0`
+    at bank.agua:18:3
+```
+
+It can do this because the function is pure. The compiler may call it with any input, as often as it likes, and nothing
+outside changes.
+
+> [!WARNING]
+> Agua is an experiment at version 0.1. Expect everything to change.
+
+## Try it
+
+Agua is written in Agua, and on Linux it writes executables without a C compiler or linker. You need clang to build it the
+first time, and for `agua test`, `--optimize` and macOS.
+
+```sh
+./build.sh
+build/agua run examples/bank.agua
+build/agua test examples/bank.agua
+```
+
+| Command | What it does |
+|---|---|
+| `agua check FILE` | Reports errors without running anything |
+| `agua run FILE [ARGS..]` | Compiles and runs `main` |
+| `agua test FILE [--runs N]` | Runs tests, and searches every contract with N inputs (default 500) |
+| `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
+| `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
+| `agua build FILE --target linux-arm64` | Builds for another machine, or `linux-x64` |
+| `agua emit [--test] FILE` | Prints the C a program becomes |
+
+`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program.
+
+The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua
+takes from [Alien](https://github.com/alienlang/alien) and [Blood](https://github.com/anomalyco/blood), and why. The [roadmap](docs/roadmap.md)
+covers hot reloading, WebAssembly, the web and mobile, and [processes](docs/processes.md) describes the planned
+concurrency model.
+
+## Work on the compiler
+
+[`AGENTS.md`](AGENTS.md) has the principles behind the language and the rules for working on it.
+
+The compiler is in [`compiler/`](compiler/). Its runtimes and prelude are in [`runtime/`](runtime/).
+
+`build.sh` compiles `bootstrap/agua.c`, the C that an earlier Agua emitted for itself. It uses that to build the current
+sources, and checks that the result reproduces itself.
+
+```sh
+./build.sh
+build/agua run tests/run.agua build/agua
+```
+
+The sources must build with the checked-in `bootstrap/agua.c`. To use a new language feature in the compiler, first
+implement it, run `./build.sh --seed` to update that file, and then use it.

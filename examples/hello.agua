@@ -1,0 +1,11 @@
+fn greeting(name: Str) -> Str {
+  "hello, ${name}"
+}
+
+fn main() needs Console {
+  Console.print(greeting("agua"))
+}
+
+test "greets by name" {
+  assert greeting("Ada") == "hello, Ada"
+}

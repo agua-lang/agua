@@ -1,0 +1,109 @@
+// Every program can use these names. Functions without a body are implemented in runtime.c.
+
+enum Option<T> { None, Some(T) }
+enum Map<K, V> {} // implemented in runtime.c
+enum Bytes {}
+enum FileError { NotFound(Str), Denied(Str), Other(Str) }
+
+service Console {
+  fn print(line: Str)
+  fn print_error(line: Str)
+  fn read_line() -> Option<Str>
+}
+
+service Files {
+  fn read(path: Str) -> Str fails FileError
+  fn write(path: Str, text: Str) fails FileError
+  fn write_program(path: Str, code: Bytes) fails FileError
+  fn list(folder: Str) -> List<Str> fails FileError
+  fn remove(path: Str) fails FileError
+}
+
+service Clock {
+  fn now_ms() -> Int
+}
+
+service Process {
+  fn args() -> List<Str>
+  fn run(command: List<Str>) -> Int
+  fn exit(code: Int)
+  // "linux-x64", "linux-arm64" or "macos-arm64"
+  fn platform() -> Str
+  fn temp_dir() -> Str
+}
+
+fn len<T>(xs: List<T>) -> Int
+fn push<T>(xs: List<T>, x: T) -> List<T>
+fn set<T>(xs: List<T>, index: Int, x: T) -> List<T>
+fn chars(s: Str) -> List<Str>
+fn split(s: Str, separator: Str) -> List<Str>
+fn join(parts: List<Str>, separator: Str) -> Str
+fn trim(s: Str) -> Str
+fn parse_int(s: Str) -> Option<Int>
+fn size(s: Str) -> Int
+fn byte(s: Str, index: Int) -> Int
+fn slice(s: Str, from: Int, to: Int) -> Str
+
+fn map<K, V>() -> Map<K, V>
+fn put<K, V>(m: Map<K, V>, key: K, value: V) -> Map<K, V>
+fn lookup<K, V>(m: Map<K, V>, key: K) -> Option<V>
+fn has<K, V>(m: Map<K, V>, key: K) -> Bool
+fn keys<K, V>(m: Map<K, V>) -> List<K>
+
+// Bytes hold any data. Numbers are written lowest byte first.
+fn empty_bytes() -> Bytes
+fn push_bytes(b: Bytes, value: Int, width: Int) -> Bytes
+fn set_bytes(b: Bytes, index: Int, value: Int, width: Int) -> Bytes
+fn push_text(b: Bytes, s: Str) -> Bytes
+fn push_all(b: Bytes, more: Bytes) -> Bytes
+fn byte_count(b: Bytes) -> Int
+fn byte_at(b: Bytes, index: Int) -> Int
+
+fn bit_and(a: Int, b: Int) -> Int
+fn bit_or(a: Int, b: Int) -> Int
+fn bit_xor(a: Int, b: Int) -> Int
+fn shift_left(a: Int, by: Int) -> Int
+// Fills with zeros from the left.
+fn shift_right(a: Int, by: Int) -> Int
+
+fn get<T>(xs: List<T>, index: Int) -> Option<T> {
+  if index >= 0 && index < xs.len() { Some(xs[index]) } else { None }
+}
+
+fn starts_with(s: Str, prefix: Str) -> Bool {
+  s.has_at(0, prefix)
+}
+
+fn ends_with(s: Str, suffix: Str) -> Bool {
+  s.has_at(s.size() - suffix.size(), suffix)
+}
+
+fn has_at(s: Str, index: Int, part: Str) -> Bool {
+  index >= 0 && index + part.size() <= s.size() && same_bytes(s, index, part, 0)
+}
+
+fn same_bytes(s: Str, index: Int, part: Str, i: Int) -> Bool {
+  if i == part.size() {
+    true
+  } else if s.byte(index + i) != part.byte(i) {
+    false
+  } else {
+    same_bytes(s, index, part, i + 1)
+  }
+}
+
+fn contains<T>(xs: List<T>, x: T) -> Bool {
+  for item in xs with found = false { found || item == x }
+}
+
+fn reverse<T>(xs: List<T>) -> List<T> {
+  let last = xs.len() - 1
+  for i in 0..xs.len() with out = [] { out.push(xs[last - i]) }
+}
+
+fn or<T>(value: Option<T>, default: T) -> T {
+  match value {
+    Some(x) => x
+    None => default
+  }
+}

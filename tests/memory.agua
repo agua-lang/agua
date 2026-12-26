@@ -1,0 +1,34 @@
+// Builds, shares, edits and drops every kind of value, many times.
+
+enum T { L, N(T, Str, T) }
+struct S { name: Str, xs: List<Str> } where name != "bad"
+enum E { Bad(Str) }
+layer Rec(lines: List<Str>, last: Str) for Out { fn say(s: Str) { become lines = lines.push(s); become last = s ++ last.slice(0, 1) }
+ fn get(s: Str) -> Str fails E { if s.size() > 3 { fail Bad(s ++ "!") }; s ++ last } }
+service Out { fn say(s: Str)
+ fn get(s: Str) -> Str fails E }
+fn tree(n: Int, s: Str) -> T { if n == 0 { L } else { N(tree(n - 1, s ++ "l"), s, tree(n - 1, s ++ "r")) } }
+fn depth(t: T) -> Int { match t { L => 0, N(a, _, b) => { let x = depth(a); let y = depth(b); if x > y { x + 1 } else { y + 1 } } } }
+fn risky(s: Str, held: List<Str>) -> Str fails E { let t = s ++ "z"; let u = for h in held with u = t { u ++ step(h, s)? }; u ++ t }
+fn step(h: Str, s: Str) -> Str fails E { if h == "stop" { fail Bad(h ++ s) }; h }
+fn use(k: Int) -> Int needs Out {
+  Out.say("k${k}")
+  let a = Out.get("ab") catch { Bad(m) => m }
+  let b = Out.get("abcd${k}") catch { Bad(m) => m }
+  let c = risky("q${k}", ["a", "b${k}", "stop", "c"]) catch { Bad(m) => m ++ "." }
+  let d = risky("q${k}", ["a", "b${k}"]) catch { Bad(m) => m }
+  a.size() + b.size() + c.size() + d.size()
+}
+fn once(i: Int) -> Int {
+  let t = tree(4, "x${i}")
+  let s = S { name: "n${i}", xs: ["a${i}", "b"] }
+  let s2 = S { ..s, name: s.name ++ "2" }
+  let s3 = S { ..s2, xs: s2.xs.push("c").set(0, "z${i}") }
+  let m = for j in 0..10 with m = map() { m.put("k${j % 5}", [s3, s]) }
+  let m2 = m.put("k1", []).put("new", [s2])
+  let n = match m2.lookup("k${i % 7}") { Some(xs) => xs.len(), None => -1 }
+  let l = provide Rec([], "l") { use(i) + use(i + 1) + Rec.lines.len() + Rec.last.size() }
+  let same = if t == tree(4, "x${i}") && m != m2 { 1 } else { 0 }
+  depth(t) + n + l + same + "${s3} ${m2} ${t}".size() + m2.keys().join(",").split("k").reverse().len()
+}
+fn main() needs Console { Console.print("${for i in 0..300 with a = 0 { (a + once(i)) % 1000007 }}") }

@@ -1,0 +1,115 @@
+// Finds each variable's last use. Emptying the variable there leaves its value with one owner, so it can be edited in
+// place.
+
+service Marking { fn mark(mention: Int) }
+
+layer Marks(found: Map<Int, Bool>) for Marking {
+  fn mark(mention: Int) { become found = found.put(mention, true) }
+}
+
+fn last_uses(p: Program) -> Map<Int, Bool> {
+  provide Marks(map()) {
+    for name in p.funcs.keys() { mark_function(must(p.funcs.lookup(name))) }
+    for name in p.layers.keys() { for op in must(p.layers.lookup(name)).ops { mark_function(op) } }
+    for t in p.tests { let _ = live(t.body, map()) }
+    Marks.found
+  }
+}
+
+fn mark_function(f: TFunc) needs Marking {
+  // Postconditions read the parameters after the body has run.
+  let after = if f.post == [] { map() } else { for id in f.params with after = map() { after.put(id, true) } }
+  let _ = live(f.body, after)
+}
+
+fn union(a: Map<Int, Bool>, b: Map<Int, Bool>) -> Map<Int, Bool> {
+  for k in b.keys() with out = a { out.put(k, true) }
+}
+
+// Walks backwards. `after` holds the variables that something later may still read; the result adds those `e` reads.
+fn live(e: TExpr, after: Map<Int, Bool>) -> Map<Int, Bool> needs Marking {
+  match e.kind {
+    KVar(id, mention) => {
+      if !after.has(id) { Marking.mark(mention) }
+      after.put(id, true)
+    }
+    KIf(cond, then, other) => {
+      let skipped = match other {
+        Some(o) => live(o, after)
+        None => after
+      }
+      live(cond, union(live(then, after), skipped))
+    }
+    KMatch(subject, cases) => live(subject, live_arms(cases, after))
+    KCatch(subject, cases) => live(subject, live_arms(cases, after))
+    KLoop(l) => {
+      // The next iteration reads the outer variables again, so the body never holds their last use.
+      let own = match l.acc {
+        Some(a) => binds(l.body, map().put(l.id, true).put(a.id, true))
+        None => binds(l.body, map().put(l.id, true))
+      }
+      let outer = for id in reads(l.body, map()).keys() with all = after {
+        if own.has(id) { all } else { all.put(id, true) }
+      }
+      let _ = live(l.body, outer)
+      let before_init = match l.acc {
+        Some(a) => live(a.init, outer)
+        None => outer
+      }
+      let before_end = match l.end {
+        Some(end) => live(end, before_init)
+        None => before_init
+      }
+      live(l.iter, before_end)
+    }
+    _ => for c in children(e).reverse() with after = after { live(c, after) }
+  }
+}
+
+fn live_arms(cases: List<TArm>, after: Map<Int, Bool>) -> Map<Int, Bool> needs Marking {
+  for c in cases with all = after { union(all, live(c.body, after)) }
+}
+
+fn reads(e: TExpr, seen: Map<Int, Bool>) -> Map<Int, Bool> {
+  let own = match e.kind {
+    KVar(id, _) => seen.put(id, true)
+    _ => seen
+  }
+  for c in children(e) with seen = own { reads(c, seen) }
+}
+
+fn binds(e: TExpr, seen: Map<Int, Bool>) -> Map<Int, Bool> {
+  let own = match e.kind {
+    KLet(id, _) => seen.put(id, true)
+    KLoop(l) => {
+      match l.acc {
+        Some(a) => seen.put(l.id, true).put(a.id, true)
+        None => seen.put(l.id, true)
+      }
+    }
+    KMatch(_, cases) => for c in cases with seen = seen { pattern_binds(c.pat, seen) }
+    KCatch(_, cases) => for c in cases with seen = seen { pattern_binds(c.pat, seen) }
+    _ => seen
+  }
+  for c in children(e) with seen = own { binds(c, seen) }
+}
+
+fn pattern_binds(p: TPat, seen: Map<Int, Bool>) -> Map<Int, Bool> {
+  match p {
+    PBind(id, _) => seen.put(id, true)
+    PVariant(_, _, args) => for a in args with seen = seen { pattern_binds(a, seen) }
+    _ => seen
+  }
+}
+
+// How often `e` may read a layer's state field. Ways to leave early or repeat the read count as many.
+fn state_reads(e: TExpr, field: Int) -> Int {
+  let inner = for c in children(e) with n = 0 { n + state_reads(c, field) }
+  match e.kind {
+    KState(i) => if i == field { 1 } else { 0 }
+    KTry(_) => 2
+    KFail(_) => 2
+    KLoop(_) => inner * 2
+    _ => inner
+  }
+}

@@ -1,0 +1,166 @@
+// The regression suite. Run it from the repository: `build/agua run tests/run.agua build/agua`.
+
+struct Ran { status: Int, output: Str }
+
+// What the checks need to know: the compiler under test and a folder for scratch files.
+struct Under { agua: Str, folder: Str }
+
+fn main() needs Console, Files, Process fails FileError {
+  let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
+  let failed = own_tests(under)? + examples(under)? + search(under)? + mistakes(under)? + traps(under)? + backends(under)? + itself(under)?
+  let _ = Process.run(["rm", "-r", under.folder])
+  Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
+  Process.exit(if failed == 0 { 0 } else { 1 })
+}
+
+// Runs the compiler and collects what it prints.
+fn agua(under: Under, args: List<Str>) -> Ran needs Files, Process fails FileError {
+  let out = "${under.folder}/output"
+  let status = Process.run(["sh", "-c", "out=\$1; shift; \"\$@\" >\"\$out\" 2>&1", "sh", out, under.agua] ++ args)
+  Ran { status, output: Files.read(out)? }
+}
+
+// Runs `verb` on a program given as text.
+fn program(under: Under, verb: Str, text: Str) -> Ran needs Files, Process fails FileError {
+  let file = "${under.folder}/program.agua"
+  Files.write(file, text)?
+  agua(under, [verb, file])?
+}
+
+// Reports a check, and returns how many failed: 0 or 1.
+fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
+  Console.print(if ok { "ok    ${name}" } else { "FAIL  ${name}: status ${ran.status}\n${ran.output}" })
+  if ok { 0 } else { 1 }
+}
+
+fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
+
+fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let paths = ["tests/semantics.agua", "compiler", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
+  for path in paths with failed = 0 {
+    let ran = agua(under, ["test", path])?
+    failed + verdict("agua test ${path}", ran.status == 0, ran)
+  }
+}
+
+struct Example { name: Str, output: Str }
+
+fn examples(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let all = [
+    Example { name: "hello", output: "hello, agua\n" },
+    Example { name: "bank", output: "Ada has 70, Bo has 50\nrefused: short by 10\nrefused: nobody is called Cy\n" },
+    Example { name: "tree", output: "[1, 3, 3, 5, 9]\n" },
+  ]
+  for e in all with failed = 0 {
+    let ran = agua(under, ["run", "examples/${e.name}.agua"])?
+    failed + verdict("agua run ${e.name}", ran == Ran { status: 0, output: e.output }, ran)
+  }
+}
+
+// A mistake planted in an example, and part of the counterexample it must lead to.
+struct Mutant { example: Str, from: Str, to: Str, found: Str }
+
+fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let body = "  Account { ..account, balance: account.balance - amount }"
+  let mutants = [
+    Mutant {
+      example: "bank", from: "if amount > account.balance {", to: "if amount > account.balance + 1 {",
+      found: "balance: 0 }, 1)",
+    },
+    Mutant {
+      example: "bank", from: "{ Some(i) } else { found }", to: "{ Some(0) } else { found }",
+      found: "counterexample: find(",
+    },
+    // Random numbers would miss this branch; the search also tries the program's own literals.
+    Mutant {
+      example: "bank", from: body, to: "  if amount == 4242 { account } else { ${body} }", found: "balance: 4242 }, 4242)",
+    },
+    Mutant { example: "tree", from: "if x < y {", to: "if x > y {", found: "counterexample: sort([-1, 0])" },
+  ]
+  let missed = for m in mutants with failed = 0 {
+    let text = Files.read("examples/${m.example}.agua")?
+    let ran = program(under, "test", text.split(m.from).join(m.to))?
+    let ok = has_text(text, m.from) && ran.status == 1 && has_text(ran.output, m.found)
+    failed + verdict("search finds: ${m.to}", ok, ran)
+  }
+  let vacuous = program(under, "test", "fn f(n: Int) -> Int requires n != n ensures result == 0 { 1 }")?
+  let ok = vacuous.status == 1 && has_text(vacuous.output, "none of the inputs tried could be checked")
+  missed + verdict("a contract nothing could check does not pass", ok, vacuous)
+}
+
+struct Mistake { code: Str, text: Str }
+
+fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let all = [
+    Mistake { code: "missing_need", text: "fn a() needs Console { Console.print(\"\") }\nfn b() { a() }" },
+    Mistake { code: "unused_need", text: "fn a() needs Clock { }" },
+    Mistake { code: "missing_provider", text: "test \"t\" { Console.print(\"\") }" },
+    Mistake { code: "missing_provider", text: "service Db { fn q() }\nfn main() needs Db { Db.q() }" },
+    Mistake { code: "unhandled_failure", text: "fn a() needs Files { let x = Files.read(\"\") }" },
+    Mistake { code: "undeclared_failure", text: "fn a() -> Str needs Files { Files.read(\"\")? }" },
+    Mistake {
+      code: "wrong_failure", text: "enum E { X }\nfn a() -> Str needs Files fails E { Files.read(\"\")? }",
+    },
+    Mistake {
+      code: "impure_contract", text: "fn a() -> Int needs Clock ensures result < Clock.now_ms() { Clock.now_ms() }",
+    },
+    Mistake {
+      code: "missing_arm", text: "fn a(o: Option<Option<Bool>>) -> Int { match o { None => 1, Some(Some(_)) => 2 } }",
+    },
+    Mistake {
+      code: "unreachable_arm", text: "fn a(o: Option<Int>) -> Int { match o { Some(_) => 1, None => 2, Some(3) => 3 } }",
+    },
+    Mistake { code: "type_mismatch", text: "fn a() -> Int { if true { 1 } else { \"\" } }" },
+    Mistake { code: "unused_value", text: "fn a() { 1; () }" },
+    Mistake { code: "syntax_error", text: "fn a(n: Int) -> Bool { 0 < n < 9 }" },
+    Mistake { code: "cannot_embed", text: "fn a() -> Str { embed \"nope\" }" },
+  ]
+  for m in all with failed = 0 {
+    let ran = program(under, "check", m.text)?
+    let ok = ran.status == 2 && ran.output.starts_with("error[${m.code}]")
+    failed + verdict("refused: ${m.text.split("\n").join(" ")}", ok, ran)
+  }
+}
+
+struct Trap { body: Str, message: Str }
+
+fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let all = [
+    Trap { body: "let n = 9223372036854775807; let m = n + 1", message: "integer overflow in `+`\n  at " },
+    Trap { body: "let n = [1][3]", message: "index 3 is outside a list of 1" },
+    Trap { body: "let n = half(3)", message: "this call breaks `half`'s `requires n % 2 == 0`" },
+    Trap { body: "let n = deep(100000000)", message: "the stack overflowed" },
+    Trap { body: "trap(\"stop\")", message: "trap: stop" },
+    Trap { body: "let n = 1 / (n_of([1]) - 1)", message: "division by zero\n  at " },
+    Trap { body: "let n = Even { n: 3 }", message: "`Even` broke `where n % 2 == 0`\n  at " },
+    Trap { body: "let n = grown(3)", message: "`grown` broke `ensures result > n`\n  at " },
+  ]
+  let helpers = "struct Even { n: Int } where n % 2 == 0\nfn n_of(xs: List<Int>) -> Int { xs.len() }\nfn grown(n: Int) -> Int ensures result > n { n }\nfn half(n: Int) -> Int requires n % 2 == 0 { n / 2 }\nfn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }"
+  for t in all with failed = 0 {
+    let ran = program(under, "run", "${helpers}\nfn main() { ${t.body} }")?
+    failed + verdict("traps: ${t.body}", ran.status == 101 && has_text(ran.output, t.message), ran)
+  }
+}
+
+// Code from clang and code Agua writes itself must do the same.
+fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
+  for path in ["tests/runtime.agua", "tests/memory.agua"] with failed = 0 {
+    let exe = "${under.folder}/program"
+    let native = agua(under, ["build", path, "-o", exe])?
+    let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\nlast' | \"\$0\" a 'b c'", exe])?
+    let optimized = agua(under, ["build", path, "-o", exe, "--optimize"])?
+    let theirs = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\nlast' | \"\$0\" a 'b c'", exe])?
+    let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
+    failed + verdict("clang agrees on ${path}", ok, mine)
+  }
+}
+
+// The compiler builds itself, and the result compiles it to the same C.
+fn itself(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let next = "${under.folder}/agua"
+  let built = agua(under, ["build", "compiler", "-o", next])?
+  let failed = verdict("builds itself", built.status == 0, built)
+  let mine = agua(under, ["emit", "compiler"])?
+  let theirs = agua(Under { ..under, agua: next }, ["emit", "compiler"])?
+  failed + verdict("reproduces itself", mine.status == 0 && mine == theirs, Ran { status: theirs.status, output: "" })
+}

@@ -1,0 +1,975 @@
+// Turns a checked program into C: one C function per function and set of type arguments.
+//
+// Heap values live in `OWN` slots, which release what they still hold when they go out of scope. Reading a variable
+// copies its reference, except at its last use, which empties the slot.
+
+struct Job { name: Str, targs: List<Ty>, id: Str }
+struct FuncKey { name: Str, targs: List<Ty> }
+struct Provision { by: Str, inst: Str }
+
+// The function being generated, for when calling itself last can loop instead.
+struct Own { name: Str, targs: List<Ty>, params: List<TInput> }
+
+struct Ctx {
+  by: Map<Str, Ty>,
+  can_fail: Bool,
+  is_test: Bool,
+  own: Option<Own>,
+  provided: List<Provision>,
+  // The layer state being replaced, when its one read may take the old value instead of sharing it.
+  replacing: Option<Int>,
+}
+
+service Writing {
+  fn program() -> Program
+  fn source() -> Source
+  fn is_last(mention: Int) -> Bool
+  fn line(s: Str)
+  fn swap_lines(next: List<Str>) -> List<Str>
+  fn decl(s: Str)
+  fn data(s: Str)
+  fn func(s: Str)
+  fn ctx() -> Ctx
+  fn set_ctx(next: Ctx)
+  fn fresh(prefix: Str) -> Str
+  fn type_id(t: Ty) -> Option<Str>
+  fn name_type(t: Ty, id: Str)
+  fn text_id(s: Str) -> Option<Str>
+  fn name_text(s: Str, id: Str)
+  fn func_id(key: FuncKey) -> Option<Str>
+  fn name_func(key: FuncKey, id: Str)
+  fn next_job() -> Option<Job>
+  // Numbers and short texts of the program, for the search to try.
+  fn note_int(n: Int)
+  fn ints() -> List<Int>
+  fn texts() -> List<Str>
+}
+
+struct Section { decls: List<Str>, data: List<Str>, funcs: List<Str> }
+
+layer Writer(
+  p: Program, src: Source, last: Map<Int, Bool>, lines: List<Str>, decls: List<Str>, datas: List<Str>, funcs: List<Str>,
+  now: Ctx, n: Int, type_ids: Map<Ty, Str>, text_ids: Map<Str, Str>, func_ids: Map<FuncKey, Str>, jobs: List<Job>,
+  waiting: Int, numbers: Map<Int, Bool>, pool: List<Str>,
+) for Writing {
+  fn program() -> Program { p }
+  fn source() -> Source { src }
+  fn is_last(mention: Int) -> Bool { last.has(mention) }
+  fn line(s: Str) { become lines = lines.push(s) }
+  fn swap_lines(next: List<Str>) -> List<Str> {
+    let old = lines
+    become lines = next
+    old
+  }
+  fn decl(s: Str) { become decls = decls.push(s) }
+  fn data(s: Str) { become datas = datas.push(s) }
+  fn func(s: Str) { become funcs = funcs.push(s) }
+  fn ctx() -> Ctx { now }
+  fn set_ctx(next: Ctx) { become now = next }
+  fn fresh(prefix: Str) -> Str {
+    become n = n + 1
+    "${prefix}${n}"
+  }
+  fn type_id(t: Ty) -> Option<Str> { type_ids.lookup(t) }
+  fn name_type(t: Ty, id: Str) { become type_ids = type_ids.put(t, id) }
+  fn text_id(s: Str) -> Option<Str> { text_ids.lookup(s) }
+  fn name_text(s: Str, id: Str) {
+    become text_ids = text_ids.put(s, id)
+    if s.size() <= 64 { become pool = pool.push("(P)&${id}") }
+  }
+  fn func_id(key: FuncKey) -> Option<Str> { func_ids.lookup(key) }
+  fn name_func(key: FuncKey, id: Str) {
+    become func_ids = func_ids.put(key, id)
+    let job = Job { name: key.name, targs: key.targs, id }
+    if waiting < jobs.len() { become jobs = jobs.set(waiting, job) } else { become jobs = jobs.push(job) }
+    become waiting = waiting + 1
+  }
+  fn next_job() -> Option<Job> {
+    if waiting == 0 {
+      None
+    } else {
+      become waiting = waiting - 1
+      Some(jobs[waiting])
+    }
+  }
+  fn note_int(n: Int) {
+    if n < 1099511627776 && n > -1099511627776 { become numbers = numbers.put(n, true) }
+  }
+  fn ints() -> List<Int> { numbers.keys() }
+  fn texts() -> List<Str> { pool }
+}
+
+fn blank_ctx() -> Ctx {
+  Ctx { by: map(), can_fail: false, is_test: false, own: None, provided: [], replacing: None }
+}
+
+fn emit(p: Program, src: Source, testing: Bool) -> Str {
+  let last = last_uses(p)
+  provide Writer(p, src, last, [], [], [], [], blank_ctx(), 0, map(), map(), map(), [], 0, map(), []) {
+    for s in sort_strs(p.services.keys()) { Writing.decl("static Inst *cur_${s};") }
+    for name in sort_strs(p.layers.keys()) { emit_layer(name, must(p.layers.lookup(name))) }
+    let main = if testing { test_main() } else { program_main() }
+    let guard = if testing { "#define AGUA_TEST\n" } else { "" }
+    let all = Writer.decls ++ Writer.datas ++ Writer.funcs ++ [main]
+    guard ++ (embed "../runtime/runtime.c") ++ all.join("\n")
+  }
+}
+
+// ---- C text ----
+
+fn c_str(s: Str) -> Str {
+  let out = for i in 0..s.size() with out = "\"" {
+    let b = s.byte(i)
+    if is_word(b) || b < 128 && b > 31 && !["\"", "\\", "?", "#", "@", "^", "~"].contains(s.slice(i, i + 1)) && b != 127 {
+      out ++ s.slice(i, i + 1)
+    } else {
+      out ++ "\\${b / 64}${b / 8 % 8}${b % 8}"
+    }
+  }
+  out ++ "\""
+}
+
+fn or_zero(xs: List<Str>) -> Str { if xs == [] { "0" } else { xs.join(", ") } }
+fn or_void(xs: List<Str>) -> Str { if xs == [] { "void" } else { xs.join(", ") } }
+
+fn spot(at: Span) -> Str needs Writing {
+  let src = Writing.source()
+  if at.start >= src.user {
+    "\"the prelude\""
+  } else {
+    let p = place(src, at.start)
+    c_str("${p.path}:${p.line}:${p.column}")
+  }
+}
+
+// The program's own words, on one line.
+fn quote(at: Span) -> Str needs Writing {
+  c_str(one_line(Writing.source().text, at.start, at.end))
+}
+
+fn is_boxed(t: Ty) -> Bool {
+  match t {
+    TyStr => true
+    TyList(_) => true
+    TyNamed(_, _) => true
+    _ => false
+  }
+}
+
+fn c_type(t: Ty) -> Str { if is_boxed(t) { "P" } else { "I" } }
+
+// The expression that moves a generated value out of its slot.
+fn moved(t: Ty, atom: Str) -> Str { if is_boxed(t) { "take(&${atom})" } else { atom } }
+
+// A stored 64-bit word, read as a value of type `t` that the reader co-owns.
+fn copied(t: Ty, word: Str) -> Str { if is_boxed(t) { "keep((P)${word})" } else { word } }
+
+// A type with nothing left to find out. A variable still open belongs to an empty value.
+fn actual(t: Ty) -> Ty needs Writing { subst(closed(resolve(Writing.program().vars, t)), Writing.ctx().by) }
+
+fn closed(t: Ty) -> Ty {
+  match t {
+    TyVar(_) => TyUnit
+    TyList(e) => TyList(closed(e))
+    TyNamed(n, args) => TyNamed(n, for a in args with out = [] { out.push(closed(a)) })
+    _ => t
+  }
+}
+
+fn actual_all(ts: List<Ty>) -> List<Ty> needs Writing {
+  for t in ts with out = [] { out.push(actual(t)) }
+}
+
+fn declare_var(name: Str, t: Ty, value: Str) needs Writing {
+  Writing.line("${if is_boxed(t) { "OWN " } else { "" }}${c_type(t)} ${name} = ${value};")
+}
+
+fn hold(t: Ty, value: Str) -> Str needs Writing {
+  let name = Writing.fresh("t")
+  declare_var(name, t, value)
+  name
+}
+
+// ---- Types and constants ----
+
+fn type_desc(t: Ty) -> Str needs Writing {
+  match t {
+    TyInt => "&Ty_Int"
+    TyBool => "&Ty_Bool"
+    TyStr => "&Ty_Str"
+    TyNamed("Bytes", _) => "&Ty_Bytes"
+    TyList(TyStr) => "&Ty_StrList"
+    TyList(e) => named_desc(t)
+    TyNamed(_, _) => named_desc(t)
+    _ => "&Ty_Unit"
+  }
+}
+
+fn type_descs(ts: List<Ty>) -> List<Str> needs Writing {
+  for t in ts with out = [] { out.push(type_desc(t)) }
+}
+
+fn named_desc(t: Ty) -> Str needs Writing {
+  match Writing.type_id(t) {
+    Some(id) => "&${id}"
+    None => {
+      let id = Writing.fresh("Ty")
+      Writing.name_type(t, id)
+      Writing.decl("static Type ${id};")
+      match t {
+        TyList(e) => Writing.data("static Type ${id} = {T_LIST, .elem = ${type_desc(e)}};")
+        TyNamed("Map", args) => {
+          let key = type_desc(args[0])
+          let value = type_desc(args[1])
+          Writing.data("static Type ${id} = {T_MAP, .elem = ${key}, .val = ${value}};")
+        }
+        TyNamed(name, args) => data_desc(id, name, args)
+        _ => trap("only lists and named types have descriptions")
+      }
+      "&${id}"
+    }
+  }
+}
+
+fn data_desc(id: Str, name: Str, targs: List<Ty>) needs Writing {
+  let decl = must(Writing.program().types.lookup(name))
+  let by = zip_types(decl.tparams, targs)
+  let labels = match decl.field_names {
+    Some(names) => "(const char *const[]){${or_zero(for n in names with out = [] { out.push(c_str(n)) })}}"
+    None => "0"
+  }
+  let variants = for tag in 0..decl.variants.len() with out = "" {
+    let v = decl.variants[tag]
+    let descs = type_descs(subst_all(v.fields, by))
+    let n = v.fields.len()
+    if n == 0 { Writing.data("static Data ${id}_${tag} = {{-1, &${id}}, ${tag}};") }
+    out ++ "{${c_str(v.name)}, ${n}, ${labels}, (Type *const[]){${or_zero(descs)}}}, "
+  }
+  let guard = match decl.invariant {
+    Some(inv) => {
+      let fields = subst_all(decl.variants[0].fields, by)
+      let inputs = for i in 0..fields.len() with out = [] { out.push(TInput { id: inv.ids[i], ty: fields[i] }) }
+      let args = for i in 0..fields.len() with out = [] { out.push("D(o)->f[${i}]") }
+      predicate("inv_${id}", "P o", inputs, args, [inv.cond], by)
+      "inv_${id}"
+    }
+    None => "0"
+  }
+  Writing.data("static const Variant ${id}_v[] = {${variants}};")
+  Writing.data("static Type ${id} = {T_DATA, ${c_str(name)}, 0, ${decl.variants.len()}, ${id}_v, ${guard}};")
+}
+
+fn text_const(s: Str) -> Str needs Writing {
+  match Writing.text_id(s) {
+    Some(id) => "(P)&${id}"
+    None => {
+      let id = Writing.fresh("S")
+      let n = s.size()
+      let shape = "struct {Obj h; I len, cap; char b[${n + 1}];}"
+      Writing.decl("static ${shape} ${id} = {{-1, &Ty_Str}, ${n}, ${n}, ${c_str(s)}};")
+      Writing.name_text(s, id)
+      "(P)&${id}"
+    }
+  }
+}
+
+// ---- Functions ----
+
+struct Outer { ctx: Ctx, lines: List<Str> }
+
+// Starts a function with an empty body; `close_function` writes it out and returns to the one around it.
+fn open_function(ctx: Ctx) -> Outer needs Writing {
+  let outer = Outer { ctx: Writing.ctx(), lines: Writing.swap_lines([]) }
+  Writing.set_ctx(ctx)
+  outer
+}
+
+fn close_function(head: Str, outer: Outer) needs Writing {
+  let body = Writing.swap_lines(outer.lines)
+  Writing.set_ctx(outer.ctx)
+  Writing.decl("${head};")
+  Writing.func("${head} {\n${body.join("\n")}\n}")
+}
+
+// A C function that borrows its arguments and returns the index of the first false condition, or -1. As an invariant
+// (one condition) it returns whether the condition holds.
+fn predicate(name: Str, params: Str, inputs: List<TInput>, args: List<Str>, conds: List<TExpr>, by: Map<Str, Ty>)
+  needs Writing
+{
+  let invariant = params == "P o"
+  let outer = open_function(Ctx { ..blank_ctx(), by })
+  for i in 0..inputs.len() {
+    let c = c_type(inputs[i].ty)
+    Writing.line("${c} v${inputs[i].id} = (${c})${args[i]};")
+  }
+  for i in 0..conds.len() {
+    let ok = emit_expr(conds[i], false)
+    Writing.line("if (!${ok}) return ${if invariant { 0 } else { i }};")
+  }
+  Writing.line("return ${if invariant { "1" } else { "-1" }};")
+  close_function("static I ${name}(${params})", outer)
+}
+
+fn func_name(name: Str, targs: List<Ty>) -> Str needs Writing {
+  let key = FuncKey { name, targs }
+  match Writing.func_id(key) {
+    Some(id) => id
+    None => {
+      let id = "${Writing.fresh("f")}_${name}"
+      Writing.name_func(key, id)
+      id
+    }
+  }
+}
+
+fn emit_jobs() needs Writing {
+  match Writing.next_job() {
+    None => ()
+    Some(job) => {
+      let f = must(Writing.program().funcs.lookup(job.name))
+      let by = zip_types(f.sig.tparams, job.targs)
+      let inputs = inputs_of(f, by)
+      if f.pre != [] {
+        let args = for p in inputs with out = [] { out.push("a${p.id}") }
+        predicate("pre_${job.id}", c_params(inputs).join(", "), inputs, args, f.pre, by)
+        let texts = for e in f.pre with out = [] { out.push(quote(e.span)) }
+        Writing.decl("static const char *const req_${job.id}[] = {${texts.join(", ")}};")
+      }
+      // A function with postconditions still has work to do after its last call.
+      let own = if f.post == [] { Some(Own { name: job.name, targs: job.targs, params: inputs }) } else { None }
+      emit_function(f, job.name, job.id, [], by, own)
+      emit_jobs()
+    }
+  }
+}
+
+fn inputs_of(f: TFunc, by: Map<Str, Ty>) -> List<TInput> {
+  for i in 0..f.params.len() with out = [] {
+    out.push(TInput { id: f.params[i], ty: subst(f.sig.params[i].ty, by) })
+  }
+}
+
+fn c_params(inputs: List<TInput>) -> List<Str> {
+  for p in inputs with out = [] { out.push("${c_type(p.ty)} a${p.id}") }
+}
+
+fn c_return(sig: Sig, by: Map<Str, Ty>) -> Str {
+  if sig.failure != None { "R" } else { c_type(subst(sig.ret, by)) }
+}
+
+fn emit_function(f: TFunc, name: Str, id: Str, first: List<Str>, by: Map<Str, Ty>, own: Option<Own>) needs Writing {
+  let ret = subst(f.sig.ret, by)
+  let inputs = inputs_of(f, by)
+  let head = "static ${c_return(f.sig, by)} ${id}(${or_void(first ++ c_params(inputs))})"
+  let can_fail = f.sig.failure != None
+  let outer = open_function(Ctx { ..blank_ctx(), by, can_fail, own })
+  for p in inputs { declare_var("v${p.id}", p.ty, "a${p.id}") }
+  Writing.line("top:; tick(); {")
+  let value = emit_expr(f.body, true)
+  let result = "v${f.result}"
+  declare_var(result, ret, "(${c_type(ret)})${moved(actual(f.body.ty), value)}")
+  for e in f.post {
+    let ok = emit_expr(e, false)
+    Writing.line("if (!${ok}) broken(${c_str(name)}, \"ensures\", ${quote(e.span)}, ${spot(e.span)});")
+  }
+  let out = moved(ret, result)
+  Writing.line("return ${if can_fail { "(R){0, (I)${out}}" } else { out }};\n}")
+  close_function(head, outer)
+}
+
+fn emit_layer(name: Str, l: Layer) needs Writing {
+  let wanted = must(Writing.program().services.lookup(l.implements))
+  let ops = for i in 0..l.ops.len() with out = [] {
+    let op = wanted[i].name
+    emit_function(l.ops[i], "${name}.${op}", "${name}_${op}", ["Inst *self"], map(), None)
+    out.push("${name}_${op}")
+  }
+  let flags = for s in l.state with out = [] { out.push(if is_boxed(s.ty) { "1" } else { "0" }) }
+  Writing.data("static const void *const ops_${name}[] = {${or_zero(ops)}};")
+  Writing.data("static const char boxed_${name}[] = {${or_zero(flags)}};")
+}
+
+fn program_main() -> Str needs Writing {
+  let p = Writing.program()
+  let start = "int main(int argc, char **argv) {\nstack_base = (char *)&argc; host_argc = argc; host_argv = argv;\n"
+  // Only the services `main` needs, so the linker can leave out the code behind the others.
+  let opened = for name in must(p.sigs.lookup("main")).uses with out = start {
+    let ops = for op in must(p.services.lookup(name)) with ops = [] {
+      let n = op.sig.params.len()
+      let params = for i in 0..n with s = "" { s ++ ", ${c_type(op.sig.params[i].ty)} a${i}" }
+      let args = for i in 0..n with s = "" { s ++ "a${i}, " }
+      let ret = type_desc(op.sig.ret)
+      let failure = type_desc(op.sig.failure.or(TyUnit))
+      let c = "host_${name}_${op.name}"
+      let head = "static ${c_return(op.sig, map())} op_${c}(Inst *self${params})"
+      Writing.func("${head} { return ${c}(${args}${ret}, ${failure}); }")
+      ops.push("op_${c}")
+    }
+    Writing.func("static const void *const ops_${name}_host[] = {${ops.join(", ")}};")
+    out ++ "Inst i_${name} = {ops_${name}_host}; cur_${name} = &i_${name};\n"
+  }
+  let main = func_name("main", [])
+  emit_jobs()
+  let call = match must(p.sigs.lookup("main")).failure {
+    Some(t) => {
+      let shown = "Buf b = {0}; interp(&b, r.v, ${type_desc(t)}); fprintf(stderr, \"error: %s\\n\", b.b); return 1;"
+      "R r = ${main}(); fflush(stdout);\nif (r.err) { ${shown} }"
+    }
+    None => "${main}();"
+  }
+  "${opened}${call}\nreturn 0;\n}"
+}
+
+// ---- Tests ----
+
+fn is_guarded(p: Program, t: Ty) -> Bool {
+  match t {
+    TyNamed(n, _) => must(p.types.lookup(n)).invariant != None
+    _ => false
+  }
+}
+
+fn case_text(name: Str, at: Span, contract: Bool, types: List<Ty>, pre: Str, run: Str) -> Str needs Writing {
+  let descs = or_zero(type_descs(types))
+  "{${c_str(name)}, ${spot(at)}, ${contract}, ${types.len()}, (Type *const[]){${descs}}, ${pre}, ${run}},\n"
+}
+
+fn test_main() -> Str needs Writing {
+  let p = Writing.program()
+  let searched = for name in p.funcs.keys() with cases = [] {
+    let f = must(p.funcs.lookup(name))
+    let types = types_of(f.sig.params)
+    let guarded = for t in types.push(f.sig.ret) with found = false { found || is_guarded(p, t) }
+    let promises = f.pre != [] || f.post != [] || guarded
+    // Without effects or type parameters a function can be called with any input, at any time.
+    if f.sig.span.start < Writing.source().user && promises && f.sig.uses == [] && f.sig.tparams == [] {
+      cases.push(contract_case(name, f, types))
+    } else {
+      cases
+    }
+  }
+  let cases = for t in p.tests with cases = searched { cases.push(test_case(t)) }
+  emit_jobs()
+  let ints = for n in Writing.ints() with out = [] { out.push("${n}") }
+  let texts = Writing.texts()
+  [
+    "static const I ints[] = {${or_zero(ints)}};\nstatic const P strs[] = {${or_zero(texts)}};",
+    "static const Case cases[] = {${cases.join("")}{0}};",
+    "int main(int argc, char **argv) {\nstack_base = (char *)&argc;",
+    "pool_ints = ints; n_pool_ints = ${ints.len()}; pool_strs = strs; n_pool_strs = ${texts.len()};",
+    "return run_cases(cases, ${cases.len()}, atoll(argv[1]));\n}",
+  ].join("\n")
+}
+
+fn contract_case(name: Str, f: TFunc, types: List<Ty>) -> Str needs Writing {
+  let id = func_name(name, [])
+  let pre = if f.pre == [] {
+    "0"
+  } else {
+    let args = for i in 0..types.len() with out = [] { out.push("(${c_type(types[i])})a[${i}]") }
+    let params = for t in types with out = [] { out.push(c_type(t)) }
+    Writing.func("static bool ok_${id}(I *a) { return pre_${id}(${args.join(", ")}) < 0; }")
+    Writing.decl("static I pre_${id}(${params.join(", ")});")
+    "ok_${id}"
+  }
+  let args = for i in 0..types.len() with out = [] { out.push(copied(types[i], "a[${i}]")) }
+  let call = "${id}(${args.join(", ")})"
+  let run = match f.sig.failure {
+    Some(_) => "return !${call}.err;"
+    None => "${c_type(f.sig.ret)} r = ${call}; return true;"
+  }
+  Writing.func("static bool run_${id}(I *a) { ${run} }")
+  case_text(name, f.sig.span, true, types, pre, "run_${id}")
+}
+
+fn test_case(t: TTest) -> Str needs Writing {
+  let id = Writing.fresh("test")
+  let outer = open_function(Ctx { ..blank_ctx(), is_test: true })
+  for i in 0..t.params.len() {
+    let p = t.params[i]
+    declare_var("v${p.id}", p.ty, copied(p.ty, "a[${i}]"))
+  }
+  let _ = emit_expr(t.body, false)
+  Writing.line("return true;")
+  close_function("static bool ${id}(I *a)", outer)
+  let types = for p in t.params with out = [] { out.push(p.ty) }
+  case_text(t.name, t.span, false, types, "0", id)
+}
+
+// ---- Expressions ----
+
+// A generated value and its type.
+struct Atom { name: Str, ty: Ty }
+
+fn emit_atoms(es: List<TExpr>) -> List<Atom> needs Writing {
+  for e in es with out = [] {
+    let name = emit_expr(e, false)
+    out.push(Atom { name, ty: actual(e.ty) })
+  }
+}
+
+// Writes the statements that compute `e` and returns a C name or constant for the result. A heap value is in a slot of
+// its own, so the caller may move it out.
+fn emit_expr(e: TExpr, tail: Bool) -> Str needs Writing {
+  let ty = actual(e.ty)
+  match e.kind {
+    KInt(n) => {
+      if e.span.start < Writing.source().user { Writing.note_int(n) }
+      "INT64_C(${n})"
+    }
+    KBool(b) => if b { "1" } else { "0" }
+    KUnit => "0"
+    KStr(s) => hold(ty, text_const(s))
+    KInterp(parts) => emit_interp(ty, parts)
+    KVar(id, mention) => {
+      if !is_boxed(ty) {
+        "v${id}"
+      } else if Writing.is_last(mention) {
+        hold(ty, "take(&v${id})")
+      } else {
+        hold(ty, "keep(v${id})")
+      }
+    }
+    KState(i) => {
+      let word = "self->st[${i}]"
+      hold(ty, if is_boxed(ty) && Writing.ctx().replacing == Some(i) { "take((P *)&${word})" } else { copied(ty, word) })
+    }
+    KLayerState(name, i) => {
+      let inst = for p in Writing.ctx().provided with inst = "" { if p.by == name { p.inst } else { inst } }
+      hold(ty, copied(ty, "${inst}.st[${i}]"))
+    }
+    KCall("trap", _, args) => {
+      let msg = emit_expr(args[0], false)
+      Writing.line("user_trap(${msg}, ${spot(e.span)});")
+      "0"
+    }
+    KCall(_, _, _) => hold(ty, emit_call(e, tail).or("0"))
+    KOp(_, _, _) => hold(ty, emit_call(e, tail).or("0"))
+    KTry(call) => emit_try(ty, call, tail, e.span)
+    KCatch(call, cases) => {
+      let call_ty = actual(call.ty)
+      let fail_ty = failure_ty(call)
+      let c = must(emit_call(call, false))
+      let r = Writing.fresh("r")
+      let t = hold(ty, "0")
+      Writing.line("R ${r} = ${c};\nif (!${r}.err) { ${t} = (${c_type(call_ty)})${r}.v; } else {")
+      let subject = hold(fail_ty, "(${c_type(fail_ty)})${r}.v")
+      emit_arms(cases, subject, is_boxed(fail_ty), t, tail)
+      Writing.line("}")
+      t
+    }
+    KFail(value) => {
+      let v = emit_expr(value, false)
+      Writing.line("return (R){1, (I)${moved(actual(value.ty), v)}};")
+      "0"
+    }
+    KMake(tag, fields, base) => emit_make(ty, tag, fields, base, e.span)
+    KField(object, i) => {
+      let o = borrow(object)
+      let t = hold(ty, copied(ty, "D(${o})->f[${i}]"))
+      release(object, o)
+      t
+    }
+    KIndex(index, list) => {
+      let i = emit_expr(index, false)
+      let l = borrow(list)
+      let t = hold(ty, copied(ty, "at(${l}, ${i}, ${spot(e.span)})"))
+      release(list, l)
+      t
+    }
+    KList(items) => {
+      let atoms = emit_atoms(items)
+      let n = items.len()
+      let desc = type_desc(ty)
+      let t = hold(ty, "mklist(${desc}, ${n}, ${n})")
+      for i in 0..n { Writing.line("L(${t})->v[${i}] = (I)${moved(atoms[i].ty, atoms[i].name)};") }
+      t
+    }
+    KNot(a) => "(!${emit_expr(a, false)})"
+    KNeg(a) => {
+      match a.kind {
+        KInt(n) => Writing.note_int(-n)
+        _ => ()
+      }
+      let x = emit_expr(a, false)
+      hold(ty, "sub(0, ${x}, ${spot(e.span)})")
+    }
+    KBin(op, a, b) => emit_bin(ty, op, a, b, e.span)
+    KIf(cond, then, other) => {
+      let c = emit_expr(cond, false)
+      let t = hold(ty, "0")
+      Writing.line("if (${c}) {")
+      emit_branch(then, t, tail)
+      match other {
+        Some(o) => {
+          Writing.line("} else {")
+          emit_branch(o, t, tail)
+        }
+        None => ()
+      }
+      Writing.line("}")
+      t
+    }
+    KMatch(subject, cases) => {
+      let s = borrow(subject)
+      let t = hold(ty, "0")
+      emit_arms(cases, s, is_boxed(actual(subject.ty)) && is_done_with(subject), t, tail)
+      t
+    }
+    KBlock(stmts) => {
+      let value = for i in 0..stmts.len() with value = "0" { emit_expr(stmts[i], tail && i + 1 == stmts.len()) }
+      if ty == TyNever { "0" } else { value }
+    }
+    KLet(id, value) => {
+      let t = actual(value.ty)
+      let v = emit_expr(value, false)
+      declare_var("v${id}", t, moved(t, v))
+      "0"
+    }
+    KLoop(l) => emit_loop(ty, l)
+    KProvide(name, args, body) => emit_provide(ty, name, args, body)
+    KAssert(cond) => emit_assert(cond, e.span)
+    KBecome(i, value) => {
+      let t = actual(value.ty)
+      let ctx = Writing.ctx()
+      Writing.set_ctx(Ctx { ..ctx, replacing: if state_reads(value, i) == 1 { Some(i) } else { None } })
+      let v = emit_expr(value, false)
+      Writing.set_ctx(Ctx { ..ctx, replacing: None })
+      assign(if is_boxed(t) { "*(P *)&self->st[${i}]" } else { "self->st[${i}]" }, t, moved(t, v))
+      "0"
+    }
+  }
+}
+
+fn emit_interp(ty: Ty, parts: List<TExpr>) -> Str needs Writing {
+  let b = Writing.fresh("b")
+  Writing.line("Buf ${b} = {0}; buf_c(&${b}, \"\");")
+  for p in parts {
+    match p.kind {
+      KStr(s) => Writing.line("buf_add(&${b}, ${c_str(s)}, ${s.size()});")
+      _ => {
+        let v = emit_expr(p, false)
+        let t = actual(p.ty)
+        Writing.line("interp(&${b}, (I)${v}, ${type_desc(t)});")
+        drop_now(t, v)
+      }
+    }
+  }
+  hold(ty, "buf_str(&${b})")
+}
+
+fn emit_try(ty: Ty, call: TExpr, tail: Bool, at: Span) -> Str needs Writing {
+  // A failure passes through unchanged, so `f(..)?` in last place is still a call in last place.
+  match emit_call(call, tail) {
+    None => hold(ty, "0")
+    Some(c) => {
+      let r = Writing.fresh("r")
+      Writing.line("R ${r} = ${c};")
+      if Writing.ctx().is_test {
+        let desc = type_desc(failure_ty(call))
+        Writing.line("if (${r}.err) trap_value(\"this failed with\", ${r}.v, ${desc}, ${spot(at)});")
+      } else {
+        Writing.line("if (${r}.err) return ${r};")
+      }
+      hold(ty, "(${c_type(ty)})${r}.v")
+    }
+  }
+}
+
+fn emit_make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TExpr>, at: Span) -> Str needs Writing {
+  let atoms = emit_atoms(for f in fields with out = [] { out.push(f.value) })
+  let desc = type_desc(ty)
+  match ty {
+    TyNamed(name, targs) => {
+      let decl = must(Writing.program().types.lookup(name))
+      if base == None && fields == [] {
+        hold(ty, "(P)${desc}_${tag}")
+      } else {
+        let t = match base {
+          Some(b) => {
+            let from = emit_expr(b, false)
+            let t = hold(ty, "edit(take(&${from}))")
+            // The fields being replaced still hold the base's values.
+            let types = subst_all(decl.variants[0].fields, zip_types(decl.tparams, targs))
+            for f in fields { if is_boxed(types[f.index]) { Writing.line("rel((P)D(${t})->f[${f.index}]);") } }
+            t
+          }
+          None => hold(ty, "mkdata(${desc}, ${tag})")
+        }
+        for i in 0..fields.len() {
+          Writing.line("D(${t})->f[${fields[i].index}] = (I)${moved(atoms[i].ty, atoms[i].name)};")
+        }
+        match decl.invariant {
+          Some(inv) => {
+            let check = "inv_${desc.slice(1, desc.size())}(${t})"
+            Writing.line("if (!${check}) broken(${c_str(name)}, \"where\", ${quote(inv.cond.span)}, ${spot(at)});")
+          }
+          None => ()
+        }
+        t
+      }
+    }
+    _ => trap("only named types have variants")
+  }
+}
+
+fn emit_bin(ty: Ty, op: Str, a: TExpr, b: TExpr, at: Span) -> Str needs Writing {
+  if op == "&&" || op == "||" {
+    let x = emit_expr(a, false)
+    let t = hold(ty, x)
+    Writing.line("if (${if op == "&&" { "" } else { "!" }}${t}) {")
+    let y = emit_expr(b, false)
+    Writing.line("${t} = ${y};\n}")
+    t
+  } else {
+    let operand = actual(a.ty)
+    let x = emit_expr(a, false)
+    let y = emit_expr(b, false)
+    let t = hold(ty, match op {
+      "+" => "add(${x}, ${y}, ${spot(at)})"
+      "-" => "sub(${x}, ${y}, ${spot(at)})"
+      "*" => "mul(${x}, ${y}, ${spot(at)})"
+      "/" => "divi(${x}, ${y}, ${spot(at)})"
+      "%" => "modi(${x}, ${y}, ${spot(at)})"
+      "++" => "${if operand == TyStr { "cat_str" } else { "cat_list" }}(take(&${x}), take(&${y}))"
+      _ => compare(op, operand, x, y)
+    })
+    if ["==", "!=", "<", "<=", ">", ">="].contains(op) {
+      // Holding on to the operands would make the next edit of either one copy it.
+      drop_now(operand, x)
+      drop_now(operand, y)
+    }
+    t
+  }
+}
+
+fn compare(op: Str, t: Ty, a: Str, b: Str) -> Str needs Writing {
+  if !is_boxed(t) {
+    "(${a} ${op} ${b})"
+  } else if op == "==" || op == "!=" {
+    "(${if op == "!=" { "!" } else { "" }}same((I)${a}, (I)${b}, ${type_desc(t)}))"
+  } else {
+    "(cmp(${a}, ${b}) ${op} 0)"
+  }
+}
+
+fn emit_loop(ty: Ty, l: TLoop) -> Str needs Writing {
+  let from = emit_expr(l.iter, false)
+  let to = match l.end {
+    Some(e) => Some(emit_expr(e, false))
+    None => None
+  }
+  match l.acc {
+    Some(a) => {
+      let v = emit_expr(a.init, false)
+      declare_var("v${a.id}", ty, moved(actual(a.init.ty), v))
+    }
+    None => ()
+  }
+  let k = Writing.fresh("k")
+  match to {
+    Some(end) => Writing.line("for (I ${k} = ${from}; ${k} < ${end}; ${k}++) { tick(); I v${l.id} = ${k};")
+    None => {
+      Writing.line("for (I ${k} = 0; ${k} < L(${from})->len; ${k}++) { tick();")
+      match actual(l.iter.ty) {
+        TyList(item) => declare_var("v${l.id}", item, copied(item, "L(${from})->v[${k}]"))
+        _ => ()
+      }
+    }
+  }
+  let v = emit_expr(l.body, false)
+  match l.acc {
+    Some(a) => {
+      assign("v${a.id}", ty, moved(actual(l.body.ty), v))
+      Writing.line("}")
+      hold(ty, moved(ty, "v${a.id}"))
+    }
+    None => {
+      Writing.line("}")
+      "0"
+    }
+  }
+}
+
+fn emit_provide(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) -> Str needs Writing {
+  let words = for a in emit_atoms(args) with out = [] { out.push("(I)${moved(a.ty, a.name)}") }
+  let t = hold(ty, "0")
+  let inst = Writing.fresh("i")
+  let cur = "cur_${must(Writing.program().layers.lookup(name)).implements}"
+  Writing.line("{ I st_${inst}[] = {${or_zero(words)}};")
+  let fields = "ops_${name}, &${cur}, ${cur}, ${args.len()}, boxed_${name}, st_${inst}"
+  Writing.line("__attribute__((cleanup(leave))) Inst ${inst} = {${fields}};\n${cur} = &${inst};")
+  let ctx = Writing.ctx()
+  Writing.set_ctx(Ctx { ..ctx, provided: ctx.provided.push(Provision { by: name, inst }) })
+  emit_branch(body, t, false)
+  Writing.set_ctx(ctx)
+  Writing.line("}")
+  t
+}
+
+fn emit_assert(cond: TExpr, at: Span) -> Str needs Writing {
+  let text = quote(cond.span)
+  let compared = match cond.kind {
+    KBin(op, _, _) => ["==", "!=", "<", "<=", ">", ">="].contains(op)
+    _ => false
+  }
+  match cond.kind {
+    KBin(op, a, b) => if compared {
+      let t = actual(a.ty)
+      let x = emit_expr(a, false)
+      let y = emit_expr(b, false)
+      let ok = compare(op, t, x, y)
+      Writing.line("if (!${ok}) unequal(${text}, (I)${x}, (I)${y}, ${type_desc(t)}, ${spot(at)});")
+    }
+    _ => ()
+  }
+  if !compared {
+    let ok = emit_expr(cond, false)
+    Writing.line("if (!${ok}) broken(\"test\", \"assert\", ${text}, ${spot(at)});")
+  }
+  "0"
+}
+
+fn assign(slot: Str, t: Ty, value: Str) needs Writing {
+  Writing.line(if is_boxed(t) { "put(&${slot}, ${value});" } else { "${slot} = ${value};" })
+}
+
+fn emit_branch(e: TExpr, into: Str, tail: Bool) needs Writing {
+  let v = emit_expr(e, tail)
+  Writing.line("${into} = ${moved(actual(e.ty), v)};")
+}
+
+// Like `emit_expr`, for a value that is only looked at: a variable is used where it is.
+fn borrow(e: TExpr) -> Str needs Writing {
+  match e.kind {
+    KVar(id, _) => "v${id}"
+    _ => emit_expr(e, false)
+  }
+}
+
+// Whether nothing reads a borrowed value again.
+fn is_done_with(e: TExpr) -> Bool needs Writing {
+  match e.kind {
+    KVar(_, mention) => Writing.is_last(mention)
+    _ => true
+  }
+}
+
+fn drop_now(t: Ty, atom: Str) needs Writing {
+  if is_boxed(t) { Writing.line("drop(&${atom});") }
+}
+
+// Drops a borrowed value early if it can, so the parts copied out of it have one owner.
+fn release(e: TExpr, atom: Str) needs Writing {
+  if is_done_with(e) { drop_now(actual(e.ty), atom) }
+}
+
+fn failure_ty(call: TExpr) -> Ty needs Writing {
+  let p = Writing.program()
+  match call.kind {
+    KCall(name, targs, _) => {
+      let sig = must(p.sigs.lookup(name))
+      subst(must(sig.failure), zip_types(sig.tparams, actual_all(targs)))
+    }
+    KOp(name, op, _) => must(must(p.services.lookup(name))[op].sig.failure)
+    _ => trap("only calls fail")
+  }
+}
+
+// The C expression for a call, or `None` when it became a jump to the top of this function.
+fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
+  let p = Writing.program()
+  match e.kind {
+    KCall(name, open_targs, args) => {
+      let sig = must(p.sigs.lookup(name))
+      let targs = actual_all(open_targs)
+      let atoms = emit_atoms(args)
+      let values = for a in atoms with out = [] { out.push(moved(a.ty, a.name)) }
+      if sig.has_body {
+        let id = func_name(name, targs)
+        if must(p.funcs.lookup(name)).pre != [] {
+          let k = Writing.fresh("k")
+          let names = for a in atoms with out = [] { out.push(a.name) }
+          Writing.line("I ${k} = pre_${id}(${names.join(", ")});")
+          Writing.line("if (${k} >= 0) bad_call(${c_str(name)}, req_${id}[${k}], ${spot(e.span)});")
+        }
+        match Writing.ctx().own {
+          Some(own) => if tail && own.name == name && own.targs == targs {
+            jump_to_top(own, values)
+            None
+          } else {
+            Some("${id}(${values.join(", ")})")
+          }
+          None => Some("${id}(${values.join(", ")})")
+        }
+      } else {
+        let ret = type_desc(subst(sig.ret, zip_types(sig.tparams, targs)))
+        // The runtime takes a value of any type as a word.
+        let words = for i in 0..values.len() with out = [] {
+          match sig.params[i].ty {
+            TyParam(_) => out.push("(I)${values[i]}")
+            _ => out.push(values[i])
+          }
+        }
+        Some("rt_${name}(${words.push(ret).join(", ")})")
+      }
+    }
+    KOp(name, op, args) => {
+      let sig = must(p.services.lookup(name))[op].sig
+      let values = for a in emit_atoms(args) with out = ["cur_${name}"] { out.push(moved(a.ty, a.name)) }
+      let types = for p in sig.params with out = "" { out ++ ", ${c_type(p.ty)}" }
+      Some("((${c_return(sig, map())} (*)(Inst *${types}))cur_${name}->ops[${op}])(${values.join(", ")})")
+    }
+    _ => trap("only calls can be called")
+  }
+}
+
+fn jump_to_top(own: Own, values: List<Str>) needs Writing {
+  // Numbers may still be read from the parameters, so all of them are copied before any changes.
+  let next = for i in 0..values.len() with out = [] {
+    out.push(if is_boxed(own.params[i].ty) { values[i] } else { hold(own.params[i].ty, values[i]) })
+  }
+  for i in 0..next.len() { assign("v${own.params[i].id}", own.params[i].ty, next[i]) }
+  Writing.line("goto top;")
+}
+
+// ---- Patterns ----
+
+struct Bound { id: Int, ty: Ty, word: Str }
+struct Matching { tests: List<Str>, bound: List<Bound> }
+
+// Tests the arms in order. `owned` says the subject can be dropped once its parts are bound.
+fn emit_arms(cases: List<TArm>, subject: Str, owned: Bool, into: Str, tail: Bool) needs Writing {
+  for i in 0..cases.len() {
+    let m = match_pattern(cases[i].pat, subject, Matching { tests: [], bound: [] })
+    // The checker proved the arms cover everything, so the last one needs no test.
+    let test_text = if m.tests == [] || i + 1 == cases.len() { "1" } else { m.tests.join(" && ") }
+    Writing.line("${if i > 0 { "} else " } else { "" }}if (${test_text}) {")
+    for b in m.bound { declare_var("v${b.id}", b.ty, copied(b.ty, b.word)) }
+    if owned { Writing.line("drop(&${subject});") }
+    emit_branch(cases[i].body, into, tail)
+  }
+  Writing.line("}")
+}
+
+fn also(m: Matching, text: Str) -> Matching { Matching { ..m, tests: m.tests.push(text) } }
+
+fn match_pattern(p: TPat, value: Str, m: Matching) -> Matching needs Writing {
+  match p {
+    PAny => m
+    PBind(id, t) => Matching { ..m, bound: m.bound.push(Bound { id, ty: actual(t), word: value }) }
+    PInt(n) => {
+      Writing.note_int(n)
+      also(m, "${value} == INT64_C(${n})")
+    }
+    PBool(b) => also(m, "${value} == ${if b { 1 } else { 0 }}")
+    PStr(s) => {
+      let _ = text_const(s) // so the search tries it
+      also(m, "is_text((P)${value}, ${c_str(s)}, ${s.size()})")
+    }
+    PVariant(_, tag, args) => {
+      let start = also(m, "D(${value})->tag == ${tag}")
+      for i in 0..args.len() with m = start { match_pattern(args[i], "D(${value})->f[${i}]", m) }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+// A generic search tree. Nothing here is mutable, and nothing here frees memory by hand.
+
+enum Tree<T> {
+  Leaf,
+  Node(Tree<T>, T, Tree<T>),
+}
+
+fn insert(tree: Tree<Int>, x: Int) -> Tree<Int> {
+  match tree {
+    Leaf => Node(Leaf, x, Leaf)
+    Node(left, y, right) =>
+      if x < y { Node(left.insert(x), y, right) } else { Node(left, y, right.insert(x)) }
+  }
+}
+
+fn to_list<T>(tree: Tree<T>, after: List<T>) -> List<T> {
+  match tree {
+    Leaf => after
+    Node(left, x, right) => right.to_list(left.to_list(after).push(x))
+  }
+}
+
+fn is_sorted(xs: List<Int>) -> Bool {
+  for i in 1..xs.len() with sorted = true { sorted && xs[i - 1] <= xs[i] }
+}
+
+fn sort(xs: List<Int>) -> List<Int>
+  ensures is_sorted(result)
+  ensures result.len() == xs.len()
+{
+  let tree = for x in xs with tree = Leaf { tree.insert(x) }
+  tree.to_list([])
+}
+
+fn main() needs Console {
+  Console.print("${sort([5, 3, 9, 1, 3])}")
+}
+
+test "sorting twice changes nothing" (xs: List<Int>) {
+  assert sort(sort(xs)) == sort(xs)
+}

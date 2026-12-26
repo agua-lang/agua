@@ -1,0 +1,628 @@
+// Writes machine code, one piece at a time. A piece is a function or a constant. It says where it refers to other pieces,
+// and the linker fills those places in, so a piece does not depend on where anything ends up. `Machine` is what the code generator needs from a processor; a layer implements it for one.
+//
+// Registers have numbers from 0 to 7. Arguments arrive in them in order. A result is in 0, and 1 says whether it is a
+// failure. Nothing keeps its register across a call; what must survive is in a slot of the function's frame.
+
+enum Op { OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpCompare }
+enum Operand { Num(Int), InSlot(Int), Second } // a number, a slot or register 1
+
+// What a piece is, which is also its name.
+enum Key {
+  FuncKeyOf(Str, List<Ty>), // a function and its type arguments
+  PreKey(Str, List<Ty>), // the check of its `requires`
+  WhereKey(Ty), // the check of a type's `where`
+  LayerOpKey(Str, Int),
+  HostOpKey(Str, Int), // an operation of the runtime, called as a layer's operation
+  EntryKey,
+  ReleaseKey,
+  TextKey(Str),
+  TextsKey(List<Str>),
+  NothingKey(Ty), // the empty list of this type
+  TypeKey(Ty),
+  LayerOpsKey(Str),
+  HostOpsKey(Str),
+  PathsKey, // the program's files, for messages
+  PlaceKey, // the line where the referring piece starts, times 1024
+  ServiceKey(Str), // where the globals hold the layer that implements it now
+}
+
+// `width` is 0 for a jump, which counts from its own end, or the size of the address in bytes. ARM64 splits addresses
+// over instructions, in the ways that `a_fill` numbers below zero.
+struct Ref { at: Int, to: Key, add: Int, width: Int }
+struct Piece { bytes: Bytes, refs: List<Ref> }
+
+// Conditions are numbered in pairs, so flipping the lowest bit negates one.
+fn if_equal() -> Int { 4 }
+fn if_unequal() -> Int { 5 }
+fn if_less() -> Int { 12 }
+fn if_at_least() -> Int { 13 }
+fn if_at_most() -> Int { 14 }
+fn if_more() -> Int { 15 }
+
+service Machine {
+  fn new_label() -> Int
+  fn place_label(label: Int)
+  // The first instructions of a program: `limit` is how much stack it may use.
+  fn enter_program(globals: Int, limit: Int)
+  // Starts a function. With `overflow`, it jumps there when the stack is used up.
+  fn open_frame(overflow: Option<Key>)
+  // Sets the frame size of the function being written, in words.
+  fn close_frame(words: Int)
+  fn leave_frame()
+
+  fn number(reg: Int, n: Int)
+  fn address(reg: Int, of: Key, add: Int)
+  fn copy(to: Int, from: Int)
+  fn load_slot(reg: Int, slot: Int)
+  fn store_slot(slot: Int, reg: Int)
+  fn clear_slot(slot: Int)
+  fn slot_address(reg: Int, slot: Int)
+  // Arguments beyond the eighth are passed at the bottom of the caller's frame.
+  fn load_extra(reg: Int, i: Int)
+  fn store_extra(i: Int, reg: Int)
+  fn load_global(reg: Int, i: Int)
+  fn store_global(i: Int, reg: Int)
+  fn global_address(reg: Int, i: Int)
+  fn load_at(reg: Int, base: Int, offset: Int)
+  fn store_at(base: Int, offset: Int, reg: Int)
+  fn load_byte(offset: Int)
+  // Writes the lowest byte of register 1 to the address in 0.
+  fn store_byte(offset: Int)
+
+  // Register 0 with an operand. With a label, it jumps there on overflow.
+  fn apply(op: Op, by: Operand, overflow: Option<Int>)
+  fn negate(overflow: Option<Int>)
+  // Register 0 by 1.
+  fn divide(remainder: Bool)
+  fn shift(left: Bool)
+  fn shift_by(left: Bool, n: Int)
+  // Sets register 0 to whether the last comparison came out as `condition`.
+  fn truth(condition: Int)
+  fn jump(label: Int)
+  fn jump_if(condition: Int, label: Int)
+  // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
+  fn load_item(outside: Int, byte_wide: Bool)
+  fn load_service(reg: Int, name: Str)
+  fn store_service(name: Str, reg: Int)
+
+  fn call_piece(to: Key)
+  fn jump_piece(to: Key)
+  // Calls operation `op` of the layer in register 0.
+  fn call_op(op: Int)
+  // The system call with this number on x86-64, which register 0 holds too.
+  fn call_system(number: Int)
+  // Adds an owner to the value in register 0.
+  fn add_owner()
+  // The routine that takes an owner from the value in register 0, if there is one, and jumps to `free` at the last.
+  fn release_routine(free: Key)
+  fn finished() -> Piece
+}
+
+// ---- x86-64 ----
+
+// Registers as x86-64 numbers them. r11 is for use within one operation, and r15 holds the address of the globals.
+fn x_reg(reg: Int) -> Int {
+  match reg { 0 => 0, 1 => 1, 2 => 2, 3 => 6, 4 => 7, 5 => 8, 6 => 9, _ => 10 }
+}
+
+fn fits(n: Int, bits: Int) -> Bool {
+  let half = shift_left(1, bits - 1)
+  n >= -half && n < half
+}
+
+fn x_rex(reg: Int, base: Int) -> Int { 72 + reg / 8 * 4 + base / 8 }
+
+// An instruction whose operand is the memory at `base + offset`.
+fn x_mem(code: Bytes, op: Int, width: Int, reg: Int, base: Int, offset: Int) -> Bytes {
+  let started = code.push_bytes(x_rex(reg, base), 1).push_bytes(op, width)
+  let short = fits(offset, 8)
+  let bare = offset == 0 && base % 8 != 5
+  let mode = if bare { 0 } else if short { 64 } else { 128 }
+  let addressed = started.push_bytes(mode + reg % 8 * 8 + base % 8, 1)
+  let based = if base % 8 == 4 { addressed.push_bytes(36, 1) } else { addressed }
+  if bare { based } else { based.push_bytes(offset, if short { 1 } else { 4 }) }
+}
+
+fn x_regs(code: Bytes, op: Int, width: Int, reg: Int, other: Int) -> Bytes {
+  code.push_bytes(x_rex(reg, other), 1).push_bytes(op, width).push_bytes(192 + reg % 8 * 8 + other % 8, 1)
+}
+
+fn x_number(code: Bytes, reg: Int, n: Int) -> Bytes {
+  let wide = if reg > 7 { code.push_bytes(if n == 0 { 69 } else { 65 }, 1) } else { code }
+  if n == 0 {
+    wide.push_bytes(49, 1).push_bytes(192 + reg % 8 * 9, 1)
+  } else if n > 0 && n < 4294967296 {
+    wide.push_bytes(184 + reg % 8, 1).push_bytes(n, 4)
+  } else if fits(n, 32) {
+    code.push_bytes(72 + reg / 8, 1).push_bytes(199, 1).push_bytes(192 + reg % 8, 1).push_bytes(n, 4)
+  } else {
+    code.push_bytes(72 + reg / 8, 1).push_bytes(184 + reg % 8, 1).push_bytes(n, 8)
+  }
+}
+
+fn x_slot(slot: Int) -> Int { -8 * (slot + 1) }
+
+fn x_apply(code: Bytes, op: Op, by: Operand) -> Bytes {
+  // The number in the group of immediate instructions, and the opcode that takes a register or memory.
+  let group = match op { OpAdd => 0, OpOr => 1, OpAnd => 4, OpSub => 5, OpXor => 6, OpCompare => 7, OpMul => 0 }
+  let full = if op == OpMul { 44815 } else { group * 8 + 3 }
+  let width = if op == OpMul { 2 } else { 1 }
+  match by {
+    Second => x_regs(code, full, width, 0, 1)
+    InSlot(slot) => x_mem(code, full, width, 0, 5, x_slot(slot))
+    Num(n) => {
+      if !fits(n, 32) {
+        x_regs(x_number(code, 11, n), full, width, 0, 11)
+      } else if op == OpMul {
+        code.push_bytes(if fits(n, 8) { 12610376 } else { 12609864 }, 3).push_bytes(n, if fits(n, 8) { 1 } else { 4 })
+      } else if op == OpCompare && n == 0 {
+        x_regs(code, 133, 1, 0, 0)
+      } else {
+        let short = fits(n, 8)
+        let started = code.push_bytes(72, 1).push_bytes(if short { 131 } else { 129 }, 1)
+        started.push_bytes(192 + group * 8, 1).push_bytes(n, if short { 1 } else { 4 })
+      }
+    }
+  }
+}
+
+// `fixes` holds the places of jumps and the labels they go to, one word each.
+layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) for Machine {
+  fn new_label() -> Int {
+    become labels = labels.push(-1)
+    labels.len() - 1
+  }
+  fn place_label(label: Int) { become labels = labels.set(label, code.byte_count()) }
+  fn enter_program(globals: Int, limit: Int) {
+    become code = x_number(code, 15, globals)
+    become code = x_mem(code, 137, 1, 4, 15, 8)
+    become code = x_mem(code, 141, 1, 0, 4, -limit)
+    become code = x_mem(code, 137, 1, 0, 15, 0)
+  }
+  fn open_frame(overflow: Option<Key>) {
+    // push rbp; mov rbp, rsp; sub rsp, ..
+    become code = code.push_bytes(3850979413, 4).push_bytes(15499592, 3)
+    become frame = code.byte_count()
+    become code = code.push_bytes(0, 4)
+    match overflow {
+      Some(label) => {
+        become code = x_mem(code, 59, 1, 4, 15, 0).push_bytes(33295, 2).push_bytes(0, 4)
+        become refs = refs.push(Ref { at: code.byte_count() - 4, to: label, add: 0, width: 0 })
+      }
+      None => ()
+    }
+  }
+  fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
+  fn leave_frame() { become code = code.push_bytes(50121, 2) }
+
+  fn number(reg: Int, n: Int) { become code = x_number(code, x_reg(reg), n) }
+  fn address(reg: Int, of: Key, add: Int) {
+    let r = x_reg(reg)
+    if r > 7 { become code = code.push_bytes(65, 1) }
+    become code = code.push_bytes(184 + r % 8, 1).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: of, add, width: 4 })
+  }
+  fn copy(to: Int, from: Int) { become code = x_regs(code, 139, 1, x_reg(to), x_reg(from)) }
+  fn load_slot(reg: Int, slot: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 5, x_slot(slot)) }
+  fn store_slot(slot: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 5, x_slot(slot)) }
+  fn clear_slot(slot: Int) { become code = x_mem(code, 131, 1, 4, 5, x_slot(slot)).push_bytes(0, 1) }
+  fn slot_address(reg: Int, slot: Int) { become code = x_mem(code, 141, 1, x_reg(reg), 5, x_slot(slot)) }
+  fn load_extra(reg: Int, i: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 5, 16 + 8 * i) }
+  fn store_extra(i: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 4, 8 * i) }
+  fn load_global(reg: Int, i: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 15, 8 * i) }
+  fn store_global(i: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 15, 8 * i) }
+  fn global_address(reg: Int, i: Int) { become code = x_mem(code, 141, 1, x_reg(reg), 15, 8 * i) }
+  fn load_at(reg: Int, base: Int, offset: Int) {
+    become code = x_mem(code, 139, 1, x_reg(reg), x_reg(base), offset)
+  }
+  fn store_at(base: Int, offset: Int, reg: Int) {
+    become code = x_mem(code, 137, 1, x_reg(reg), x_reg(base), offset)
+  }
+  fn load_byte(offset: Int) { become code = x_mem(code, 46607, 2, 0, 0, offset) }
+  fn store_byte(offset: Int) { become code = x_mem(code, 136, 1, 1, 0, offset) }
+
+  fn apply(op: Op, by: Operand, overflow: Option<Int>) {
+    become code = x_apply(code, op, by)
+    match overflow {
+      Some(label) => {
+        become code = code.push_bytes(32783, 2).push_bytes(0, 4)
+        become fixes = fixes.push(code.byte_count() - 4).push(label)
+      }
+      None => ()
+    }
+  }
+  fn negate(overflow: Option<Int>) {
+    become code = code.push_bytes(14219080, 3)
+    match overflow {
+      Some(label) => {
+        become code = code.push_bytes(32783, 2).push_bytes(0, 4)
+        become fixes = fixes.push(code.byte_count() - 4).push(label)
+      }
+      None => ()
+    }
+  }
+  fn divide(remainder: Bool) {
+    // cqo; idiv rcx; mov rax, rdx
+    become code = code.push_bytes(39240, 2).push_bytes(16381768, 3)
+    if remainder { become code = x_regs(code, 139, 1, 0, 2) }
+  }
+  fn shift(left: Bool) { become code = code.push_bytes(if left { 14734152 } else { 15258440 }, 3) }
+  fn shift_by(left: Bool, n: Int) {
+    become code = code.push_bytes(if left { 14729544 } else { 15253832 }, 3).push_bytes(n, 1)
+  }
+  fn truth(condition: Int) {
+    // setcc al; movzx eax, al
+    become code = code.push_bytes(15, 1).push_bytes(144 + condition, 1).push_bytes(192, 1).push_bytes(12629519, 3)
+  }
+  fn jump(label: Int) {
+    become code = code.push_bytes(233, 1).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(label)
+  }
+  fn jump_if(condition: Int, label: Int) {
+    become code = code.push_bytes(15, 1).push_bytes(128 + condition, 1).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(label)
+  }
+  fn load_item(outside: Int, byte_wide: Bool) {
+    // cmp rcx, [rax + 16]; jae ..; then mov rax, [rax + rcx * 8 + 32] or movzx rax, byte [rax + rcx + 32]
+    become code = x_mem(code, 59, 1, 1, 0, 16).push_bytes(33551, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(outside)
+    become code = if byte_wide { code.push_bytes(35219884609352, 6) } else { code.push_bytes(140798888776, 5) }
+  }
+  fn load_service(reg: Int, name: Str) {
+    become code = x_mem(code, 139, 1, x_reg(reg), 15, 1048576)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: ServiceKey(name), add: 0, width: 4 })
+  }
+  fn store_service(name: Str, reg: Int) {
+    become code = x_mem(code, 137, 1, x_reg(reg), 15, 1048576)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: ServiceKey(name), add: 0, width: 4 })
+  }
+
+  fn call_piece(to: Key) {
+    become code = code.push_bytes(232, 1).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
+  }
+  fn jump_piece(to: Key) {
+    become code = code.push_bytes(233, 1).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
+  }
+  fn call_op(op: Int) {
+    // mov r11, [rax]; call [r11 + ..]
+    become code = x_mem(code, 139, 1, 11, 0, 0).push_bytes(65, 1).push_bytes(255, 1).push_bytes(147, 1).push_bytes(8 * op, 4)
+  }
+  fn call_system(number: Int) {
+    // The kernel wants the number in rax and the arguments in rdi, rsi, rdx, r10, r8 and r9.
+    become code = x_regs(code, 139, 1, 10, 7)
+    become code = x_regs(code, 139, 1, 7, 1)
+    become code = x_regs(code, 135, 1, 2, 6).push_bytes(1295, 2)
+  }
+  fn add_owner() {
+    // cmp qword [rax], 0; jle +3; inc qword [rax]
+    become code = code.push_bytes(3703624, 4).push_bytes(894, 2).push_bytes(65352, 3)
+  }
+  fn release_routine(free: Key) {
+    // test rax, rax; je end; cmp qword [rax], 1; jl end; je free; dec qword [rax]; end: ret
+    become code = code.push_bytes(12617032, 3).push_bytes(3956, 2).push_bytes(20480840, 4).push_bytes(2428, 2)
+    become code = code.push_bytes(33807, 2).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: free, add: 0, width: 0 })
+    become code = code.push_bytes(589640, 3).push_bytes(195, 1)
+  }
+
+  fn finished() -> Piece {
+    let bytes = for i in 0..fixes.len() / 2 with out = code {
+      let at = fixes[2 * i]
+      out.set_bytes(at, labels[fixes[2 * i + 1]] - at - 4, 4)
+    }
+    Piece { bytes, refs }
+  }
+}
+
+// ---- ARM64 ----
+
+// Registers 0 to 7 have the same numbers. 16 and 17 are for use within one operation, 28 holds the address of the
+// globals, 29 the frame, 30 the way back, and 31 is the stack pointer or zero.
+
+fn a_word(code: Bytes, instruction: Int) -> Bytes { code.push_bytes(instruction, 4) }
+
+fn a_regs(code: Bytes, op: Int, to: Int, a: Int, b: Int) -> Bytes { a_word(code, op + b * 65536 + a * 32 + to) }
+
+fn a_number(code: Bytes, reg: Int, n: Int) -> Bytes {
+  if n < 0 && n >= -65536 {
+    a_word(code, 2457862144 + (-1 - n) * 32 + reg)
+  } else {
+    let start = a_word(code, 3531603968 + bit_and(n, 65535) * 32 + reg)
+    for i in 1..4 with out = start {
+      let part = bit_and(shift_right(n, 16 * i), 65535)
+      if part == 0 { out } else { a_word(out, 4068474880 + i * 2097152 + part * 32 + reg) }
+    }
+  }
+}
+
+// to = from + n, where `from` may be the stack pointer.
+fn a_add(code: Bytes, to: Int, from: Int, n: Int) -> Bytes {
+  let size = if n < 0 { -n } else { n }
+  let op = if n < 0 { 3506438144 } else { 2432696320 }
+  if size < 4096 {
+    a_word(code, op + size * 1024 + from * 32 + to)
+  } else {
+    // The upper 12 bits, then the lower ones.
+    let high = a_word(code, op + 4194304 + size / 4096 * 1024 + from * 32 + to)
+    if size % 4096 == 0 { high } else { a_word(high, op + size % 4096 * 1024 + to * 32 + to) }
+  }
+}
+
+// Loads or stores the word at `base + offset`.
+fn a_mem(code: Bytes, load: Bool, reg: Int, base: Int, offset: Int) -> Bytes {
+  let op = if load { 4194304 } else { 0 }
+  if offset >= 0 && offset < 32768 && offset % 8 == 0 {
+    a_word(code, 4177526784 + op + offset / 8 * 1024 + base * 32 + reg)
+  } else if offset >= -256 && offset < 256 {
+    a_word(code, 4160749568 + op + bit_and(offset, 511) * 4096 + base * 32 + reg)
+  } else {
+    a_word(a_add(code, 17, base, offset), 4177526784 + op + 17 * 32 + reg)
+  }
+}
+
+fn a_condition(condition: Int) -> Int {
+  match condition { 4 => 0, 5 => 1, 12 => 11, 13 => 10, 14 => 13, _ => 12 }
+}
+
+// The number of a system call, given the one x86-64 uses.
+fn a_system(n: Int) -> Int {
+  match n {
+    0 => 63
+    1 => 64
+    3 => 57
+    9 => 222
+    16 => 29
+    56 => 220
+    59 => 221
+    61 => 260
+    217 => 61
+    228 => 113
+    231 => 94
+    257 => 56
+    258 => 34
+    263 => 35
+    268 => 53
+    318 => 278
+    _ => trap("system call ${n} has no number on ARM64")
+  }
+}
+
+// Completes an instruction: -1 is a jump, -2 a pair that loads an address, -3 an access to a global and -4 a jump with a
+// condition.
+fn a_fill(code: Bytes, at: Int, width: Int, distance: Int, target: Int) -> Bytes {
+  if width == -1 {
+    a_merge(code, at, bit_and(distance / 4, 67108863))
+  } else if width == -2 {
+    a_merge(a_merge(code, at, bit_and(target, 65535) * 32), at + 4, bit_and(shift_right(target, 16), 65535) * 32)
+  } else if width == -3 {
+    a_merge(code, at, target / 8 * 1024)
+  } else {
+    a_merge(code, at, bit_and(distance / 4, 524287) * 32)
+  }
+}
+
+fn a_merge(code: Bytes, at: Int, bits: Int) -> Bytes {
+  let old = for i in 0..4 with n = 0 { n + shift_left(code.byte_at(at + i), 8 * i) }
+  code.set_bytes(at, bit_or(old, bits), 4)
+}
+
+layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) for Machine {
+  fn new_label() -> Int {
+    become labels = labels.push(-1)
+    labels.len() - 1
+  }
+  fn place_label(label: Int) { become labels = labels.set(label, code.byte_count()) }
+  fn enter_program(globals: Int, limit: Int) {
+    become code = a_add(a_number(code, 28, globals), 17, 31, 0)
+    become code = a_mem(code, false, 17, 28, 8)
+    become code = a_mem(a_add(code, 17, 17, -limit), false, 17, 28, 0)
+  }
+  fn open_frame(overflow: Option<Key>) {
+    // stp x29, x30, [sp, -16]!; mov x29, sp; mov x16, ..; sub sp, sp, x16
+    become code = a_word(a_word(code, 2847898621), 2432697341)
+    become frame = code.byte_count()
+    become code = a_word(a_word(code, 3531603984), 3408946175)
+    match overflow {
+      Some(label) => {
+        // ldr x16, [x28]; cmp sp, x16; b.hs +8; b ..
+        become code = a_word(a_word(a_mem(code, true, 16, 28, 0), 3945817087), 1409286210)
+        become refs = refs.push(Ref { at: code.byte_count(), to: label, add: 0, width: -1 })
+        become code = a_word(code, 335544320)
+      }
+      None => ()
+    }
+  }
+  fn close_frame(words: Int) {
+    let size = (words + 1) / 2 * 16
+    if size > 65535 { trap("this function needs too many variables for ARM64") }
+    become code = code.set_bytes(frame, 3531603984 + size * 32, 4)
+  }
+  // mov sp, x29; ldp x29, x30, [sp], 16; ret
+  fn leave_frame() { become code = a_word(a_word(a_word(code, 2432697279), 2831252477), 3596551104) }
+
+  fn number(reg: Int, n: Int) { become code = a_number(code, reg, n) }
+  fn address(reg: Int, of: Key, add: Int) {
+    become refs = refs.push(Ref { at: code.byte_count(), to: of, add, width: -2 })
+    become code = a_word(a_word(code, 3531603968 + reg), 4070572032 + reg)
+  }
+  fn copy(to: Int, from: Int) { become code = a_regs(code, 2852126720, to, 31, from) }
+  fn load_slot(reg: Int, slot: Int) { become code = a_mem(code, true, reg, 29, -8 * (slot + 1)) }
+  fn store_slot(slot: Int, reg: Int) { become code = a_mem(code, false, reg, 29, -8 * (slot + 1)) }
+  fn clear_slot(slot: Int) { become code = a_mem(code, false, 31, 29, -8 * (slot + 1)) }
+  fn slot_address(reg: Int, slot: Int) { become code = a_add(code, reg, 29, -8 * (slot + 1)) }
+  fn load_extra(reg: Int, i: Int) { become code = a_mem(code, true, reg, 29, 16 + 8 * i) }
+  fn store_extra(i: Int, reg: Int) { become code = a_mem(code, false, reg, 31, 8 * i) }
+  fn load_global(reg: Int, i: Int) { become code = a_mem(code, true, reg, 28, 8 * i) }
+  fn store_global(i: Int, reg: Int) { become code = a_mem(code, false, reg, 28, 8 * i) }
+  fn global_address(reg: Int, i: Int) { become code = a_add(code, reg, 28, 8 * i) }
+  fn load_at(reg: Int, base: Int, offset: Int) { become code = a_mem(code, true, reg, base, offset) }
+  fn store_at(base: Int, offset: Int, reg: Int) { become code = a_mem(code, false, reg, base, offset) }
+  fn load_byte(offset: Int) {
+    let direct = offset >= 0 && offset < 4096
+    if !direct { become code = a_add(code, 0, 0, offset) }
+    become code = a_word(code, 960495616 + (if direct { offset } else { 0 }) * 1024)
+  }
+  fn store_byte(offset: Int) {
+    let direct = offset >= 0 && offset < 4096
+    if !direct { become code = a_add(code, 0, 0, offset) }
+    become code = a_word(code, 956301313 + (if direct { offset } else { 0 }) * 1024)
+  }
+
+  fn apply(op: Op, by: Operand, overflow: Option<Int>) {
+    let small = match by {
+      Num(n) => (op == OpAdd || op == OpSub || op == OpCompare) && n > -4096 && n < 4096
+      _ => false
+    }
+    let other = if by == Second { 1 } else { 17 }
+    match by {
+      Num(n) => if !small { become code = a_number(code, 17, n) }
+      InSlot(slot) => { become code = a_mem(code, true, 17, 29, -8 * (slot + 1)) }
+      Second => ()
+    }
+    match op {
+      OpMul => {
+        // smulh x16, x0, ..; mul x0, x0, ..; cmp x16, x0, asr 63
+        if overflow != None { become code = a_regs(code, 2604694528, 16, 0, other) }
+        become code = a_regs(code, 2600500224, 0, 0, other)
+        if overflow != None { become code = a_regs(code, 3951098880, 31, 16, 0) }
+      }
+      OpAnd => { become code = a_regs(code, 2315255808, 0, 0, other) }
+      OpOr => { become code = a_regs(code, 2852126720, 0, 0, other) }
+      OpXor => { become code = a_regs(code, 3388997632, 0, 0, other) }
+      _ => {
+        // These set the flags, so an overflow shows. The result of a comparison is not kept.
+        let to = if op == OpCompare { 31 } else { 0 }
+        match by {
+          Num(n) => if small {
+            let subtract = (op == OpAdd) == (n < 0)
+            let size = if n < 0 { -n } else { n }
+            become code = a_word(code, (if subtract { 4043309056 } else { 2969567232 }) + size * 1024 + to)
+          } else {
+            become code = a_regs(code, if op == OpAdd { 2868903936 } else { 3942645760 }, to, 0, other)
+          }
+          _ => { become code = a_regs(code, if op == OpAdd { 2868903936 } else { 3942645760 }, to, 0, other) }
+        }
+      }
+    }
+    match overflow {
+      Some(label) => {
+        become fixes = fixes.push(code.byte_count()).push(label)
+        become code = a_word(code, 1409286144 + (if op == OpMul { 1 } else { 6 }))
+      }
+      None => ()
+    }
+  }
+  fn negate(overflow: Option<Int>) {
+    become code = a_word(code, 3942646752)
+    match overflow {
+      Some(label) => {
+        become fixes = fixes.push(code.byte_count()).push(label)
+        become code = a_word(code, 1409286150)
+      }
+      None => ()
+    }
+  }
+  fn divide(remainder: Bool) {
+    // sdiv x16, x0, x1; msub x0, x16, x1, x0
+    become code = a_regs(code, 2596277248, 16, 0, 1)
+    become code = if remainder { a_regs(code, 2600501248, 0, 16, 1) } else { a_regs(code, 2852126720, 0, 31, 16) }
+  }
+  fn shift(left: Bool) { become code = a_regs(code, if left { 2596282368 } else { 2596283392 }, 0, 0, 1) }
+  fn shift_by(left: Bool, n: Int) {
+    let bits = if left { (64 - n) % 64 * 65536 + (63 - n) * 1024 } else { n * 65536 + 63 * 1024 }
+    become code = a_word(code, 3544186880 + bits)
+  }
+  fn truth(condition: Int) {
+    become code = a_word(code, 2594113504 + bit_xor(a_condition(condition), 1) * 4096)
+  }
+  fn jump(label: Int) {
+    become fixes = fixes.push(code.byte_count()).push(label)
+    become code = a_word(code, 335544320)
+  }
+  fn jump_if(condition: Int, label: Int) {
+    become fixes = fixes.push(code.byte_count()).push(label)
+    become code = a_word(code, 1409286144 + a_condition(condition))
+  }
+  fn load_item(outside: Int, byte_wide: Bool) {
+    // ldr x16, [x0, 16]; cmp x1, x16; b.hs ..; then the item at x0 + x1 * 8 + 32, or the byte at x0 + x1 + 32
+    become code = a_regs(a_mem(code, true, 16, 0, 16), 3942645760, 31, 1, 16)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    become code = a_regs(a_word(code, 1409286146), if byte_wide { 2332033024 } else { 2332036096 }, 16, 0, 1)
+    become code = if byte_wide { a_word(code, 960495616 + 32 * 1024 + 16 * 32) } else { a_mem(code, true, 0, 16, 32) }
+  }
+  fn load_service(reg: Int, name: Str) {
+    become refs = refs.push(Ref { at: code.byte_count(), to: ServiceKey(name), add: 0, width: -3 })
+    become code = a_mem(code, true, reg, 28, 0)
+  }
+  fn store_service(name: Str, reg: Int) {
+    become refs = refs.push(Ref { at: code.byte_count(), to: ServiceKey(name), add: 0, width: -3 })
+    become code = a_mem(code, false, reg, 28, 0)
+  }
+
+  fn call_piece(to: Key) {
+    become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
+    become code = a_word(code, 2483027968)
+  }
+  fn jump_piece(to: Key) {
+    become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
+    become code = a_word(code, 335544320)
+  }
+  fn call_op(op: Int) {
+    become code = a_word(a_mem(a_mem(code, true, 16, 0, 0), true, 16, 16, 8 * op), 3594453504)
+  }
+  fn call_system(number: Int) {
+    // The kernel wants the number in x8 and the arguments from x0 on.
+    let moved = for i in 0..6 with out = a_number(code, 8, a_system(number)) { a_regs(out, 2852126720, i, 31, i + 1) }
+    become code = a_word(moved, 3556769793)
+  }
+  fn add_owner() {
+    // ldr x16, [x0]; cmp x16, 0; b.le +12; add x16, x16, 1; str x16, [x0]
+    become code = a_word(a_word(a_mem(code, true, 16, 0, 0), 4043309599), 1409286253)
+    become code = a_mem(a_add(code, 16, 16, 1), false, 16, 0, 0)
+  }
+  fn release_routine(free: Key) {
+    // cbz x0, end; ldr x16, [x0]; cmp x16, 1; b.lt end; b.ne +8; b free; sub x16, x16, 1; str x16, [x0]; end: ret
+    become code = a_word(a_mem(a_word(code, 3019899136), true, 16, 0, 0), 4043310623)
+    become code = a_word(a_word(code, 1409286315), 1409286209)
+    become refs = refs.push(Ref { at: code.byte_count(), to: free, add: 0, width: -1 })
+    become code = a_word(a_mem(a_add(a_word(code, 335544320), 16, 16, -1), false, 16, 0, 0), 3596551104)
+  }
+
+  fn finished() -> Piece {
+    let bytes = for i in 0..fixes.len() / 2 with out = code {
+      let at = fixes[2 * i]
+      // The upper byte tells a plain jump from one with a condition.
+      let plain = out.byte_at(at + 3) == 20
+      a_fill(out, at, if plain { -1 } else { -4 }, labels[fixes[2 * i + 1]] - at, 0)
+    }
+    Piece { bytes, refs }
+  }
+}
+
+// ---- ELF, the format of Linux executables ----
+
+fn image_start() -> Int { 4194304 }
+fn elf_size() -> Int { 232 }
+fn globals_start() -> Int { 1073741824 }
+
+// The file is mapped as it is: these headers, the constants, then the code. Constants are never written to. The globals
+// start out as zeros and take no space in the file.
+fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
+  let size = elf_size() + data.byte_count() + code.byte_count()
+  let entry = image_start() + elf_size() + data.byte_count()
+  let ident = empty_bytes().push_bytes(282584257676671, 8).push_bytes(0, 8)
+  let kind = ident.push_bytes(2, 2).push_bytes(processor, 2).push_bytes(1, 4).push_bytes(entry, 8).push_bytes(64, 8)
+  let head = kind.push_bytes(0, 8).push_bytes(0, 4).push_bytes(64, 2).push_bytes(56, 2).push_bytes(3, 2).push_bytes(0, 6)
+  // Readable and executable; readable and writable; and a stack that cannot be executed.
+  let one = elf_segment(head, 1, 5, image_start(), size, size, 65536)
+  let two = elf_segment(one, 1, 6, globals_start(), 0, globals_size, 65536)
+  elf_segment(two, 1685382481, 6, 0, 0, 0, 16).push_all(data).push_all(code)
+}
+
+fn elf_segment(b: Bytes, kind: Int, access: Int, at: Int, in_file: Int, in_memory: Int, align: Int) -> Bytes {
+  let start = b.push_bytes(kind, 4).push_bytes(access, 4).push_bytes(0, 8).push_bytes(at, 8).push_bytes(at, 8)
+  start.push_bytes(in_file, 8).push_bytes(in_memory, 8).push_bytes(align, 8)
+}

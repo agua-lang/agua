@@ -1,0 +1,129 @@
+// Source text, positions in it, and the errors that point at them.
+
+// Byte offsets into the whole program, so a span also says which file it is in.
+struct Span { start: Int, end: Int } where start <= end
+
+struct Diag { code: Str, msg: Str, span: Span, help: Option<Str> }
+
+struct File { path: Str, start: Int }
+
+// All the text of a program: its files, then the prelude.
+struct Source {
+  files: List<File>,
+  user: Int, // where the prelude starts
+  runtime: Int, // where the runtime of native programs starts, or the end
+  text: Str,
+  lines: List<Int>, // where each line starts
+}
+
+struct Place { path: Str, line: Int, column: Int }
+
+fn oops(code: Str, span: Span, msg: Str) -> Diag {
+  Diag { code, msg, span, help: None }
+}
+
+fn oops_help(code: Str, span: Span, msg: Str, help: Str) -> Diag {
+  Diag { code, msg, span, help: Some(help) }
+}
+
+fn span(start: Int, end: Int) -> Span
+  requires start <= end
+{
+  Span { start, end }
+}
+
+fn until(a: Span, b: Span) -> Span
+  requires a.start <= b.end
+{
+  Span { start: a.start, end: b.end }
+}
+
+// The offsets that start a line, after `lines`.
+fn line_starts(text: Str, i: Int, lines: List<Int>) -> List<Int> {
+  if i == text.size() {
+    lines
+  } else {
+    line_starts(text, i + 1, if text.byte(i) == 10 { lines.push(i + 1) } else { lines })
+  }
+}
+
+// The number of the last line that starts at or before `at`.
+fn line_at(lines: List<Int>, at: Int) -> Int {
+  line_between(lines, at, 0, lines.len())
+}
+
+fn line_between(lines: List<Int>, at: Int, low: Int, high: Int) -> Int {
+  let middle = (low + high) / 2
+  if high - low <= 1 {
+    low
+  } else if lines[middle] <= at {
+    line_between(lines, at, middle, high)
+  } else {
+    line_between(lines, at, low, middle)
+  }
+}
+
+fn place(source: Source, at: Int) -> Place {
+  let file = for f in source.files with found = source.files[0] { if f.start <= at { f } else { found } }
+  let line = line_at(source.lines, at)
+  Place {
+    path: file.path,
+    line: line - line_at(source.lines, file.start) + 1,
+    column: source.text.slice(source.lines[line], at).chars().len() + 1,
+  }
+}
+
+fn line_end(text: Str, i: Int) -> Int {
+  if i == text.size() || text.byte(i) == 10 { i } else { line_end(text, i + 1) }
+}
+
+fn repeated(s: Str, times: Int) -> Str {
+  for i in 0..times with out = "" { out ++ s }
+}
+
+fn render(d: Diag, source: Source) -> Str {
+  let at = d.span.start
+  let p = place(source, at)
+  let start = source.lines[line_at(source.lines, at)]
+  let line = source.text.slice(start, line_end(source.text, start))
+  let gutter = repeated(" ", "${p.line}".size())
+  let end = line_end(source.text, at)
+  let marked = source.text.slice(at, if d.span.end < end { d.span.end } else { end }).chars().len()
+  let head = "error[${d.code}]: ${d.msg}\n${gutter}--> ${p.path}:${p.line}:${p.column}\n${gutter} |\n${p.line} | ${line}"
+  let marks = repeated(" ", p.column - 1) ++ repeated("^", if marked > 1 { marked } else { 1 })
+  let help = match d.help {
+    Some(h) => "\n${gutter} = help: ${h}"
+    None => ""
+  }
+  "${head}\n${gutter} | ${marks}${help}"
+}
+
+fn sort_strs(xs: List<Str>) -> List<Str>
+  ensures result.len() == xs.len()
+{
+  for x in xs with out = [] { insert_str(out, x) }
+}
+
+fn insert_str(sorted: List<Str>, x: Str) -> List<Str> {
+  for i in 0..sorted.len() with out = sorted.push(x) {
+    if out[i] > x {
+      let last = out.len() - 1
+      let moved = out[last]
+      out.set(last, out[i]).set(i, moved)
+    } else {
+      out
+    }
+  }
+}
+
+test "sorting" {
+  assert sort_strs(["b", "a", "c", "a"]) == ["a", "a", "b", "c"]
+}
+
+test "a position names its file, line and column" {
+  let text = "one\ntwo\nthrée x\n"
+  let files = [File { path: "a", start: 0 }, File { path: "b", start: 4 }]
+  let source = Source { files, user: text.size(), runtime: text.size(), text, lines: line_starts(text, 0, [0]) }
+  assert place(source, 1) == Place { path: "a", line: 1, column: 2 }
+  assert place(source, 15) == Place { path: "b", line: 2, column: 7 }
+}

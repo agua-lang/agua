@@ -1,0 +1,208 @@
+// The typed tree: what the checker produces and the emitter reads.
+
+enum Ty {
+  TyInt,
+  TyBool,
+  TyStr,
+  TyUnit,
+  TyNever, // of an expression that never finishes, such as `fail`
+  TyList(Ty),
+  TyNamed(Str, List<Ty>),
+  TyParam(Str),
+  TyVar(Int), // not known yet
+}
+
+struct TExpr { ty: Ty, span: Span, kind: TKind }
+
+enum TKind {
+  KInt(Int),
+  KBool(Bool),
+  KUnit,
+  KStr(Str),
+  KInterp(List<TExpr>),
+  // The variable, and a number for this mention of it, which `last_uses` refers to.
+  KVar(Int, Int),
+  KState(Int),
+  KLayerState(Str, Int),
+  KCall(Str, List<Ty>, List<TExpr>),
+  KOp(Str, Int, List<TExpr>),
+  // A struct or enum value: the variant, its fields, and where the missing fields come from.
+  KMake(Int, List<TField>, Option<TExpr>),
+  KField(TExpr, Int),
+  // Index first, then list: the order they are evaluated in.
+  KIndex(TExpr, TExpr),
+  KList(List<TExpr>),
+  KBin(Str, TExpr, TExpr),
+  KNot(TExpr),
+  KNeg(TExpr),
+  KIf(TExpr, TExpr, Option<TExpr>),
+  KMatch(TExpr, List<TArm>),
+  KBlock(List<TExpr>),
+  KLet(Int, TExpr),
+  KLoop(TLoop),
+  KTry(TExpr),
+  KCatch(TExpr, List<TArm>),
+  KFail(TExpr),
+  KProvide(Str, List<TExpr>, TExpr),
+  KAssert(TExpr),
+  KBecome(Int, TExpr),
+}
+
+struct TField { index: Int, value: TExpr }
+struct TArm { pat: TPat, body: TExpr }
+struct TLoop { id: Int, iter: TExpr, end: Option<TExpr>, acc: Option<TAcc>, body: TExpr }
+struct TAcc { id: Int, init: TExpr }
+
+enum TPat { PAny, PBind(Int, Ty), PInt(Int), PBool(Bool), PStr(Str), PVariant(Str, Int, List<TPat>) }
+
+struct TypedName { name: Str, ty: Ty }
+
+struct Variant { name: Str, fields: List<Ty> }
+
+// A struct is an enum with one variant whose fields have names.
+struct TypeDecl { tparams: List<Str>, variants: List<Variant>, field_names: Option<List<Str>>, invariant: Option<Invariant> }
+
+// The `where` clause, and the variables its fields are bound to.
+struct Invariant { ids: List<Int>, cond: TExpr }
+
+struct Sig {
+  tparams: List<Str>,
+  params: List<TypedName>,
+  ret: Ty,
+  uses: List<Str>,
+  failure: Option<Ty>,
+  has_body: Bool,
+  span: Span,
+}
+
+struct Operation { name: Str, sig: Sig }
+
+struct TFunc { sig: Sig, params: List<Int>, result: Int, pre: List<TExpr>, post: List<TExpr>, body: TExpr }
+
+// `ops` are in the order the service declares them.
+struct Layer { implements: Str, state: List<TypedName>, ops: List<TFunc> }
+
+struct TTest { name: Str, span: Span, params: List<TInput>, body: TExpr }
+struct TInput { id: Int, ty: Ty }
+
+struct Program {
+  types: Map<Str, TypeDecl>,
+  sigs: Map<Str, Sig>,
+  funcs: Map<Str, TFunc>,
+  services: Map<Str, List<Operation>>,
+  layers: Map<Str, Layer>,
+  tests: List<TTest>,
+  vars: List<Option<Ty>>, // what each `TyVar` turned out to be
+}
+
+// Services that `main` may need, because the runtime implements them.
+fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process"] }
+
+fn must<T>(found: Option<T>) -> T {
+  match found {
+    Some(x) => x
+    None => trap("the compiler lost track of a name")
+  }
+}
+
+fn is_some<T>(x: Option<T>) -> Bool { x != None }
+
+fn type_text(t: Ty) -> Str {
+  match t {
+    TyInt => "Int"
+    TyBool => "Bool"
+    TyStr => "Str"
+    TyUnit => "Unit"
+    TyNever => "Never"
+    TyList(e) => "List<${type_text(e)}>"
+    TyParam(p) => p
+    TyVar(_) => "_"
+    TyNamed(n, args) => {
+      let texts = for a in args with out = [] { out.push(type_text(a)) }
+      if args == [] { n } else { "${n}<${texts.join(", ")}>" }
+    }
+  }
+}
+
+fn subst(t: Ty, by: Map<Str, Ty>) -> Ty {
+  match t {
+    TyParam(p) => by.lookup(p).or(t)
+    TyList(e) => TyList(subst(e, by))
+    TyNamed(n, args) => TyNamed(n, subst_all(args, by))
+    _ => t
+  }
+}
+
+fn subst_all(ts: List<Ty>, by: Map<Str, Ty>) -> List<Ty> {
+  for t in ts with out = [] { out.push(subst(t, by)) }
+}
+
+fn zip_types(names: List<Str>, types: List<Ty>) -> Map<Str, Ty>
+  requires names.len() == types.len()
+{
+  for i in 0..names.len() with out = map() { out.put(names[i], types[i]) }
+}
+
+fn types_of(names: List<TypedName>) -> List<Ty> {
+  for n in names with out = [] { out.push(n.ty) }
+}
+
+// `t` with every known variable replaced by its type.
+fn resolve(vars: List<Option<Ty>>, t: Ty) -> Ty {
+  match t {
+    TyVar(v) => {
+      match vars[v] {
+        Some(known) => resolve(vars, known)
+        None => t
+      }
+    }
+    TyList(e) => TyList(resolve(vars, e))
+    TyNamed(n, args) => TyNamed(n, for a in args with out = [] { out.push(resolve(vars, a)) })
+    _ => t
+  }
+}
+
+// Direct children in evaluation order.
+fn children(e: TExpr) -> List<TExpr> {
+  match e.kind {
+    KInterp(xs) => xs
+    KList(xs) => xs
+    KBlock(xs) => xs
+    KCall(_, _, args) => args
+    KOp(_, _, args) => args
+    KMake(_, fields, base) => (for f in fields with out = [] { out.push(f.value) }) ++ listed(base)
+    KField(a, _) => [a]
+    KNot(a) => [a]
+    KNeg(a) => [a]
+    KLet(_, a) => [a]
+    KTry(a) => [a]
+    KFail(a) => [a]
+    KAssert(a) => [a]
+    KBecome(_, a) => [a]
+    KIndex(a, b) => [a, b]
+    KBin(_, a, b) => [a, b]
+    KIf(a, b, c) => [a, b] ++ listed(c)
+    KMatch(subject, cases) => [subject] ++ bodies(cases)
+    KCatch(subject, cases) => [subject] ++ bodies(cases)
+    KLoop(l) => {
+      let init = match l.acc {
+        Some(a) => [a.init]
+        None => []
+      }
+      [l.iter] ++ listed(l.end) ++ init ++ [l.body]
+    }
+    KProvide(_, args, body) => args ++ [body]
+    _ => []
+  }
+}
+
+fn listed<T>(x: Option<T>) -> List<T> {
+  match x {
+    Some(value) => [value]
+    None => []
+  }
+}
+
+fn bodies(cases: List<TArm>) -> List<TExpr> {
+  for c in cases with out = [] { out.push(c.body) }
+}

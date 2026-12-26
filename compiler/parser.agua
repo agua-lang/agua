@@ -1,0 +1,740 @@
+// Tokens to a syntax tree.
+
+struct TypeExpr { name: Str, args: List<TypeExpr>, span: Span }
+
+struct Expr { kind: Kind, span: Span }
+
+enum Kind {
+  AnInt(Int),
+  ABool(Bool),
+  AUnit,
+  AStr(List<StrPart>),
+  AName(Str),
+  AVariant(Str, List<Expr>),
+  AStruct(Str, Option<Expr>, List<FieldValue>),
+  ACall(Str, List<Expr>),
+  AnOp(Str, Str, List<Expr>),
+  ALayerState(Str, Str),
+  AField(Expr, Str),
+  AnIndex(Expr, Expr),
+  AList(List<Expr>),
+  ABin(Str, Expr, Expr),
+  ANot(Expr),
+  ANeg(Expr),
+  AnIf(Expr, Expr, Option<Expr>),
+  AMatch(Expr, List<Arm>),
+  ABlock(List<Expr>),
+  ALet(Str, Option<TypeExpr>, Expr),
+  ALoop(Loop),
+  ATry(Expr),
+  ACatch(Expr, List<Arm>),
+  AFail(Expr),
+  AProvide(Str, List<Expr>, Expr),
+  AnAssert(Expr),
+  ABecome(Str, Expr),
+}
+
+enum StrPart { StrText(Str), StrExpr(Expr) }
+
+struct FieldValue { name: Str, span: Span, value: Expr }
+struct Loop { name: Str, iter: Expr, end: Option<Expr>, acc: Option<Acc>, body: Expr }
+struct Acc { name: Str, ty: Option<TypeExpr>, init: Expr }
+struct Arm { pat: Pat, body: Expr }
+struct Pat { kind: PatKind, span: Span }
+
+enum PatKind { AnyPat, BindPat(Str), IntPat(Int), BoolPat(Bool), StrPat(Str), VariantPat(Str, List<Pat>) }
+
+struct Param { name: Str, ty: TypeExpr }
+struct Named { name: Str, span: Span }
+
+struct Func {
+  name: Str,
+  span: Span,
+  tparams: List<Str>,
+  params: List<Param>,
+  ret: Option<TypeExpr>,
+  uses: List<Named>,
+  failure: Option<TypeExpr>,
+  pre: List<Expr>,
+  post: List<Expr>,
+  // Missing for service operations, and for prelude functions that the runtime implements.
+  body: Option<Expr>,
+}
+
+struct VariantDecl { name: Str, span: Span, args: List<TypeExpr> }
+
+enum Item {
+  FuncItem(Func),
+  StructItem(Named, List<Str>, List<Param>, Option<Expr>),
+  EnumItem(Named, List<Str>, List<VariantDecl>),
+  ServiceItem(Named, List<Func>),
+  LayerItem(Named, List<Param>, Str, List<Func>),
+  TestItem(Named, List<Param>, Expr),
+}
+
+// The parser's place in the tokens.
+service Cursor {
+  fn peek() -> Token
+  fn before() -> Span
+  fn advance()
+  // Whether `Name {` opens a block here, as in the header of an `if`. Returns what held until now.
+  fn block_ahead(yes: Bool) -> Bool
+  fn is_block_ahead() -> Bool
+  fn origin() -> Origin
+}
+
+struct Origin { text: Str, base: Int }
+
+layer Tokens(toks: List<Token>, at: Int, header: Bool, text: Str, base: Int) for Cursor {
+  fn peek() -> Token { toks[at] }
+  fn before() -> Span { toks[if at == 0 { 0 } else { at - 1 }].span }
+  fn advance() { if at + 1 < toks.len() { become at = at + 1 } }
+  fn block_ahead(yes: Bool) -> Bool {
+    let old = header
+    become header = yes
+    old
+  }
+  fn is_block_ahead() -> Bool { header }
+  fn origin() -> Origin { Origin { text, base } }
+}
+
+fn parse(text: Str, base: Int, toks: List<Token>) -> List<Item> fails Diag {
+  provide Tokens(toks, 0, false, text, base) { items_from([])? }
+}
+
+fn items_from(out: List<Item>) -> List<Item> needs Cursor fails Diag {
+  if at_end() {
+    out
+  } else {
+    let next = item()?
+    items_from(out.push(next))?
+  }
+}
+
+// ---- Tokens ----
+
+fn at_end() -> Bool needs Cursor { Cursor.peek().tok == TokEnd }
+
+fn is(s: Str) -> Bool needs Cursor {
+  match Cursor.peek().tok {
+    TokSign(x) => x == s
+    TokWord(x) => x == s
+    _ => false
+  }
+}
+
+// Whether the next token is `s` on the same line, as the `(` of a call must be.
+fn joined(s: Str) -> Bool needs Cursor { is(s) && !Cursor.peek().fresh }
+
+fn eat(s: Str) -> Bool needs Cursor {
+  let hit = is(s)
+  if hit { Cursor.advance() }
+  hit
+}
+
+fn unexpected(wanted: Str) -> Diag needs Cursor {
+  let next = Cursor.peek()
+  let found = match next.tok {
+    TokEnd => "the end of the file"
+    TokStr(_) => "a string"
+    TokInt(n) => "`${n}`"
+    TokLower(s) => "`${s}`"
+    TokUpper(s) => "`${s}`"
+    TokWord(s) => "`${s}`"
+    TokSign(s) => "`${s}`"
+  }
+  oops("syntax_error", next.span, "expected ${wanted}, found ${found}")
+}
+
+fn expect_sign(s: Str) -> Span needs Cursor fails Diag {
+  if eat(s) { Cursor.before() } else { fail unexpected("`${s}`") }
+}
+
+fn lower(what: Str) -> Str needs Cursor fails Diag {
+  match Cursor.peek().tok {
+    TokLower(s) => {
+      Cursor.advance()
+      s
+    }
+    _ => fail unexpected("${what} (lowercase)")
+  }
+}
+
+fn upper(what: Str) -> Str needs Cursor fails Diag {
+  match Cursor.peek().tok {
+    TokUpper(s) => {
+      Cursor.advance()
+      s
+    }
+    _ => fail unexpected("${what} (capitalized)")
+  }
+}
+
+// ---- Lists: items separated by commas, up to `close`, which is consumed ----
+
+fn exprs(close: Str) -> List<Expr> needs Cursor fails Diag {
+  let header = Cursor.block_ahead(false)
+  let out = exprs_from(close, [])?
+  finish_list(close, header)?
+  out
+}
+
+fn exprs_from(close: Str, out: List<Expr>) -> List<Expr> needs Cursor fails Diag {
+  if is(close) {
+    out
+  } else {
+    let next = expr()?
+    if eat(",") { exprs_from(close, out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn finish_list(close: Str, header: Bool) needs Cursor fails Diag {
+  let _ = expect_sign(close)?
+  let _ = Cursor.block_ahead(header)
+}
+
+fn params(close: Str) -> List<Param> needs Cursor fails Diag {
+  let header = Cursor.block_ahead(false)
+  let out = params_from(close, [])?
+  finish_list(close, header)?
+  out
+}
+
+fn params_from(close: Str, out: List<Param>) -> List<Param> needs Cursor fails Diag {
+  if is(close) {
+    out
+  } else {
+    let name = lower("a name")?
+    let _ = expect_sign(":")?
+    let next = Param { name, ty: type_expr()? }
+    if eat(",") { params_from(close, out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn type_exprs(close: Str) -> List<TypeExpr> needs Cursor fails Diag {
+  let header = Cursor.block_ahead(false)
+  let out = type_exprs_from(close, [])?
+  finish_list(close, header)?
+  out
+}
+
+fn type_exprs_from(close: Str, out: List<TypeExpr>) -> List<TypeExpr> needs Cursor fails Diag {
+  if is(close) {
+    out
+  } else {
+    let next = type_expr()?
+    if eat(",") { type_exprs_from(close, out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn type_params() -> List<Str> needs Cursor fails Diag {
+  if eat("<") {
+    let out = type_params_from([])?
+    let _ = expect_sign(">")?
+    out
+  } else {
+    []
+  }
+}
+
+fn type_params_from(out: List<Str>) -> List<Str> needs Cursor fails Diag {
+  if is(">") {
+    out
+  } else {
+    let next = upper("a type parameter")?
+    if eat(",") { type_params_from(out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn variants_from(out: List<VariantDecl>) -> List<VariantDecl> needs Cursor fails Diag {
+  if is("}") {
+    out
+  } else {
+    let name = upper("a variant name")?
+    let at = Cursor.before()
+    let next = VariantDecl { name, span: at, args: if eat("(") { type_exprs(")")? } else { [] } }
+    if eat(",") { variants_from(out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn field_values_from(out: List<FieldValue>) -> List<FieldValue> needs Cursor fails Diag {
+  if is("}") {
+    out
+  } else {
+    let name = lower("a field name")?
+    let at = Cursor.before()
+    let value = if eat(":") { expr()? } else { Expr { kind: AName(name), span: at } }
+    let next = FieldValue { name, span: at, value }
+    if eat(",") { field_values_from(out.push(next))? } else { out.push(next) }
+  }
+}
+
+fn pats(close: Str, out: List<Pat>) -> List<Pat> needs Cursor fails Diag {
+  if is(close) {
+    out
+  } else {
+    let next = pattern()?
+    if eat(",") { pats(close, out.push(next))? } else { out.push(next) }
+  }
+}
+
+// ---- Items ----
+
+fn item() -> Item needs Cursor fails Diag {
+  let start = Cursor.peek().span
+  if is("fn") {
+    FuncItem(function()?)
+  } else if eat("struct") {
+    let name = named(start, "a struct name")?
+    let tparams = type_params()?
+    let _ = expect_sign("{")?
+    let fields = params("}")?
+    StructItem(name, tparams, fields, if eat("where") { Some(expr()?) } else { None })
+  } else if eat("enum") {
+    let name = named(start, "an enum name")?
+    let tparams = type_params()?
+    let _ = expect_sign("{")?
+    let header = Cursor.block_ahead(false)
+    let variants = variants_from([])?
+    finish_list("}", header)?
+    EnumItem(name, tparams, variants)
+  } else if eat("service") {
+    let name = named(start, "a service name")?
+    let _ = expect_sign("{")?
+    ServiceItem(name, functions([])?)
+  } else if eat("layer") {
+    let name = named(start, "a layer name")?
+    let state = if eat("(") { params(")")? } else { [] }
+    let _ = expect_sign("for")?
+    let implements = upper("a service name")?
+    let _ = expect_sign("{")?
+    LayerItem(name, state, implements, functions([])?)
+  } else if eat("test") {
+    let tok = Cursor.peek().tok
+    Cursor.advance()
+    let name = match tok {
+      TokStr(parts) => plain(parts)
+      _ => fail oops("syntax_error", Cursor.before(), "expected a test name in quotes")
+    }
+    let at = Cursor.before()
+    match name {
+      Some(text) => {
+        let inputs = if eat("(") { params(")")? } else { [] }
+        TestItem(Named { name: text, span: until(start, at) }, inputs, block()?)
+      }
+      None => fail oops("syntax_error", at, "a test name is a plain, non-empty string")
+    }
+  } else {
+    fail unexpected("`fn`, `struct`, `enum`, `service`, `layer` or `test`")
+  }
+}
+
+// The text of a string that is not empty and has no `${ }`.
+fn plain(parts: List<Part>) -> Option<Str> {
+  match parts.get(0) {
+    Some(PartText(s)) => if parts.len() == 1 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn named(start: Span, what: Str) -> Named needs Cursor fails Diag {
+  let name = upper(what)?
+  Named { name, span: until(start, Cursor.before()) }
+}
+
+fn functions(out: List<Func>) -> List<Func> needs Cursor fails Diag {
+  if eat("}") {
+    out
+  } else {
+    let next = function()?
+    functions(out.push(next))?
+  }
+}
+
+fn type_expr() -> TypeExpr needs Cursor fails Diag {
+  let start = Cursor.peek().span
+  let name = upper("a type")?
+  let args = if eat("<") { type_exprs(">")? } else { [] }
+  TypeExpr { name, args, span: until(start, Cursor.before()) }
+}
+
+fn optional_type() -> Option<TypeExpr> needs Cursor fails Diag {
+  if eat(":") { Some(type_expr()?) } else { None }
+}
+
+fn function() -> Func needs Cursor fails Diag {
+  let start = expect_sign("fn")?
+  let name = lower("a function name")?
+  let at = until(start, Cursor.before())
+  let tparams = type_params()?
+  let _ = expect_sign("(")?
+  let inputs = params(")")?
+  let ret = if eat("->") { Some(type_expr()?) } else { None }
+  let uses = if eat("needs") { service_names([])? } else { [] }
+  let failure = if eat("fails") { Some(type_expr()?) } else { None }
+  let bare = Func {
+    name, span: at, tparams, params: inputs, ret, uses, failure, pre: [], post: [], body: None,
+  }
+  let promised = contracts(bare)?
+  if is("{") { Func { ..promised, body: Some(block()?) } } else { promised }
+}
+
+fn service_names(out: List<Named>) -> List<Named> needs Cursor fails Diag {
+  let name = upper("a service name")?
+  let next = out.push(Named { name, span: Cursor.before() })
+  if eat(",") { service_names(next)? } else { next }
+}
+
+fn contracts(f: Func) -> Func needs Cursor fails Diag {
+  if eat("requires") {
+    let e = header()?
+    contracts(Func { ..f, pre: f.pre.push(e) })?
+  } else if eat("ensures") {
+    let e = header()?
+    contracts(Func { ..f, post: f.post.push(e) })?
+  } else {
+    f
+  }
+}
+
+// An expression after which `{` opens a block.
+fn header() -> Expr needs Cursor fails Diag {
+  let saved = Cursor.block_ahead(true)
+  let e = expr()?
+  let _ = Cursor.block_ahead(saved)
+  e
+}
+
+fn block() -> Expr needs Cursor fails Diag {
+  let start = expect_sign("{")?
+  let saved = Cursor.block_ahead(false)
+  let body = statements([])?
+  let end = expect_sign("}")?
+  let _ = Cursor.block_ahead(saved)
+  Expr { kind: ABlock(body), span: until(start, end) }
+}
+
+fn statements(out: List<Expr>) -> List<Expr> needs Cursor fails Diag {
+  if is("}") {
+    out
+  } else {
+    let next = statement()?
+    if eat(";") || Cursor.peek().fresh || is("}") {
+      statements(out.push(next))?
+    } else {
+      fail unexpected("a new line or `}`")
+    }
+  }
+}
+
+fn statement() -> Expr needs Cursor fails Diag {
+  let start = Cursor.peek().span
+  if eat("let") {
+    let name = lower("a name")?
+    let ty = optional_type()?
+    let _ = expect_sign("=")?
+    let value = expr()?
+    since(start, ALet(name, ty, value))
+  } else if eat("assert") {
+    let value = expr()?
+    since(start, AnAssert(value))
+  } else if eat("become") {
+    let name = lower("a state field")?
+    let _ = expect_sign("=")?
+    let value = expr()?
+    since(start, ABecome(name, value))
+  } else {
+    expr()?
+  }
+}
+
+// ---- Expressions ----
+
+// An expression from `start` up to the last token read.
+fn since(start: Span, kind: Kind) -> Expr needs Cursor {
+  Expr { kind, span: until(start, Cursor.before()) }
+}
+
+fn expr() -> Expr needs Cursor fails Diag { binary(0)? }
+
+fn level_signs(level: Int) -> List<Str> {
+  [["||"], ["&&"], ["==", "!=", "<=", ">=", "<", ">"], ["++"], ["+", "-"], ["*", "/", "%"]][level]
+}
+
+fn binary(level: Int) -> Expr needs Cursor fails Diag {
+  if level == 6 {
+    unary()?
+  } else {
+    let left = binary(level + 1)?
+    binary_from(level, left, false)?
+  }
+}
+
+fn binary_from(level: Int, left: Expr, compared: Bool) -> Expr needs Cursor fails Diag {
+  let next = Cursor.peek()
+  let sign = match next.tok {
+    TokSign(s) => s
+    _ => ""
+  }
+  // A line that starts with `-` is a new statement; other operators continue the previous line.
+  if !level_signs(level).contains(sign) || sign == "-" && next.fresh {
+    left
+  } else if level == 2 && compared {
+    fail oops_help("syntax_error", next.span, "comparisons do not chain", "join them with `&&`")
+  } else {
+    Cursor.advance()
+    let right = binary(level + 1)?
+    let at = until(left.span, right.span)
+    binary_from(level, Expr { kind: ABin(sign, left, right), span: at }, true)?
+  }
+}
+
+fn unary() -> Expr needs Cursor fails Diag {
+  let start = Cursor.peek().span
+  if eat("-") {
+    let e = unary()?
+    since(start, ANeg(e))
+  } else if eat("!") {
+    let e = unary()?
+    since(start, ANot(e))
+  } else {
+    let e = primary()?
+    postfix(e)?
+  }
+}
+
+fn postfix(e: Expr) -> Expr needs Cursor fails Diag {
+  let start = e.span
+  if eat(".") {
+    let name = lower("a field or function name")?
+    if joined("(") {
+      Cursor.advance()
+      let args = exprs(")")?
+      postfix(since(start, ACall(name, [e] ++ args)))?
+    } else {
+      postfix(since(start, AField(e, name)))?
+    }
+  } else if joined("[") {
+    Cursor.advance()
+    let index = exprs("]")?
+    if index.len() != 1 { fail oops("syntax_error", Cursor.before(), "an index is one expression") }
+    postfix(since(start, AnIndex(e, index[0])))?
+  } else if eat("?") {
+    postfix(since(start, ATry(e)))?
+  } else if eat("catch") {
+    let handlers = arms()?
+    postfix(since(start, ACatch(e, handlers)))?
+  } else {
+    e
+  }
+}
+
+fn arms() -> List<Arm> needs Cursor fails Diag {
+  let _ = expect_sign("{")?
+  let saved = Cursor.block_ahead(false)
+  let out = arms_from([])?
+  finish_list("}", saved)?
+  out
+}
+
+fn arms_from(out: List<Arm>) -> List<Arm> needs Cursor fails Diag {
+  if is("}") {
+    out
+  } else {
+    let pat = pattern()?
+    let _ = expect_sign("=>")?
+    let next = Arm { pat, body: expr()? }
+    if eat(",") || Cursor.peek().fresh || is("}") {
+      arms_from(out.push(next))?
+    } else {
+      fail unexpected("`,`, a new line or `}`")
+    }
+  }
+}
+
+fn pattern() -> Pat needs Cursor fails Diag {
+  let start = Cursor.peek().span
+  let negative = eat("-")
+  let tok = Cursor.peek().tok
+  Cursor.advance()
+  let at = Cursor.before()
+  let kind = match tok {
+    TokInt(n) => IntPat(if negative { -n } else { n })
+    _ => {
+      if negative { fail oops("syntax_error", at, "expected a number") }
+      match tok {
+        TokLower("_") => AnyPat
+        TokLower(s) => BindPat(s)
+        TokWord("true") => BoolPat(true)
+        TokWord("false") => BoolPat(false)
+        TokStr(parts) => {
+          match plain(parts) {
+            Some(s) => StrPat(s)
+            None => if parts == [] { StrPat("") } else { fail oops("syntax_error", at, "a pattern cannot interpolate") }
+          }
+        }
+        TokUpper(s) => {
+          if eat("(") {
+            let saved = Cursor.block_ahead(false)
+            let args = pats(")", [])?
+            finish_list(")", saved)?
+            VariantPat(s, args)
+          } else {
+            VariantPat(s, [])
+          }
+        }
+        _ => fail oops("syntax_error", at, "expected a pattern")
+      }
+    }
+  }
+  Pat { kind, span: until(start, Cursor.before()) }
+}
+
+fn primary() -> Expr needs Cursor fails Diag {
+  let next = Cursor.peek()
+  let start = next.span
+  match next.tok {
+    TokInt(n) => {
+      Cursor.advance()
+      since(start, AnInt(n))
+    }
+    TokStr(parts) => {
+      Cursor.advance()
+      let out = str_parts(parts)?
+      since(start, AStr(out))
+    }
+    TokLower(name) => {
+      Cursor.advance()
+      if joined("(") {
+        Cursor.advance()
+        let args = exprs(")")?
+        since(start, ACall(name, args))
+      } else {
+        since(start, AName(name))
+      }
+    }
+    TokUpper(name) => {
+      Cursor.advance()
+      let kind = capitalized(name)?
+      since(start, kind)
+    }
+    TokSign("(") => {
+      Cursor.advance()
+      if eat(")") {
+        since(start, AUnit)
+      } else {
+        let saved = Cursor.block_ahead(false)
+        let e = expr()?
+        let _ = Cursor.block_ahead(saved)
+        let end = expect_sign(")")?
+        Expr { ..e, span: until(start, end) }
+      }
+    }
+    TokSign("[") => {
+      Cursor.advance()
+      let items = exprs("]")?
+      since(start, AList(items))
+    }
+    TokSign("{") => block()?
+    TokWord(word) => keyword(word, start)?
+    _ => fail unexpected("an expression")
+  }
+}
+
+fn str_parts(parts: List<Part>) -> List<StrPart> needs Cursor fails Diag {
+  let origin = Cursor.origin()
+  for part in parts with out = [] {
+    match part {
+      PartText(s) => out.push(StrText(s))
+      PartCode(a, b) => {
+        let text = origin.text.slice(a, b)
+        let toks = lex(text, origin.base + a)?
+        let e = provide Tokens(toks, 0, false, text, origin.base + a) {
+          let e = expr()?
+          if !at_end() { fail unexpected("`}`") }
+          e
+        }
+        out.push(StrExpr(e))
+      }
+    }
+  }
+}
+
+fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
+  if ["true", "false", "if", "match", "for", "fail", "provide"].contains(word) { Cursor.advance() }
+  match word {
+    "true" => since(start, ABool(true))
+    "false" => since(start, ABool(false))
+    "if" => {
+      let cond = header()?
+      let then = block()?
+      let other = if !eat("else") {
+        None
+      } else if is("if") {
+        Some(primary()?)
+      } else {
+        Some(block()?)
+      }
+      since(start, AnIf(cond, then, other))
+    }
+    "match" => {
+      let subject = header()?
+      let cases = arms()?
+      since(start, AMatch(subject, cases))
+    }
+    "for" => {
+      let name = lower("a name")?
+      let _ = expect_sign("in")?
+      let iter = header()?
+      let end = if eat("..") { Some(header()?) } else { None }
+      let acc = if eat("with") {
+        let carried = lower("a name")?
+        let ty = optional_type()?
+        let _ = expect_sign("=")?
+        Some(Acc { name: carried, ty, init: header()? })
+      } else {
+        None
+      }
+      let body = block()?
+      since(start, ALoop(Loop { name, iter, end, acc, body }))
+    }
+    "fail" => {
+      let e = expr()?
+      since(start, AFail(e))
+    }
+    "provide" => {
+      let name = upper("a layer name")?
+      let args = if eat("(") { exprs(")")? } else { [] }
+      let body = block()?
+      since(start, AProvide(name, args, body))
+    }
+    _ => fail unexpected("an expression")
+  }
+}
+
+// `Some(x)`, `Point { x: 1 }`, `Console.print(line)` or `Recorder.lines`.
+fn capitalized(name: Str) -> Kind needs Cursor fails Diag {
+  if Cursor.peek().fresh && !is(".") {
+    AVariant(name, [])
+  } else if eat("(") {
+    AVariant(name, exprs(")")?)
+  } else if eat(".") {
+    let member = lower("an operation or state field")?
+    if eat("(") { AnOp(name, member, exprs(")")?) } else { ALayerState(name, member) }
+  } else if is("{") && !Cursor.is_block_ahead() {
+    Cursor.advance()
+    let base = if eat("..") {
+      let e = expr()?
+      if !is("}") { let _ = expect_sign(",")? }
+      Some(e)
+    } else {
+      None
+    }
+    let saved = Cursor.block_ahead(false)
+    let fields = field_values_from([])?
+    finish_list("}", saved)?
+    AStruct(name, base, fields)
+  } else {
+    AVariant(name, [])
+  }
+}
