@@ -1039,6 +1039,11 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       Machine.call_piece(ReleaseKey)
       true
     }
+    "rt_claim" => {
+      into_second(two(args[0], args[1]))
+      Machine.claim()
+      true
+    }
     "rt_syscall" => {
       arguments(args, 0)
       Machine.call_system(constant(args[0]).or(0))

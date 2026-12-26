@@ -1037,7 +1037,7 @@ fn run_builtin(name: Str, vals: List<Val>, ty: Ty, at: Span, p: Path) -> List<En
     }
     _ => {
       // The other functions that can stop a program all read or write bytes.
-      if ["set_bytes", "number_at"].contains(name) || name.starts_with("rt_") {
+      if ["set_bytes", "number_at", "find_text"].contains(name) || name.starts_with("rt_") {
         Proving.doubt(Doubt { text: outside, at, promised: false, trail: p.trail })
       }
       [gives(p, result)]

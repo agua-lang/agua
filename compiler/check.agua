@@ -121,14 +121,15 @@ fn declare_all(items: List<Item>) -> Declaring {
   declared
 }
 
-fn check(items: List<Item>) -> Checked {
+fn check(items: List<Item>, source: Source) -> Checked {
   let nothing = Program { types: map(), sigs: map(), funcs: map(), services: map(), layers: map(), tests: [] }
   match declare_all(items) {
-    Broken(d) => Checked { program: nothing, diags: [d] }
+    Broken(d) => Checked { program: nothing, diags: unread_first(items, source, [d]) }
     Declared(names) => {
       let program = Program { ..nothing, types: names.types, sigs: names.sigs, services: names.services }
       let start = Checked { program, diags: [] }
-      for item in items with so_far = start { with_outcome(so_far, check_alone(names, item)) }
+      let done = for item in items with so_far = start { with_outcome(so_far, check_alone(names, source, item)) }
+      Checked { ..done, diags: unread_first(items, source, done.diags) }
     }
   }
 }
@@ -146,25 +147,44 @@ fn with_outcome(so_far: Checked, one: Outcome) -> Checked {
 }
 
 // Every mistake in a program, in the order of its text.
-fn mistakes_in(items: List<Item>) -> List<Diag> {
+fn mistakes_in(items: List<Item>, source: Source) -> List<Diag> {
   match declare_all(items) {
-    Broken(d) => [d]
+    Broken(d) => unread_first(items, source, [d])
     Declared(names) => {
       let found = parallel for item in items {
-        match check_alone(names, item) {
+        match check_alone(names, source, item) {
           Failed(d) => Some(d)
           _ => None
         }
       }
-      for d in found with out = [] { out ++ listed(d) }
+      unread_first(items, source, for d in found with out = [] { out ++ listed(d) })
     }
   }
 }
 
+// If there are mistakes, the first body that cannot be read is the one to report: a missing brace can hide what follows.
+fn unread_first(items: List<Item>, source: Source, diags: List<Diag>) -> List<Diag> {
+  if diags == [] {
+    diags
+  } else {
+    let found = parallel for item in items {
+      let wrong = unreadable(item, source) catch { d => Some(d) }
+      wrong
+    }
+    let first = for d in found with first = None { if first == None { d } else { first } }
+    if first == None { diags } else { listed(first) }
+  }
+}
+
+fn unreadable(item: Item, source: Source) -> Option<Diag> fails Diag {
+  let _ = whole_item(item, source)?
+  None
+}
+
 // Checks one item, given what all of them declare.
-fn check_alone(names: Names, item: Item) -> Outcome {
+fn check_alone(names: Names, source: Source, item: Item) -> Outcome {
   provide Checker(names, nowhere(), [], [], map(), 0, 0, []) {
-    let outcome = check_item(item) catch { d => Failed(d) }
+    let outcome = check_unread(item, source) catch { d => Failed(d) }
     outcome
   }
 }
@@ -260,6 +280,7 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
       if f.name == "trap" || names.sigs.has(f.name) {
         fail oops("duplicate_name", f.span, "the function `${f.name}` already exists")
       }
+      if f.body == None && !is_builtin(f.name) { fail oops("syntax_error", f.span, "`${f.name}` has no body") }
       Names { ..names, sigs: names.sigs.put(f.name, sig) }
     }
     LayerItem(n, state, implements, _) => {
@@ -272,6 +293,18 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
     }
     _ => names
   }
+}
+
+// Only the prelude and the runtime may leave out bodies, and only of these.
+fn is_builtin(name: Str) -> Bool {
+  let known = [
+    "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
+    "find_text", "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
+    "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest",
+    "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_text_type",
+    "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_syscall",
+  ]
+  known.contains(name)
 }
 
 fn signature(names: Names, f: Func) -> Sig fails Diag {
@@ -330,20 +363,13 @@ fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
 
 // ---- Bodies ----
 
+fn check_unread(item: Item, source: Source) -> Outcome needs Checking fails Diag { check_item(whole_item(item, source)?)? }
+
 fn check_item(item: Item) -> Outcome needs Checking fails Diag {
   let names = Checking.names()
   match item {
     FuncItem(f) => {
       if f.body == None {
-        // Only the prelude may leave out bodies, and only of these.
-        let known = [
-          "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
-          "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
-          "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest",
-          "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_text_type",
-          "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_syscall",
-        ]
-        if !known.contains(f.name) { fail oops("syntax_error", f.span, "`${f.name}` has no body") }
         Settled
       } else {
         let sig = must(names.sigs.lookup(f.name))
@@ -732,6 +758,7 @@ fn infer_any(e: Expr) -> TExpr needs Checking fails Diag {
       if i < 0 { fail oops("unknown_name", at, "there is no layer state `${field}` to change here") }
       typed(at, TyUnit, KBecome(i, expect(value, Checking.locals()[i].ty)?))
     }
+    AnUnread => trap("nobody read this body")
   }
 }
 

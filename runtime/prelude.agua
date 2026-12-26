@@ -48,6 +48,8 @@ fn parse_int(s: Str) -> Option<Int>
 fn size(s: Str) -> Int
 fn byte(s: Str, index: Int) -> Int
 fn slice(s: Str, from: Int, to: Int) -> Str
+// Where `part` first starts at byte `from` or later.
+fn find_text(s: Str, part: Str, from: Int) -> Option<Int>
 
 fn map<K, V>() -> Map<K, V>
 fn put<K, V>(m: Map<K, V>, key: K, value: V) -> Map<K, V>

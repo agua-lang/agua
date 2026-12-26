@@ -69,6 +69,8 @@ service Machine {
   fn load_byte(offset: Int)
   // Writes the lowest byte of register 1 to the address in 0.
   fn store_byte(offset: Int)
+  // Adds register 1 to the word at the address in 0, in one step for all processes. Leaves the old word in 0.
+  fn claim()
 
   // Register 0 with an operand. With a label, it jumps there on overflow.
   fn apply(op: Op, by: Operand, overflow: Option<Int>)
@@ -221,6 +223,8 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
   }
   fn load_byte(offset: Int) { become code = x_mem(code, 46607, 2, 0, 0, offset) }
   fn store_byte(offset: Int) { become code = x_mem(code, 136, 1, 1, 0, offset) }
+  // lock xadd [rax], rcx; mov rax, rcx
+  fn claim() { become code = code.push_bytes(37598742768, 5).push_bytes(13142344, 3) }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {
     become code = x_apply(code, op, by)
@@ -374,6 +378,7 @@ fn a_system(n: Int) -> Int {
     1 => 64
     3 => 57
     9 => 222
+    11 => 215
     16 => 29
     56 => 220
     59 => 221
@@ -390,6 +395,7 @@ fn a_system(n: Int) -> Int {
     263 => 35
     268 => 53
     318 => 278
+    8 => 62 // lseek
     _ => trap("system call ${n} has no number on ARM64")
   }
 }
@@ -473,6 +479,11 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     let direct = offset >= 0 && offset < 4096
     if !direct { become code = a_add(code, 0, 0, offset) }
     become code = a_word(code, 956301313 + (if direct { offset } else { 0 }) * 1024)
+  }
+  fn claim() {
+    // again: ldaxr x9, [x0]; add x10, x9, x1; stlxr w11, x10, [x0]; cbnz w11, again; mov x0, x9
+    let added = a_word(a_word(code, 3361733641), 2332098858)
+    become code = a_word(a_word(a_word(added, 3356228618), 905969579), 2852717536)
   }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {

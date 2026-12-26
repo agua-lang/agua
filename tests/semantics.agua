@@ -263,6 +263,18 @@ test "a parallel loop returns what its passes return, in order" (xs: List<Int>) 
   assert none == []
 }
 
+test "finding text" (before: Str, part: Str, after: Str, skipped: Int) {
+  let s = before ++ part ++ after
+  let from = if skipped < 0 || skipped > s.size() { 0 } else { skipped }
+  match s.find_text(part, from) {
+    Some(i) => {
+      assert i >= from && s.has_at(i, part)
+      for k in from..i { assert !s.has_at(k, part) }
+    }
+    None => { for k in from..s.size() + 1 { assert !s.has_at(k, part) } }
+  }
+}
+
 test "parts of binary data" {
   let b = empty_bytes().push_bytes(-2, 4).push_text("hé")
   assert [b.number_at(0, 4), b.number_at(1, 2), b.number_at(4, 1)] == [4294967294, 65535, 104]

@@ -58,16 +58,30 @@ on: its own text, what the names in it declare, the target, the services provide
 itself. It leaves out the line a unit is on, so moving a function does not compile it again. A name that is only
 mentioned in a comment counts too, which at worst compiles something once too often.
 
+Three shortcuts keep small edits quick, and none of them changes what is built:
+
+- **Nothing changed.** The cache also has the finished program, under a digest of the files. Such a build only copies it.
+- **No declaration changed.** Then only the items whose own text changed can differ, and no other key has to be computed.
+- **The edited items refer to the same names as before.** Then the program has the same pieces in the same order, and
+  the linker does not have to find them again.
+
+Function bodies are only parsed when they are compiled. Linking reads units as they lie in the cache file.
+
+Zig changes the old executable in place after an edit. We do not, since the result would then depend on the edits that
+led to it, and the same program must always give the same bytes.
+
 Units found in the cache are neither checked nor compiled. The rest are compiled with `parallel for`, and the linker puts
 all of them together, so a cached build writes the same bytes as one from scratch. There is one cache file for each
-program and target, in `~/.cache/agua` or the folder in `AGUA_CACHE`. `AGUA_CACHE=` turns it off.
+program and target, and one with the finished program, in `~/.cache/agua` or the folder in `AGUA_CACHE`. `AGUA_CACHE=`
+turns the cache off.
 
 ## How `parallel for` runs
 
 The first process starts the passes in order. When enough work is left to be worth it, it forks copies of itself, which
-share all values without copying them and hand their results back through shared memory. The first process repeats, in
-order, whatever a copy did not deliver, for example because of a mistake. So splitting changes neither the result nor
-which mistake is reported. Programs built through clang run the loop in order.
+share all values without copying them and hand their results back through shared memory. A copy that is done takes the
+next passes that nobody has, so one slow pass does not hold up the others. The first process repeats, in order, whatever
+a copy did not deliver, for example because of a mistake. So splitting changes neither the result nor which mistake is
+reported. Programs built through clang run the loop in order.
 
 ## How proofs work
 

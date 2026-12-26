@@ -4,6 +4,9 @@
 // A unit has a mark: a digest of everything it depends on, which is its own text, what the names in it declare, and the
 // compiler and target. Two units with the same mark are the same, on any machine. So units found in the cache are not
 // checked or compiled again, and the others can be compiled at the same time.
+//
+// Most edits change no declaration. Then every unit stays valid except those of the items that changed, which is quicker
+// to find out than all the marks.
 
 struct Mark { a: Int, b: Int }
 
@@ -16,7 +19,7 @@ fn put_mark(b: Bytes, m: Mark) -> Bytes { b.push_bytes(m.a, 8).push_bytes(m.b, 8
 //
 // `head` covers what other items can see of this one, and `whole` all of it. `heads` and `all` are the items that these
 // name. A name in a comment or for a local variable counts too, which at worst compiles something once too often.
-struct Outline { head: Mark, whole: Mark, heads: List<Int>, all: List<Int>, provides: List<Str> }
+struct Outline { head: Mark, whole: Mark, heads: List<Int>, all: List<Int> }
 
 struct Extent { start: Int, head: Int, end: Int }
 
@@ -90,26 +93,33 @@ fn named_in(text: Str, i: Int, end: Int, owners: Map<Str, List<Int>>, found: Map
   }
 }
 
-fn outline(source: Source, item: Item, owners: Map<Str, List<Int>>) -> Outline {
+// The marks of an item's text. Messages contain columns, so an item that moves sideways changes.
+struct TextMarks { head: Mark, whole: Mark }
+
+fn text_marks(source: Source, item: Item) -> TextMarks {
   let at = extent(item)
-  let text = source.text.slice(at.start, at.end)
+  let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8)
+  let head = mark_of(start.push_text(source.text.slice(at.start, at.head)))
+  TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(at.head, at.end))) }
+}
+
+// The layers that an item provides. What only tests provide is not part of a built program.
+fn provided_by(source: Source, item: Item) -> List<Str> {
+  let parts = match item {
+    FuncItem(_) => {
+      let at = extent(item)
+      source.text.slice(at.start, at.end).split("provide ")
+    }
+    _ => []
+  }
+  for i in 1..parts.len() with out = [] { out.push(parts[i].slice(0, word_end(parts[i], 0))) }
+}
+
+fn outline(source: Source, item: Item, marks: TextMarks, owners: Map<Str, List<Int>>) -> Outline {
+  let at = extent(item)
   let heads = named_in(source.text, at.start, at.head, owners, map())
   let all = named_in(source.text, at.head, at.end, owners, heads)
-  // Messages contain columns, so an item that moves sideways changes.
-  let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8)
-  // What only tests provide is not part of a built program.
-  let parts = match item {
-    TestItem(_, _, _) => []
-    _ => text.split("provide ")
-  }
-  let provides = for i in 1..parts.len() with out = [] { out.push(parts[i].slice(0, word_end(parts[i], 0))) }
-  Outline {
-    head: mark_of(start.push_text(source.text.slice(at.start, at.head))),
-    whole: mark_of(start.push_text(text)),
-    heads: heads.keys(),
-    all: all.keys(),
-    provides,
-  }
+  Outline { head: marks.head, whole: marks.whole, heads: heads.keys(), all: all.keys() }
 }
 
 struct Reached { seen: Map<Int, Bool>, marks: Bytes }
@@ -161,7 +171,19 @@ fn type_names(t: Ty, out: List<Str>) -> List<Str> {
 
 // ---- Units as bytes ----
 //
-// The keys that the unit mentions, then its pieces: the number of its key, its bytes and its references.
+// Linking reads units as they are, without turning them into values first. A unit is, in bytes:
+//
+//   the numbers of keys and pieces and the size of the names (4 each)
+//   for each key: a digest of its name (8), and where the name starts among the names (4)
+//   for each piece: its key, its number of targets, its number of references, where its body starts among the bodies,
+//     and the size of its code (4 each)
+//   the names, which are keys as `put_key` writes them
+//   the bodies: the keys of the targets (4 each), the references (16 each), and the code
+//
+// The targets of a piece are the keys it refers to, each once, in the order they first appear. A reference is where it is
+// in the code (4), the number of its target (4), and what to add with the width, in the way of `put_ref`.
+//
+// Within one program, the digest of a name stands for the name.
 
 struct Made { key: Key, piece: Piece }
 
@@ -204,35 +226,69 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
   }
 }
 
-struct Numbered { ids: Map<Key, Int>, n: Int, body: Bytes }
+fn key_digest(name: Bytes) -> Int { name.digest(5) }
 
-// Adds the number of a key, which it gets when it first appears.
-fn put_id(s: Numbered, key: Key) -> Numbered {
-  match s.ids.lookup(key) {
-    Some(id) => Numbered { ..s, body: s.body.push_bytes(id, 4) }
-    None => Numbered { ids: s.ids.put(key, s.n), n: s.n + 1, body: s.body.push_bytes(s.n, 4) }
+struct Numbered { ids: Map<Key, Int>, table: Bytes, names: Bytes }
+
+fn with_key(s: Numbered, key: Key) -> Numbered {
+  if s.ids.has(key) {
+    s
+  } else {
+    let name = empty_bytes().put_key(key)
+    let entry = s.table.push_bytes(key_digest(name), 8).push_bytes(s.names.byte_count(), 4)
+    Numbered { ids: s.ids.put(key, s.ids.keys().len()), table: entry, names: s.names.push_all(name) }
   }
 }
+
+fn put_ref(b: Bytes, r: Ref, target: Int) -> Bytes {
+  b.push_bytes(r.at, 4).push_bytes(target, 4).push_bytes((r.add + 1099511627776) * 256 + r.width + 8, 8)
+}
+
+struct Drafted { keys: Numbered, pieces: Bytes, bodies: Bytes }
 
 fn put_unit(all: List<Made>) -> Bytes {
-  let start = Numbered { ids: map(), n: 0, body: empty_bytes() }
-  let done = for m in all with s = start {
-    let named = put_id(s, m.key)
-    let sized = named.body.push_bytes(m.piece.bytes.byte_count(), 4).push_all(m.piece.bytes)
-    let refs = Numbered { ..named, body: sized.push_bytes(m.piece.refs.len(), 4) }
-    for r in m.piece.refs with s = refs {
-      let to = put_id(s, r.to)
-      Numbered { ..to, body: to.body.push_bytes(r.at, 4).push_bytes(r.add, 8).push_bytes(r.width + 8, 1) }
-    }
+  let start = Drafted {
+    keys: Numbered { ids: map(), table: empty_bytes(), names: empty_bytes() }, pieces: empty_bytes(), bodies: empty_bytes(),
   }
-  let table = for key in done.ids.keys() with b = empty_bytes().push_bytes(done.n, 4) { b.put_key(key) }
-  table.push_bytes(all.len(), 4).push_all(done.body)
+  let done = for m in all with s = start {
+    let own = with_key(s.keys, m.key)
+    let targets: Map<Key, Int> = for r in m.piece.refs with t = map() { if t.has(r.to) { t } else { t.put(r.to, t.keys().len()) } }
+    let keys = for key in targets.keys() with keys = own { with_key(keys, key) }
+    let entry = s.pieces.push_bytes(must(keys.ids.lookup(m.key)), 4).push_bytes(targets.keys().len(), 4)
+    let sized = entry.push_bytes(m.piece.refs.len(), 4).push_bytes(s.bodies.byte_count(), 4)
+    let named = for key in targets.keys() with b = s.bodies { b.push_bytes(must(keys.ids.lookup(key)), 4) }
+    let refs = for r in m.piece.refs with b = named { b.put_ref(r, must(targets.lookup(r.to))) }
+    Drafted { keys, pieces: sized.push_bytes(m.piece.bytes.byte_count(), 4), bodies: refs.push_all(m.piece.bytes) }
+  }
+  let head = empty_bytes().push_bytes(done.keys.table.byte_count() / 12, 4).push_bytes(all.len(), 4)
+  let named = head.push_bytes(done.keys.names.byte_count(), 4).push_all(done.keys.table).push_all(done.pieces)
+  named.push_all(done.keys.names).push_all(done.bodies)
 }
+
+// A unit somewhere in `data`, and where its parts are.
+struct Packed { data: Bytes, start: Int, size: Int, pieces: Int, names: Int, bodies: Int }
+
+fn unit_at(data: Bytes, start: Int, size: Int) -> Packed {
+  let pieces = start + 12 + 12 * data.number_at(start, 4)
+  let names = pieces + 20 * data.number_at(start + 4, 4)
+  Packed { data, start, size, pieces, names, bodies: names + data.number_at(start + 8, 4) }
+}
+
+fn piece_count(u: Packed) -> Int { (u.names - u.pieces) / 20 }
+
+// A name in some data, with its digest.
+struct NameAt { data: Bytes, at: Int, digest: Int }
+
+fn name_at(u: Packed, key: Int) -> NameAt {
+  let entry = u.start + 12 + 12 * key
+  NameAt { data: u.data, at: u.names + u.data.number_at(entry + 8, 4), digest: u.data.number_at(entry, 8) }
+}
+
+fn key_of(n: NameAt) -> Key { provide Reader(n.data, n.at) { read_key() } }
 
 service Reading {
   fn number(width: Int) -> Int
   fn text() -> Str
-  fn some_bytes() -> Bytes
 }
 
 layer Reader(data: Bytes, at: Int) for Reading {
@@ -244,11 +300,6 @@ layer Reader(data: Bytes, at: Int) for Reading {
     let start = at + 4
     become at = start + data.number_at(at, 4)
     data.copy_text(start, at)
-  }
-  fn some_bytes() -> Bytes {
-    let start = at + 4
-    become at = start + data.number_at(at, 4)
-    data.copy_bytes(start, at)
   }
 }
 
@@ -303,67 +354,115 @@ fn read_key() -> Key needs Reading {
   }
 }
 
-fn read_unit(unit: Bytes) -> List<Made> {
-  provide Reader(unit, 0) {
-    let keys = for _ in 0..Reading.number(4) with out = [] { out.push(read_key()) }
-    for _ in 0..Reading.number(4) with out = [] {
-      let key = keys[Reading.number(4)]
-      let bytes = Reading.some_bytes()
-      let refs = for _ in 0..Reading.number(4) with refs = [] {
-        let to = keys[Reading.number(4)]
-        let at = Reading.number(4)
-        let add = Reading.number(8)
-        refs.push(Ref { at, to, add, width: Reading.number(1) - 8 })
-      }
-      out.push(Made { key, piece: Piece { bytes, refs } })
-    }
-  }
-}
-
 // ---- The cache ----
 
-struct Kept { mark: Mark, unit: Bytes }
+// `origin` is the item that the unit comes from, or -1 for one that only depends on declarations and the compiler. `own`
+// says that it is what `attempt` made of the item. Others are only kept while the program uses them.
+struct Kept { mark: Mark, origin: Int, own: Bool, unit: Packed }
 
-// The units of the last build of a program, one after the other in `data`.
-struct Cache { data: Bytes, places: Map<Mark, Range> }
-struct Range { from: Int, to: Int }
+struct Before { whole: Mark, provides: List<Str> }
 
-fn no_cache() -> Cache { Cache { data: empty_bytes(), places: map() } }
-
-fn cached(cache: Cache, mark: Mark) -> Option<Bytes> {
-  match cache.places.lookup(mark) {
-    Some(r) => Some(cache.data.copy_bytes(r.from, r.to))
-    None => None
-  }
+// The last build of a program, by `compiler`. `heads` covers everything that all units may depend on, and `base` what the
+// layers in use add to that. `order` and `targets` say where each piece went, in the way of `put_order`.
+struct Cache {
+  compiler: Mark, heads: Mark, base: Mark, items: List<Before>, kept: List<Kept>, order: Bytes, targets: Bytes,
 }
 
-// A digest of the rest, then the number of units, the mark and size of each, and the units.
-fn put_cache(all: List<Kept>) -> Bytes {
-  let table = for k in all with b = empty_bytes().push_bytes(all.len(), 8) {
-    b.put_mark(k.mark).push_bytes(k.unit.byte_count(), 8)
+fn no_mark() -> Mark { Mark { a: 0, b: 0 } }
+fn no_cache() -> Cache { 
+  let none = empty_bytes()
+  Cache { compiler: no_mark(), heads: no_mark(), base: no_mark(), items: [], kept: [], order: none, targets: none }
+ }
+
+// A digest of the rest, the compiler, the size of everything before the units, that, the units one after the other, and
+// the order with the targets.
+fn put_cache(c: Cache) -> Bytes {
+  let marks = empty_bytes().put_mark(c.heads).put_mark(c.base)
+  let sizes = marks.push_bytes(c.items.len(), 4).push_bytes(c.kept.len(), 4)
+  let start = sizes.push_bytes(c.order.byte_count(), 4).push_bytes(c.targets.byte_count(), 4)
+  let items = for i in c.items with b = start {
+    for name in i.provides with b = b.put_mark(i.whole).push_bytes(i.provides.len(), 2) { b.put_text(name) }
   }
-  let body = for k in all with b = table { b.push_all(k.unit) }
-  empty_bytes().push_bytes(body.digest(3), 8).push_all(body)
+  let table = for k in c.kept with b = items {
+    b.put_mark(k.mark).push_bytes(k.origin, 4).push_bytes(if k.own { 1 } else { 0 }, 1).push_bytes(k.unit.size, 4)
+  }
+  let head = empty_bytes().put_mark(c.compiler).push_bytes(table.byte_count(), 8).push_all(table)
+  let body = for k in c.kept with b = head { b.push_all(k.unit.data.copy_bytes(k.unit.start, k.unit.start + k.unit.size)) }
+  let rest = body.push_all(c.order).push_all(c.targets)
+  empty_bytes().push_bytes(rest.digest(3), 8).push_all(rest)
 }
 
-// A cache that is damaged counts as empty.
-fn read_cache(data: Bytes) -> Cache {
+struct Placing { kept: List<Kept>, at: Int }
+
+// A cache that is damaged counts as empty, and so does one of another compiler, which may have another layout.
+fn read_cache(data: Bytes, compiler: Mark) -> Cache {
   let size = data.byte_count()
-  if size < 16 || data.copy_bytes(8, size).digest(3) != data.number_at(0, 8) {
+  if size < 72 || data.number_at(8, 8) != compiler.a || data.number_at(16, 8) != compiler.b {
+    no_cache()
+  } else if data.copy_bytes(8, size).digest(3) != data.number_at(0, 8) {
     no_cache()
   } else {
-    let n = data.number_at(8, 8)
-    let start = Placing { places: map(), at: 16 + 24 * n }
-    let done = for i in 0..n with p = start {
-      let entry = 16 + 24 * i
-      let mark = Mark { a: data.number_at(entry, 8), b: data.number_at(entry + 8, 8) }
-      let to = p.at + data.number_at(entry + 16, 8)
-      Placing { places: p.places.put(mark, Range { from: p.at, to }), at: to }
+    provide Reader(data, 32) {
+      let heads = read_mark()
+      let base = read_mark()
+      let n = Reading.number(4)
+      let units = Reading.number(4)
+      let ordered = Reading.number(4)
+      let targeted = Reading.number(4)
+      let items = for _ in 0..n with out = [] {
+        let whole = read_mark()
+        out.push(Before { whole, provides: for _ in 0..Reading.number(2) with names = [] { names.push(Reading.text()) } })
+      }
+      let start = Placing { kept: [], at: 32 + data.number_at(24, 8) }
+      let done = for _ in 0..units with p = start {
+        let mark = read_mark()
+        let origin = Reading.number(4)
+        let own = Reading.number(1) == 1
+        let unit = unit_at(data, p.at, Reading.number(4))
+        let kept = Kept { mark, origin: if origin == 4294967295 { -1 } else { origin }, own, unit }
+        Placing { kept: p.kept.push(kept), at: p.at + unit.size }
+      }
+      let order = data.copy_bytes(done.at, done.at + ordered)
+      let targets = data.copy_bytes(done.at + ordered, done.at + ordered + targeted)
+      Cache { compiler, heads, base, items, kept: done.kept, order, targets }
     }
-    Cache { data, places: done.places }
   }
 }
-struct Placing { places: Map<Mark, Range>, at: Int }
+
+fn read_mark() -> Mark needs Reading {
+  let a = Reading.number(8)
+  Mark { a, b: Reading.number(8) }
+}
+
+// What a build made from the files that `key` stands for. An unchanged program needs nothing else.
+struct Finished { embedded: Map<Str, Mark>, program: Bytes }
+
+// A digest of the rest, the key, the embedded files with their marks, and the program.
+fn put_finished(key: Mark, embedded: Map<Str, Str>, program: Bytes) -> Bytes {
+  let names = embedded.keys()
+  let head = for name in names with b = empty_bytes().put_mark(key).push_bytes(names.len(), 4) {
+    b.put_text(name).put_mark(mark_of(empty_bytes().push_text(must(embedded.lookup(name)))))
+  }
+  let rest = head.push_all(program)
+  empty_bytes().push_bytes(rest.digest(3), 8).push_all(rest)
+}
+
+fn read_finished(data: Bytes, key: Mark) -> Option<Finished> {
+  let size = data.byte_count()
+  if size < 28 || data.number_at(8, 8) != key.a || data.number_at(16, 8) != key.b {
+    None
+  } else if data.copy_bytes(8, size).digest(3) != data.number_at(0, 8) {
+    None
+  } else {
+    provide Reader(data, 24) {
+      let embedded = for _ in 0..Reading.number(4) with all = map() {
+        let name = Reading.text()
+        all.put(name, read_mark())
+      }
+      Some(Finished { embedded, program: data.copy_bytes(Reader.at, size) })
+    }
+  }
+}
 
 // ---- Compiling ----
 
@@ -371,7 +470,7 @@ enum Attempt { Ready(Bytes), Wrong(Diag) }
 
 // Checks an item and compiles what it is sure to need. A generic function waits until its types are known.
 fn attempt(w: Whole, item: Item) -> Attempt {
-  let typed = check_alone(w.names, item)
+  let typed = check_alone(w.names, w.source, item)
   match typed {
     Failed(d) => Wrong(d)
     TypedFunction(name, f) => {
@@ -391,35 +490,39 @@ fn attempt(w: Whole, item: Item) -> Attempt {
 
 fn made(w: Whole, key: Key, typed: Outcome) -> Made { Made { key, piece: code_piece(w, key, typed) } }
 
-// Compiles a piece that something asked for.
-fn asked(w: Whole, key: Key) -> Bytes {
-  let name = match key {
+// The function or layer that a piece comes from.
+fn asked_name(key: Key) -> Str {
+  match key {
     FuncKeyOf(name, _) => name
     PreKey(name, _) => name
     LayerOpKey(name, _) => name
     _ => ""
   }
-  let typed = match w.items.lookup(name) {
-    Some(item) => check_alone(w.names, item)
+}
+
+// Compiles a piece that something asked for.
+fn asked(w: Whole, key: Key) -> Bytes {
+  let typed = match w.items.lookup(asked_name(key)) {
+    Some(item) => check_alone(w.names, w.source, item)
     None => Settled
   }
   put_unit([made(w, key, typed)])
 }
 
-// The program, which is empty if it has mistakes or no `main`. `kept` holds its units, if the cache lacked any.
-struct Built { program: Bytes, diags: List<Diag>, kept: List<Kept> }
+// The program, which is empty if it has mistakes or no `main`. `kept` is for the next build, unless the cache will do.
+struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache> }
 
-fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: [] } }
+fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None } }
 
 struct Wheres { names: Names, wrong: Map<Int, Diag> }
 
 // Checks every `where`. They are short, and everything that makes a value of the struct needs them.
-fn check_wheres(items: List<Item>, names: Names) -> Wheres {
+fn check_wheres(items: List<Item>, names: Names, source: Source) -> Wheres {
   let start = Wheres { names, wrong: map() }
   for i in 0..items.len() with s = start {
     match items[i] {
       StructItem(_, _, _, _) => {
-        match check_alone(names, items[i]) {
+        match check_alone(names, source, items[i]) {
           TypedWhere(name, decl) => Wheres { ..s, names: Names { ..s.names, types: s.names.types.put(name, decl) } }
           Failed(d) => Wheres { ..s, wrong: s.wrong.put(i, d) }
           _ => s
@@ -430,9 +533,10 @@ fn check_wheres(items: List<Item>, names: Names) -> Wheres {
   }
 }
 
-fn layered_by(outlines: List<Outline>, names: Names) -> Map<Str, Bool> {
-  for o in outlines with seen = map() {
-    for name in o.provides with seen = seen {
+// The services that some layer in the program provides.
+fn layered_by(provides: List<List<Str>>, names: Names) -> Map<Str, Bool> {
+  for all in provides with seen = map() {
+    for name in all with seen = seen {
       match names.layers.lookup(name) {
         Some(l) => seen.put(l.implements, true)
         None => seen
@@ -461,147 +565,392 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
 }
 
 // `compiler` stands for the compiler itself, since any change to it can change every unit.
-fn build_program(items: List<Item>, source: Source, embedded: Bytes, target: Str, compiler: Mark, cache: Cache) -> Built {
+fn build_program(items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache) -> Built {
   match declare_all(items) {
-    Broken(d) => not_built([d])
-    Declared(declared) => build_declared(items, declared, source, embedded, target, compiler, cache)
+    Broken(d) => not_built(unread_first(items, source, [d]))
+    Declared(declared) => build_declared(items, declared, source, target, compiler, cache)
   }
 }
 
-struct Results { units: Map<Int, Bytes>, wrong: Map<Int, Diag> }
+struct Results { units: List<Kept>, wrong: Map<Int, Diag> }
 
 fn build_declared(
-  items: List<Item>, declared: Names, source: Source, embedded: Bytes, target: Str, compiler: Mark, cache: Cache,
+  items: List<Item>, declared: Names, source: Source, target: Str, compiler: Mark, cache: Cache,
 ) -> Built {
-  let wheres = check_wheres(items, declared)
+  let wheres = check_wheres(items, declared, source)
   let names = wheres.names
   let n = for item in items with n = 0 { if extent(item).start < source.user { n + 1 } else { n } }
-  let owners = owners_of(items, n)
-  let own = parallel for i in 0..n { outline(source, items[i], owners) }
-  let files = Outline { head: mark_of(embedded), whole: mark_of(embedded), heads: [], all: [], provides: [] }
-  let outlines = own.push(files)
-  let layered = layered_by(own, names)
-  let w = Whole { target, names, items: by_name(items), source, layered }
-  let given = empty_bytes().put_mark(compiler).put_text(target)
-  let base = mark_of(for name in sort_strs(layered.keys()) with b = given { b.put_text(name) })
-
-  let marks = parallel for i in 0..n { item_mark(base, outlines, i) }
-  let todo = for i in 0..n with todo = [] {
-    if is_compiled(items[i]) && !cache.places.has(marks[i]) { todo.push(i) } else { todo }
+  let texts = parallel for i in 0..n { text_marks(source, items[i]) }
+  let embedded = for name in source.embedded.keys() with b = empty_bytes() {
+    b.put_text(name).put_text(must(source.embedded.lookup(name)))
   }
-  let attempts = parallel for i in todo { attempt(w, items[i]) }
-  let start = Results { units: map(), wrong: wheres.wrong }
-  let results = for k in 0..todo.len() with s = start {
+  let files = mark_of(embedded)
+  let given = empty_bytes().put_mark(compiler).put_text(target)
+  let paths = for f in source.files with b = given.put_mark(files) { b.put_text(f.path) }
+  let heads = mark_of(for t in texts with b = paths { b.put_mark(t.head) })
+  let steady = cache.heads == heads && cache.items.len() == n
+  let provides = for i in 0..n with out = [] {
+    out.push(if steady && cache.items[i].whole == texts[i].whole { cache.items[i].provides } else { provided_by(source, items[i]) })
+  }
+  let layered = layered_by(provides, names)
+  let base = mark_of(for name in sort_strs(layered.keys()) with b = given { b.put_text(name) })
+  let w = Whole { target, names, items: by_name(items), source, layered }
+
+  let alike = steady && cache.base == base
+  let plan = if alike {
+    quick_plan(items, texts, cache)
+  } else {
+    let owners = owners_of(items, n)
+    let own = parallel for i in 0..n { outline(source, items[i], texts[i], owners) }
+    let outlines = own.push(Outline { head: files, whole: files, heads: [], all: [] })
+    careful_plan(items, Marking { base, outlines, owners }, n, cache)
+  }
+  let attempts = parallel for i in plan.todo { attempt(w, items[i]) }
+  let start = Results { units: plan.kept, wrong: wheres.wrong }
+  let results = for k in 0..plan.todo.len() with s = start {
+    let i = plan.todo[k]
     match attempts[k] {
-      Ready(unit) => Results { ..s, units: s.units.put(todo[k], unit) }
-      Wrong(d) => Results { ..s, wrong: s.wrong.put(todo[k], d) }
+      Ready(unit) => {
+        let kept = Kept { mark: plan.marks.lookup(i).or(no_mark()), origin: i, own: true, unit: whole_unit(unit) }
+        Results { ..s, units: s.units.push(kept) }
+      }
+      Wrong(d) => Results { ..s, wrong: s.wrong.put(i, d) }
     }
   }
   if results.wrong.keys() != [] || !names.sigs.has("main") {
-    not_built(for i in 0..items.len() with out = [] { out ++ listed(results.wrong.lookup(i)) })
+    let wrong = for i in 0..items.len() with out = [] { out ++ listed(results.wrong.lookup(i)) }
+    not_built(unread_first(items, source, wrong))
   } else {
-    let kept = for i in 0..n with kept = [] {
-      if is_compiled(items[i]) {
-        let unit = match results.units.lookup(i) {
-          Some(unit) => unit
-          None => must(cached(cache, marks[i]))
+    let before = for i in 0..n with out = [] { out.push(Before { whole: texts[i].whole, provides: provides[i] }) }
+    let edited = if alike { same_order(cache, texts, results.units) } else { None }
+    match edited {
+      Some(units) => {
+        let program = link(placed_again(w, cache, units), cache.targets, target)
+        let kept = if plan.todo == [] { None } else { Some(Cache { ..cache, items: before, kept: units }) }
+        Built { program, diags: [], kept }
+      }
+      None => {
+        let all = gather_all(w, plan, results.units, numbers_of(items, n))
+        let program = link(all.placed, all.targets, target)
+        if all.fresh || !alike {
+          let used = used_units(all)
+          let order = put_order(all, used)
+          let kept = Cache { compiler, heads, base, items: before, kept: units_of(all, used), order, targets: all.targets }
+          Built { program, diags: [], kept: Some(kept) }
+        } else {
+          Built { program, diags: [], kept: None }
         }
-        kept.push(Kept { mark: marks[i], unit })
-      } else {
-        kept
       }
     }
-    let pieces = for k in kept with all = map() { with_unit(all, k.unit) }
-    let start = Gathered { ids: map().put(EntryKey, 0), keys: [EntryKey], placed: [], kept, fresh: todo != [] }
-    let all = gather(Asking { w, base, outlines, owners, cache }, start, pieces, 0)
-    Built { program: link(all.placed, names, target), diags: [], kept: if all.fresh { all.kept } else { [] } }
   }
 }
 
-fn with_unit(all: Map<Key, Piece>, unit: Bytes) -> Map<Key, Piece> {
-  for m in read_unit(unit) with all = all { all.put(m.key, m.piece) }
+fn gather_all(w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>) -> Gathered {
+  let entry = empty_bytes().put_key(EntryKey)
+  let first = NameAt { data: entry, at: 0, digest: key_digest(entry) }
+  let pieces = for i in 0..units.len() with all = map() { with_pieces(all, units[i].unit, i) }
+  let start = Gathered {
+    ids: map().put(first.digest, 0), names: [first], placed: [], targets: empty_bytes(), units, pieces, fresh: plan.todo != [],
+  }
+  let services = sort_strs(w.names.services.keys())
+  gather(Asking { w, services, numbers, marking: plan.marking, spare: plan.spare }, start, 0)
 }
 
-struct Asking { w: Whole, base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, cache: Cache }
-struct Gathered { ids: Map<Key, Int>, keys: List<Key>, placed: List<Placed>, kept: List<Kept>, fresh: Bool }
-struct Round { pieces: Map<Key, Piece>, kept: List<Kept>, keys: List<Key>, marks: List<Mark> }
+fn whole_unit(unit: Bytes) -> Packed { unit_at(unit, 0, unit.byte_count()) }
+
+// What a build has to do: the units it can use as they are, the items to compile, and the marks of those. Without
+// `marking`, nothing is known about marks. `spare` has the units to look at when something is asked for.
+struct Plan { kept: List<Kept>, todo: List<Int>, marks: Map<Int, Mark>, marking: Option<Marking>, spare: Map<Mark, Kept> }
+struct Marking { base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>> }
+
+// For when no declaration changed. The new units get no marks, so a build that needs marks makes them again.
+fn quick_plan(items: List<Item>, texts: List<TextMarks>, cache: Cache) -> Plan {
+  let todo = for i in 0..texts.len() with todo = [] {
+    if is_compiled(items[i]) && cache.items[i].whole != texts[i].whole { todo.push(i) } else { todo }
+  }
+  let kept = if todo == [] {
+    cache.kept
+  } else {
+    for k in cache.kept with kept = [] {
+      if k.origin >= 0 && cache.items[k.origin].whole != texts[k.origin].whole { kept } else { kept.push(k) }
+    }
+  }
+  Plan { kept, todo, marks: map(), marking: None, spare: map() }
+}
+
+fn careful_plan(items: List<Item>, m: Marking, n: Int, cache: Cache) -> Plan {
+  let marks = parallel for i in 0..n { item_mark(m.base, m.outlines, i) }
+  let spare = for k in cache.kept with spare = map() { if k.mark == no_mark() { spare } else { spare.put(k.mark, k) } }
+  let start = Plan { kept: [], todo: [], marks: map(), marking: Some(m), spare }
+  for i in 0..n with p = start {
+    if !is_compiled(items[i]) {
+      p
+    } else {
+      match p.spare.lookup(marks[i]) {
+        Some(k) => Plan { ..p, kept: p.kept.push(Kept { ..k, origin: i, own: true }) }
+        None => Plan { ..p, todo: p.todo.push(i), marks: p.marks.put(i, marks[i]) }
+      }
+    }
+  }
+}
+
+// The item that declares each function and layer.
+fn numbers_of(items: List<Item>, n: Int) -> Map<Str, Int> {
+  for i in 0..n with out = map() {
+    match items[i] {
+      FuncItem(f) => out.put(f.name, i)
+      LayerItem(name, _, _, _) => out.put(name.name, i)
+      _ => out
+    }
+  }
+}
+
+// ---- What a program needs ----
+
+// Where a piece is: the number of its unit, and its own number in there.
+struct Found { unit: Int, piece: Int }
+
+fn with_pieces(all: Map<Int, Found>, u: Packed, number: Int) -> Map<Int, Found> {
+  for i in 0..piece_count(u) with all = all {
+    let entry = u.start + 12 + 12 * u.data.number_at(u.pieces + 20 * i, 4)
+    all.put(u.data.number_at(entry, 8), Found { unit: number, piece: i })
+  }
+}
+
+struct Asking { w: Whole, services: List<Str>, numbers: Map<Str, Int>, marking: Option<Marking>, spare: Map<Mark, Kept> }
+
+// `ids` gives a number to the digest of each name that the program needs. Names of places in memory that are no pieces
+// have numbers below zero: -1 for the line of the piece itself, and -2, -3.. for the services.
+struct Gathered {
+  ids: Map<Int, Int>, names: List<NameAt>, placed: List<Placed>, targets: Bytes, units: List<Kept>, pieces: Map<Int, Found>, fresh: Bool,
+}
+struct Round { units: List<Kept>, pieces: Map<Int, Found>, keys: List<Key>, marks: List<Mark>, constants: List<Made>, fresh: Bool }
 
 // Collects every piece the program reaches, one round after the other: what the pieces from `from` on refer to makes up
-// the next round. Constants are quick to make. Code that is neither in `pieces` nor in the cache compiles in parallel.
-fn gather(a: Asking, g: Gathered, pieces: Map<Key, Piece>, from: Int) -> Gathered {
-  let to = g.keys.len()
+// the next round. Constants are quick to make. Code that is in no unit yet compiles in parallel.
+fn gather(a: Asking, g: Gathered, from: Int) -> Gathered {
+  let to = g.names.len()
   if from == to {
     g
   } else {
-    let start = Round { pieces, kept: g.kept, keys: [], marks: [] }
+    let start = Round { units: g.units, pieces: g.pieces, keys: [], marks: [], constants: [], fresh: g.fresh }
     let round = for i in from..to with r = start {
-      let key = g.keys[i]
-      if !is_code(key) || r.pieces.has(key) {
-        r
-      } else {
-        let mark = key_mark(a.base, a.outlines, a.owners, key)
-        match cached(a.cache, mark) {
-          Some(unit) => Round { ..r, pieces: with_unit(r.pieces, unit), kept: r.kept.push(Kept { mark, unit }) }
-          None => Round { ..r, keys: r.keys.push(key), marks: r.marks.push(mark) }
-        }
-      }
+      if r.pieces.has(g.names[i].digest) { r } else { missing(a, r, key_of(g.names[i])) }
     }
     let units = parallel for key in round.keys { asked(a.w, key) }
-    let known = for unit in units with all = round.pieces { with_unit(all, unit) }
-    let kept = for i in 0..units.len() with kept = round.kept { kept.push(Kept { mark: round.marks[i], unit: units[i] }) }
-    let before = Gathered { ..g, kept, fresh: g.fresh || units != [] }
-    let next = for i in from..to with s = before {
-      let key = s.keys[i]
-      place_piece(s, a.w, key, if is_code(key) { must(known.lookup(key)) } else { data_piece(a.w, key) })
+    let coded = for i in 0..units.len() with r = (Round { ..round, fresh: round.fresh || units != [] }) {
+      let origin = a.numbers.lookup(asked_name(round.keys[i])).or(-1)
+      with_unit(r, Kept { mark: round.marks[i], origin, own: false, unit: whole_unit(units[i]) })
     }
-    gather(a, next, known, to)
+    let known = if coded.constants == [] {
+      coded
+    } else {
+      let unit = whole_unit(put_unit(coded.constants))
+      with_unit(coded, Kept { mark: no_mark(), origin: -1, own: false, unit })
+    }
+    let before = Gathered { ..g, units: known.units, pieces: known.pieces, fresh: known.fresh }
+    gather(a, for i in from..to with s = before { place_piece(s, a.w, a.services, i) }, to)
   }
 }
 
-struct Reaching { ids: Map<Key, Int>, keys: List<Key>, targets: List<Int> }
+fn with_unit(r: Round, k: Kept) -> Round {
+  Round { ..r, pieces: with_pieces(r.pieces, k.unit, r.units.len()), units: r.units.push(k) }
+}
 
-// Adds a piece, and asks for the ones it refers to.
-fn place_piece(g: Gathered, w: Whole, key: Key, p: Piece) -> Gathered {
-  let start = Reaching { ids: g.ids, keys: g.keys, targets: [] }
-  let next = for r in p.refs with s = start {
-    match r.to {
-      PlaceKey => Reaching { ..s, targets: s.targets.push(-1) }
-      ServiceKey(_) => Reaching { ..s, targets: s.targets.push(-1) }
-      _ => {
-        match s.ids.lookup(r.to) {
-          Some(id) => Reaching { ..s, targets: s.targets.push(id) }
-          None => {
-            let id = s.keys.len()
-            Reaching { ids: s.ids.put(r.to, id), keys: s.keys.push(r.to), targets: s.targets.push(id) }
-          }
+fn missing(a: Asking, r: Round, key: Key) -> Round {
+  if key == PathsKey {
+    // It has the lines where files start, so it is never kept.
+    let unit = whole_unit(put_unit([Made { key, piece: data_piece(a.w, key) }]))
+    with_unit(r, Kept { mark: no_mark(), origin: -2, own: false, unit })
+  } else if !is_code(key) {
+    Round { ..r, constants: r.constants.push(Made { key, piece: data_piece(a.w, key) }), fresh: true }
+  } else {
+    let mark = match a.marking {
+      Some(m) => key_mark(m.base, m.outlines, m.owners, key)
+      None => no_mark()
+    }
+    match a.spare.lookup(mark) {
+      Some(k) => with_unit(r, Kept { ..k, origin: a.numbers.lookup(asked_name(key)).or(-1), own: false })
+      None => Round { ..r, keys: r.keys.push(key), marks: r.marks.push(mark) }
+    }
+  }
+}
+
+fn service_of(key: Key) -> Str {
+  match key {
+    ServiceKey(name) => name
+    _ => trap("not a service")
+  }
+}
+
+struct Reaching { ids: Map<Int, Int>, names: List<NameAt>, targets: Bytes, here: Bool }
+
+// Adds piece `i`, and gives numbers to the names it refers to.
+fn place_piece(g: Gathered, w: Whole, services: List<Str>, i: Int) -> Gathered {
+  let found = must(g.pieces.lookup(g.names[i].digest))
+  let u = g.units[found.unit].unit
+  let data = u.data
+  let entry = u.pieces + 20 * found.piece
+  let n = data.number_at(entry + 4, 4)
+  let body = u.bodies + data.number_at(entry + 12, 4)
+  let start = Reaching { ids: g.ids, names: g.names, targets: g.targets, here: false }
+  let first = g.targets.byte_count()
+  let next = for t in 0..n with s = start {
+    let key = data.number_at(body + 4 * t, 4)
+    let digest = data.number_at(u.start + 12 + 12 * key, 8)
+    match s.ids.lookup(digest) {
+      Some(id) => Reaching { ..s, targets: s.targets.push_bytes(id, 8), here: s.here || id == -1 }
+      None => {
+        let name = name_at(u, key)
+        let id = match data.byte_at(name.at) {
+          14 => -1
+          15 => -2 - position_of(services, service_of(key_of(name)), 0)
+          _ => s.names.len()
         }
+        let names = if id < 0 { s.names } else { s.names.push(name) }
+        Reaching { ids: s.ids.put(digest, id), names, targets: s.targets.push_bytes(id, 8), here: s.here || id == -1 }
       }
     }
   }
-  let one = Placed { piece: p, targets: next.targets, is_code: is_code(key), line: origin_of(w, key) }
-  Gathered { ..g, ids: next.ids, keys: next.keys, placed: g.placed.push(one) }
+  let is_code = g.names[i].data.byte_at(g.names[i].at) < 7
+  let one = placed_at(w, u, Position { unit: found.unit, piece: found.piece, targets: first, is_code, here: next.here })
+  Gathered { ..g, ids: next.ids, names: next.names, placed: g.placed.push(one), targets: next.targets }
 }
 
-test "a unit survives being written and read" {
+// The numbers that the units the next build can use will have. The others have -1.
+fn used_units(g: Gathered) -> List<Int> {
+  let used: Map<Int, Bool> = for p in g.placed with used = map() { used.put(p.at.unit, true) }
+  let start = Counted { numbers: [], next: 0 }
+  let done = for i in 0..g.units.len() with s = start {
+    let k = g.units[i]
+    if k.own || k.origin > -2 && used.has(i) {
+      Counted { numbers: s.numbers.push(s.next), next: s.next + 1 }
+    } else {
+      Counted { ..s, numbers: s.numbers.push(-1) }
+    }
+  }
+  done.numbers
+}
+
+struct Counted { numbers: List<Int>, next: Int }
+
+fn units_of(g: Gathered, numbers: List<Int>) -> List<Kept> {
+  for i in 0..numbers.len() with out = [] { if numbers[i] < 0 { out } else { out.push(g.units[i]) } }
+}
+
+// ---- The order of the last build ----
+//
+// The order of the pieces only depends on what each of them refers to. So if the edited items refer to the same names as
+// before, it is still right, and there is no need to walk through all references again.
+
+// For each piece: its unit, or -1 for the one with the paths, its number in there, where its targets start, and whether
+// it is code and has places in it.
+fn put_order(g: Gathered, numbers: List<Int>) -> Bytes {
+  for p in g.placed with b = empty_bytes() {
+    let flags = (if p.at.is_code { 1 } else { 0 }) + (if p.at.here { 2 } else { 0 })
+    b.push_bytes(numbers[p.at.unit], 8).push_bytes(p.at.piece, 4).push_bytes(p.at.targets * 4 + flags, 4)
+  }
+}
+
+// The units of the last build with those of the edited items in place, if they refer to the same names. `now` has the
+// units that are still valid, and the new ones.
+fn same_order(cache: Cache, texts: List<TextMarks>, now: List<Kept>) -> Option<List<Kept>> {
+  let edited: Map<Int, Kept> = for k in now with out = map() {
+    if k.own && cache.items[k.origin].whole != texts[k.origin].whole { out.put(k.origin, k) } else { out }
+  }
+  for i in 0..cache.kept.len() with all = Some(cache.kept) {
+    let old = cache.kept[i]
+    if old.origin < 0 || cache.items[old.origin].whole == texts[old.origin].whole {
+      all
+    } else {
+      match edited.lookup(old.origin) {
+        Some(new) => if same_names(old.unit, new.unit) { replaced(all, i, new) } else { None }
+        None => None
+      }
+    }
+  }
+}
+
+fn replaced(all: Option<List<Kept>>, i: Int, new: Kept) -> Option<List<Kept>> {
+  match all {
+    Some(units) => Some(units.set(i, new))
+    None => None
+  }
+}
+
+// Whether two units have the same pieces, which refer to the same names in the same order.
+fn same_names(a: Packed, b: Packed) -> Bool {
+  piece_count(a) == piece_count(b) && names_in(a) == names_in(b)
+}
+
+fn names_in(u: Packed) -> Bytes {
+  for i in 0..piece_count(u) with out = empty_bytes() {
+    let entry = u.pieces + 20 * i
+    let n = u.data.number_at(entry + 4, 4)
+    let body = u.bodies + u.data.number_at(entry + 12, 4)
+    let named = out.push_bytes(name_at(u, u.data.number_at(entry, 4)).digest, 8).push_bytes(n, 8)
+    for t in 0..n with out = named { out.push_bytes(name_at(u, u.data.number_at(body + 4 * t, 4)).digest, 8) }
+  }
+}
+
+fn placed_again(w: Whole, cache: Cache, units: List<Kept>) -> List<Placed> {
+  let order = cache.order
+  let paths = whole_unit(put_unit([Made { key: PathsKey, piece: data_piece(w, PathsKey) }]))
+  for i in 0..order.byte_count() / 16 with out = [] {
+    let unit = order.number_at(16 * i, 8)
+    let last = order.number_at(16 * i + 12, 4)
+    let at = Position {
+      unit, piece: order.number_at(16 * i + 8, 4), targets: last / 4, is_code: bit_and(last, 1) == 1, here: bit_and(last, 2) == 2,
+    }
+    out.push(placed_at(w, if unit < 0 { paths } else { units[unit].unit }, at))
+  }
+}
+
+// Only pieces with places in them need to know their line.
+fn placed_at(w: Whole, u: Packed, at: Position) -> Placed {
+  let entry = u.pieces + 20 * at.piece
+  let refs = u.bodies + u.data.number_at(entry + 12, 4) + 4 * u.data.number_at(entry + 4, 4)
+  let count = u.data.number_at(entry + 8, 4)
+  let line = if at.here { origin_of(w, key_of(name_at(u, u.data.number_at(entry, 4)))) } else { 0 }
+  Placed { data: u.data, refs, count, code: refs + 16 * count, size: u.data.number_at(entry + 16, 4), at, line }
+}
+
+test "names survive being written and read" {
   let t = TyNamed("Map", [TyStr, TyList(TyParam("T"))])
-  let refs = [
-    Ref { at: 0, to: TypeKey(t), add: -5, width: -2 },
-    Ref { at: 70000, to: TextsKey(["é", ""]), add: 3, width: 8 },
-    Ref { at: 4, to: ServiceKey("Log"), add: 0, width: 0 },
+  let keys = [
+    FuncKeyOf("f", [TyInt, t]), PreKey("g", []), WhereKey(t), LayerOpKey("L", 3), HostOpKey("H", 300), EntryKey, ReleaseKey,
+    TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
+    ServiceKey("Log"),
   ]
-  let unit = [
-    Made { key: FuncKeyOf("f", [TyInt, t]), piece: Piece { bytes: empty_bytes().push_bytes(-1, 8), refs } },
-    Made { key: EntryKey, piece: no_data() },
-  ]
-  assert read_unit(put_unit(unit)) == unit
+  for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
 }
 
-test "a cache finds its units, unless it is damaged" {
-  let unit = empty_bytes().push_text("unit")
-  let one = Kept { mark: Mark { a: 1, b: 2 }, unit: empty_bytes() }
-  let data = put_cache([one, Kept { mark: Mark { a: 1, b: 3 }, unit }])
-  assert cached(read_cache(data), Mark { a: 1, b: 3 }) == Some(unit)
-  assert cached(read_cache(data), Mark { a: 2, b: 3 }) == None
-  assert read_cache(data.set_bytes(data.byte_count() - 1, 0, 1)) == no_cache()
-  assert read_cache(empty_bytes().push_text("short")) == no_cache()
+test "a cache survives being written and read, unless it is damaged" {
+  let ref = Ref { at: 70000, to: PlaceKey, add: 3, width: -2 }
+  let unit = whole_unit(put_unit([Made { key: EntryKey, piece: Piece { bytes: empty_bytes().push_bytes(-1, 8), refs: [ref] } }]))
+  let items = [Before { whole: Mark { a: 1, b: -2 }, provides: ["A", "B"] }, Before { whole: no_mark(), provides: [] }]
+  let one = Kept { mark: Mark { a: 5, b: 6 }, origin: 1, own: true, unit }
+  let kept = [one, Kept { ..one, origin: -1, own: false }]
+  let order = empty_bytes().push_text("order")
+  let targets = empty_bytes().push_text("targets")
+  let c = Cache { compiler: Mark { a: 7, b: 8 }, heads: Mark { a: 1, b: 2 }, base: Mark { a: 3, b: 4 }, items, kept, order, targets }
+  let data = put_cache(c)
+  assert put_cache(read_cache(data, c.compiler)) == data
+  let again = read_cache(data, c.compiler)
+  assert again.items == items && again.heads == c.heads && again.base == c.base && again.order == order && again.targets == targets
+  assert again.kept[1].origin == -1 && !again.kept[1].own && key_of(name_at(again.kept[1].unit, 0)) == EntryKey
+  assert read_cache(data, Mark { a: 7, b: 9 }) == no_cache()
+  assert read_cache(data.set_bytes(data.byte_count() - 1, 0, 1), c.compiler) == no_cache()
+  assert read_cache(empty_bytes().push_text("short"), c.compiler) == no_cache()
+}
+
+test "a finished program is found by its key, unless it is damaged" {
+  let key = Mark { a: 1, b: 2 }
+  let program = empty_bytes().push_text("program")
+  let data = put_finished(key, map().put("notes", "text"), program)
+  let notes = Mark { a: empty_bytes().push_text("text").digest(1), b: empty_bytes().push_text("text").digest(2) }
+  assert read_finished(data, key) == Some(Finished { embedded: map().put("notes", notes), program })
+  assert read_finished(data, Mark { a: 1, b: 3 }) == None
+  assert read_finished(data.set_bytes(data.byte_count() - 1, 0, 1), key) == None
+  assert read_finished(empty_bytes(), key) == None
 }

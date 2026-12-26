@@ -42,7 +42,7 @@ fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
     0
   } else if verb == "check" && args.len() == 2 {
     let source = load(file, false)?
-    reject(mistakes_in(parse_all(source)?), source)?
+    reject(mistakes_in(parse_all(source)?, source), source)?
     0
   } else if verb == "run" && args.len() >= 2 {
     let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
@@ -115,45 +115,27 @@ fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
 
 fn native_text() -> Str { embed "../runtime/native.agua" }
 
-fn load(path: Str, native: Bool) -> Source needs Files fails Str {
-  let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [] }
-  let user = for file in files_of(path)? with s = empty {
+struct Written { path: Str, text: Str }
+
+fn read_files(path: Str) -> List<Written> needs Files fails Str {
+  for file in files_of(path)? with out = [] {
     let text = Files.read(file) catch { e => fail "cannot read ${file}: ${explain(e)}" }
-    Source { ..s, files: s.files.push(File { path: file, start: s.text.size() }), text: s.text ++ text ++ "\n" }
+    out.push(Written { path: file, text })
   }
-  let shared = user.text ++ prelude_text()
-  let text = if native { shared ++ native_text() } else { shared }
-  Source { ..user, user: user.text.size(), runtime: shared.size(), text, lines: line_starts(text, 0, [0]) }
 }
 
-fn folder_of(path: Str, i: Int) -> Str {
-  if i == 0 { "" } else if path.byte(i - 1) == 47 { path.slice(0, i) } else { folder_of(path, i - 1) }
-}
+fn load(path: Str, native: Bool) -> Source needs Files fails Str { join_files(read_files(path)?, native) }
 
-// Replaces `embed "name"` by the text of that file, which sits next to the program's.
-fn embed_files(toks: List<Token>, folder: Str, embedded: Map<Str, Str>) -> List<Token> fails Diag {
-  for t in toks with out = [] {
-    let before = if out == [] { t } else { out[out.len() - 1] }
-    match t.tok {
-      TokStr(parts) => {
-        if before.tok != TokLower("embed") {
-          out.push(t)
-        } else {
-          let name = match plain(parts) {
-            Some(name) => name
-            None => fail oops("cannot_embed", t.span, "`embed` takes the name of a file")
-          }
-          let text = match embedded.lookup(folder ++ name) {
-            Some(text) => text
-            None => fail oops("cannot_embed", t.span, "cannot read ${folder ++ name}")
-          }
-          let tok = TokStr(if text == "" { [] } else { [PartText(text)] })
-          out.set(out.len() - 1, Token { tok, span: until(before.span, t.span), fresh: before.fresh })
-        }
-      }
-      _ => out.push(t)
-    }
+fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
+  let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [], embedded: map() }
+  let user = for f in all with s = empty {
+    Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size() }), text: s.text ++ f.text ++ "\n" }
   }
+  let n = user.text.size()
+  let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
+  let runtime = shared.text.size()
+  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() } else { shared.text } }
+  Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 
 // The files that a program embeds, by path. Looking for too many does no harm, and `embed_files` reports missing ones.
@@ -173,45 +155,11 @@ fn with_file(all: Map<Str, Str>, file: Str) -> Map<Str, Str> needs Files fails F
   all.put(file, Files.read(file)?)
 }
 
-fn file_text(s: Source, i: Int) -> Str {
-  s.text.slice(s.files[i].start, if i + 1 < s.files.len() { s.files[i + 1].start } else { s.user })
+fn parse_all(s: Source) -> List<Item> fails Str {
+  parse_files(s) catch { d => fail render(d, s) }
 }
 
-enum Parsed { Items(List<Item>), Unparsed(Diag) }
-
-// Every item, with those of the prelude and the runtime last.
-fn parse_files(s: Source, embedded: Map<Str, Str>) -> List<Item> fails Diag {
-  let n = s.files.len()
-  let parsed = parallel for i in 0..n + 1 {
-    let done = if i < n {
-      let path = s.files[i].path
-      parse_text(file_text(s, i), s.files[i].start, folder_of(path, path.size()), embedded)
-    } else {
-      parse_text(s.text.slice(s.user, s.text.size()), s.user, "", embedded)
-    }
-    done
-  }
-  for p in parsed with items = [] {
-    match p {
-      Items(more) => items ++ more
-      Unparsed(d) => fail d
-    }
-  }
-}
-
-fn parse_text(text: Str, start: Int, folder: Str, embedded: Map<Str, Str>) -> Parsed {
-  let done = parsed_text(text, start, folder, embedded) catch { d => Unparsed(d) }
-  done
-}
-
-fn parsed_text(text: Str, start: Int, folder: Str, embedded: Map<Str, Str>) -> Parsed fails Diag {
-  Items(parse(text, start, embed_files(lex(text, start)?, folder, embedded)?)?)
-}
-
-fn parse_all(s: Source) -> List<Item> needs Files fails Str {
-  parse_files(s, read_embedded(s)) catch { d => fail render(d, s) }
-}
-
+// Says what is wrong with a program, if anything is.
 fn reject(diags: List<Diag>, source: Source) fails Str {
   if diags != [] { fail (for d in diags with out = [] { out.push(render(d, source)) }).join("\n\n") }
 }
@@ -219,7 +167,7 @@ fn reject(diags: List<Diag>, source: Source) fails Str {
 fn prove(path: Str) -> Int needs Console, Files fails Str {
   let source = load(path, false)?
   let items = parse_all(source)?
-  let checked = check(items)
+  let checked = check(items, source)
   reject(checked.diags, source)?
   let verdicts = prove_all(items, checked.program, source)
   for v in verdicts { Console.print(show_verdict(v, source)) }
@@ -230,7 +178,7 @@ fn prove(path: Str) -> Int needs Console, Files fails Str {
 
 fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {
   let source = load(path, false)?
-  let checked = check(parse_all(source)?)
+  let checked = check(parse_all(source)?, source)
   reject(checked.diags, source)?
   if !testing && !checked.program.funcs.has("main") { fail "${path} has no `fn main()`" }
   emit(checked.program, source, testing)
@@ -253,19 +201,49 @@ fn cache_file(path: Str, target: Str) -> Option<Str> needs Process {
 }
 
 fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
-  let source = load(path, true)?
-  let embedded = read_embedded(source)
-  let items = parse_files(source, embedded) catch { d => fail render(d, source) }
+  let files = read_files(path)?
   // The compiler's own bytes say which compiler this is. Without them, or a place to keep it, there is no cache.
-  let compiler = Files.read_bytes("/proc/self/exe") catch { _ => empty_bytes() }
-  let file = if compiler == empty_bytes() { "" } else { cache_file(path, target).or("") }
-  let old = Files.read_bytes(file) catch { _ => empty_bytes() }
-  let texts = for name in embedded.keys() with b = empty_bytes() { b.put_text(name).put_text(must(embedded.lookup(name))) }
-  let built = build_program(items, source, texts, target, mark_of(compiler), read_cache(old))
-  reject(built.diags, source)?
-  if built.program == empty_bytes() { fail "${path} has no `fn main()`" }
-  if file != "" && built.kept != [] { Files.replace(file, put_cache(built.kept)) catch { _ => () } }
-  built.program
+  let itself = Files.read_bytes("/proc/self/exe") catch { _ => empty_bytes() }
+  let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
+  let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
+  let given = for f in files with b = empty_bytes().put_mark(compiler).put_text(target) {
+    b.put_text(f.path).put_mark(mark_of(empty_bytes().push_text(f.text)))
+  }
+  let key = mark_of(given)
+  match finished(slot, key) {
+    Some(program) => program
+    None => {
+      let source = join_files(files, true)
+      let items = parse_all(source)?
+      let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
+      let built = build_program(items, source, target, compiler, read_cache(old, compiler))
+      reject(built.diags, source)?
+      if built.program == empty_bytes() { fail "${path} has no `fn main()`" }
+      if slot != "" {
+        match built.kept {
+          Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
+          None => ()
+        }
+        Files.replace("${slot}.program", put_finished(key, source.embedded, built.program)) catch { _ => () }
+      }
+      built.program
+    }
+  }
+}
+
+// The program that an earlier build made from the same files, if the ones it embeds are the same too.
+fn finished(slot: Str, key: Mark) -> Option<Bytes> needs Files {
+  let old = Files.read_bytes("${slot}.program") catch { _ => empty_bytes() }
+  match read_finished(old, key) {
+    Some(f) => {
+      let same = for path in f.embedded.keys() with same = true {
+        let text = Files.read(path) catch { _ => "" }
+        same && f.embedded.lookup(path) == Some(mark_of(empty_bytes().push_text(text)))
+      }
+      if same { Some(f.program) } else { None }
+    }
+    None => None
+  }
 }
 
 fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str {

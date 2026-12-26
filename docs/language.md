@@ -173,7 +173,7 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 |---|---|
 | Lists | `len`, `push`, `set(index, x)`, `get(index) -> Option`, `contains`, `reverse`, `join(separator)` |
 | Text | `chars`, `split(separator)`, `trim`, `parse_int -> Option<Int>`, `starts_with`, `ends_with` |
-| Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)` |
+| Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)`, `find_text(part, from) -> Option<Int>` |
 | Maps | `put(key, value)`, `lookup(key) -> Option`, `has(key)`, `keys` |
 | Options | `or(default)` |
 | Bytes | `push_bytes(value, width)`, `set_bytes(index, value, width)`, `push_text`, `push_all`, `byte_count`, `byte_at(index)`, `number_at(index, width)`, `copy_bytes(from, to)`, `copy_text(from, to)`, `digest(seed) -> Int` |

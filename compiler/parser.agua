@@ -32,6 +32,7 @@ enum Kind {
   AProvide(Str, List<Expr>, Expr),
   AnAssert(Expr),
   ABecome(Str, Expr),
+  AnUnread, // a body that is only looked at when something needs it
 }
 
 enum StrPart { StrText(Str), StrExpr(Expr) }
@@ -143,6 +144,7 @@ fn unexpected(wanted: Str) -> Diag needs Cursor {
     TokUpper(s) => "`${s}`"
     TokWord(s) => "`${s}`"
     TokSign(s) => "`${s}`"
+    TokBody => "`{`"
   }
   oops("syntax_error", next.span, "expected ${wanted}, found ${found}")
 }
@@ -308,8 +310,17 @@ fn item() -> Item needs Cursor fails Diag {
     let state = if eat("(") { params(")")? } else { [] }
     let _ = expect_sign("for")?
     let implements = upper("a service name")?
-    let _ = expect_sign("{")?
-    LayerItem(name, state, implements, functions([])?)
+    let unread = Func {
+      name: "", span: Cursor.peek().span, tparams: [], params: [], ret: None, uses: [], failure: None, pre: [], post: [],
+      body: None,
+    }
+    match unread_body() {
+      Some(all) => LayerItem(name, state, implements, [Func { ..unread, body: Some(all) }])
+      None => {
+        let _ = expect_sign("{")?
+        LayerItem(name, state, implements, functions([])?)
+      }
+    }
   } else if eat("test") {
     let tok = Cursor.peek().tok
     Cursor.advance()
@@ -321,12 +332,26 @@ fn item() -> Item needs Cursor fails Diag {
     match name {
       Some(text) => {
         let inputs = if eat("(") { params(")")? } else { [] }
-        TestItem(Named { name: text, span: until(start, at) }, inputs, block()?)
+        let body = match unread_body() {
+          Some(unread) => unread
+          None => block()?
+        }
+        TestItem(Named { name: text, span: until(start, at) }, inputs, body)
       }
       None => fail oops("syntax_error", at, "a test name is a plain, non-empty string")
     }
   } else {
     fail unexpected("`fn`, `struct`, `enum`, `service`, `layer` or `test`")
+  }
+}
+
+fn unread_body() -> Option<Expr> needs Cursor {
+  let next = Cursor.peek()
+  if next.tok == TokBody {
+    Cursor.advance()
+    Some(Expr { kind: AnUnread, span: next.span })
+  } else {
+    None
   }
 }
 
@@ -377,7 +402,14 @@ fn function() -> Func needs Cursor fails Diag {
     name, span: at, tparams, params: inputs, ret, uses, failure, pre: [], post: [], body: None,
   }
   let promised = contracts(bare)?
-  if is("{") { Func { ..promised, body: Some(block()?) } } else { promised }
+  let unread = unread_body()
+  if unread != None {
+    Func { ..promised, body: unread }
+  } else if is("{") {
+    Func { ..promised, body: Some(block()?) }
+  } else {
+    promised
+  }
 }
 
 fn service_names(out: List<Named>) -> List<Named> needs Cursor fails Diag {
@@ -768,5 +800,97 @@ fn capitalized(name: Str) -> Kind needs Cursor fails Diag {
     AStruct(name, base, fields)
   } else {
     AVariant(name, [])
+  }
+}
+
+// ---- Files ----
+
+fn folder_of(path: Str, i: Int) -> Str {
+  if i == 0 { "" } else if path.byte(i - 1) == 47 { path.slice(0, i) } else { folder_of(path, i - 1) }
+}
+
+// Replaces `embed "name"` by the text of that file, which sits next to the program's.
+fn embed_files(toks: List<Token>, folder: Str, embedded: Map<Str, Str>) -> List<Token> fails Diag {
+  for t in toks with out = [] {
+    let before = if out == [] { t } else { out[out.len() - 1] }
+    match t.tok {
+      TokStr(parts) => {
+        if before.tok != TokLower("embed") {
+          out.push(t)
+        } else {
+          let name = match plain(parts) {
+            Some(name) => name
+            None => fail oops("cannot_embed", t.span, "`embed` takes the name of a file")
+          }
+          let text = match embedded.lookup(folder ++ name) {
+            Some(text) => text
+            None => fail oops("cannot_embed", t.span, "cannot read ${folder ++ name}")
+          }
+          let tok = TokStr(if text == "" { [] } else { [PartText(text)] })
+          out.set(out.len() - 1, Token { tok, span: until(before.span, t.span), fresh: before.fresh })
+        }
+      }
+      _ => out.push(t)
+    }
+  }
+}
+
+fn file_text(s: Source, i: Int) -> Str {
+  s.text.slice(s.files[i].start, if i + 1 < s.files.len() { s.files[i + 1].start } else { s.user })
+}
+
+enum Parsed { Items(List<Item>), Unparsed(Diag) }
+
+// Every item, with those of the prelude and the runtime last. Most bodies are left for `whole_item`.
+fn parse_files(s: Source) -> List<Item> fails Diag {
+  let n = s.files.len()
+  let parsed = parallel for i in 0..n + 1 {
+    let start = if i < n { s.files[i].start } else { s.user }
+    let text = if i < n { file_text(s, i) } else { s.text.slice(s.user, s.text.size()) }
+    // Without bodies, a few rare programs look wrong, so reading all of it has the last word.
+    let done = parse_heads(text, start, s) catch { _ => {
+      let again = parse_text(text, start, s) catch { d => Unparsed(d) }
+      again
+    } }
+    done
+  }
+  for p in parsed with items = [] {
+    match p {
+      Items(more) => items ++ more
+      Unparsed(d) => fail d
+    }
+  }
+}
+
+fn parse_heads(text: Str, start: Int, s: Source) -> Parsed fails Diag { Items(parse(text, start, lex_heads(text, start)?)?) }
+
+fn parse_text(text: Str, start: Int, s: Source) -> Parsed fails Diag {
+  let file = for f in s.files with path = "" { if f.start <= start && start < s.user { f.path } else { path } }
+  Items(parse(text, start, embed_files(lex(text, start)?, folder_of(file, file.size()), s.embedded)?)?)
+}
+
+fn is_unread(body: Option<Expr>) -> Bool {
+  match body {
+    Some(e) => e.kind == AnUnread
+    None => false
+  }
+}
+
+// The item with its body.
+fn whole_item(item: Item, s: Source) -> Item fails Diag {
+  let unread = match item {
+    FuncItem(f) => is_unread(f.body)
+    LayerItem(_, _, _, ops) => ops != [] && is_unread(ops[0].body)
+    TestItem(_, _, body) => is_unread(Some(body))
+    _ => false
+  }
+  if unread {
+    let at = extent(item)
+    match parse_text(s.text.slice(at.start, at.end), at.start, s)? {
+      Items(all) => all[0]
+      Unparsed(d) => fail d
+    }
+  } else {
+    item
   }
 }

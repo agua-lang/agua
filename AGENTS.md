@@ -57,13 +57,14 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and
   only then use it in the compiler.
 - To add a runtime function, declare it in `runtime/prelude.agua`, write `rt_NAME` in both `runtime/native.agua` and
-  `runtime/runtime.c`, and list it in `known` in `compiler/check.agua`.
+  `runtime/runtime.c`, and list it in `is_builtin` in `compiler/check.agua`.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   The compiler built that way must produce the same bytes as the x86-64 one.
 - `compiler/prove.agua` must follow exactly what a running program does. Whatever it does not know has to become an
   unknown value, never a guess. When you change it or the meaning of the language, add a false claim that a wrong version
   would accept to `proofs` in `tests/run.agua`.
-- Anything new that a unit's code depends on belongs in its mark in `compiler/units.agua`. When a build looks stale,
+- Anything new that a unit's code depends on belongs in its mark in `compiler/units.agua`, and in `heads` or `base` there if
+  it can change without the item's own text. When a build looks stale,
   compare it with one made with `AGUA_CACHE=`, which turns the cache off.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.

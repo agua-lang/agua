@@ -157,6 +157,7 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     },
     Mistake { code: "type_mismatch", text: "fn a() -> Int { if true { 1 } else { \"\" } }" },
     Mistake { code: "unused_value", text: "fn a() { 1; () }" },
+    Mistake { code: "syntax_error", text: "fn a() -> Int\nfn b() -> Int { a() }" },
     Mistake { code: "syntax_error", text: "fn a(n: Int) -> Bool { 0 < n < 9 }" },
     Mistake {
       code: "impure_parallel", text: "fn a() needs Console { let x = parallel for i in 0..3 { Console.print(\"\") } }",
@@ -170,7 +171,8 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
   ]
   for m in all with failed = 0 {
     let ran = program(under, "check", m.text)?
-    let ok = ran.status == 2 && ran.output.starts_with("error[${m.code}]")
+    let built = program(under, "run", m.text)?
+    let ok = ran.status == 2 && ran.output.starts_with("error[${m.code}]") && built == ran
     failed + verdict("refused: ${m.text.split("\n").join(" ")}", ok, ran)
   }
 }
@@ -221,6 +223,8 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
     Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
     Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
     Edit { from: "short by", to: "lacks" },
+    Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
+    Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
   ]
   let file = "${under.folder}/program.agua"
   let mine = "${under.folder}/with-cache"

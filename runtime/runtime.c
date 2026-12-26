@@ -473,6 +473,17 @@ static P rt_slice(P s, I from, I to, Type *t) {
   return out;
 }
 
+static P rt_find_text(P s, P part, I from, Type *t) {
+  I n = S(s)->len, m = S(part)->len, at = -1;
+  if (from < 0 || from > n) {
+    snprintf(trap_msg, sizeof trap_msg, "byte %lld is outside a text of %lld", (long long)from, (long long)n);
+    trap(trap_msg, "a call to `find_text`");
+  }
+  for (I i = from; i + m <= n && at < 0; i++) if (!memcmp(S(s)->b + i, S(part)->b, m)) at = i;
+  rel(s);
+  rel(part);
+  return at < 0 ? mkdata(t, 0) : some(t, at);
+}
 static P rt_empty_bytes(Type *t) { P b = mkstr("", 0); b->ty = &Ty_Bytes; return b; }
 static P bytes_room(P b, I extra) {
   I n = S(b)->len;

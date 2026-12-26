@@ -575,7 +575,14 @@ fn data_piece(w: Whole, key: Key) -> Piece {
 
 // ---- Linking ----
 
-struct Placed { piece: Piece, targets: List<Int>, is_code: Bool, line: Int }
+// A piece as number `piece` of a unit. The numbers of its targets, 8 bytes each, start at `targets` in a list that all
+// pieces share. `here` says that it has places in it, which depend on the line it starts on.
+struct Position { unit: Int, piece: Int, targets: Int, is_code: Bool, here: Bool }
+
+// A piece in the bytes of its unit: where its `count` references and its code are.
+struct Placed {
+  data: Bytes, refs: Int, count: Int, code: Int, size: Int, at: Position, line: Int,
+}
 
 fn is_code(key: Key) -> Bool {
   match key {
@@ -604,27 +611,22 @@ fn origin_of(w: Whole, key: Key) -> Int {
 }
 
 // Lays the pieces out one after the other and fills in their references.
-fn link(all: List<Placed>, names: Names, target: Str) -> Bytes {
+fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
   // Constants first, since only they need to be aligned.
-  let data = for x in all with n = 0 { if x.is_code { n } else { n + x.piece.bytes.byte_count() } }
+  let data = for x in all with n = 0 { if x.at.is_code { n } else { n + x.size } }
   let base = image_start() + elf_size()
-  let empty = Laying { data: base, code: base + data, at: [] }
-  let places = for x in all with s = empty {
-    let n = x.piece.bytes.byte_count()
-    if x.is_code {
-      Laying { ..s, code: s.code + n, at: s.at.push(s.code) }
+  let places = for x in all with s = (Laying { data: base, code: base + data, at: [] }) {
+    if x.at.is_code {
+      Laying { ..s, code: s.code + x.size, at: s.at.push(s.code) }
     } else {
-      Laying { ..s, data: s.data + n, at: s.at.push(s.data) }
+      Laying { ..s, data: s.data + x.size, at: s.at.push(s.data) }
     }
   }
-  let services = sort_strs(names.services.keys())
-  let nothing = Halves { data: empty_bytes(), code: empty_bytes() }
-  let out = for i in 0..all.len() with out = nothing {
-    let filled = fill(all[i], places.at, i, services)
-    if all[i].is_code {
-      Halves { ..out, code: out.code.push_all(filled) }
+  let out = for i in 0..all.len() with out = (Halves { data: empty_bytes(), code: empty_bytes() }) {
+    if all[i].at.is_code {
+      Halves { ..out, code: with_piece(out.code, all[i], targets, places.at, i) }
     } else {
-      Halves { ..out, data: out.data.push_all(filled) }
+      Halves { ..out, data: with_piece(out.data, all[i], targets, places.at, i) }
     }
   }
   elf_file(if target == "linux-arm64" { 183 } else { 62 }, out.data, out.code, 139264)
@@ -632,21 +634,24 @@ fn link(all: List<Placed>, names: Names, target: Str) -> Bytes {
 struct Laying { data: Int, code: Int, at: List<Int> }
 struct Halves { data: Bytes, code: Bytes }
 
-// The bytes of a piece, with every reference filled in.
-fn fill(x: Placed, places: List<Int>, i: Int, services: List<Str>) -> Bytes {
-  for k in 0..x.piece.refs.len() with out = x.piece.bytes {
-    let r = x.piece.refs[k]
-    let target = match r.to {
-      PlaceKey => x.line * 1024
-      ServiceKey(name) => 1024 + 8 * position_of(services, name, 0)
-      _ => places[x.targets[k]]
-    }
-    if r.width == 0 {
-      out.set_bytes(r.at, target - places[i] - r.at - 4, 4)
-    } else if r.width > 0 {
-      out.set_bytes(r.at, target + r.add, r.width)
+// Adds the code of a piece, with every reference filled in.
+fn with_piece(b: Bytes, x: Placed, targets: Bytes, places: List<Int>, i: Int) -> Bytes {
+  let start = b.byte_count()
+  for r in 0..x.count with out = b.push_all(x.data.copy_bytes(x.code, x.code + x.size)) {
+    let place = x.data.number_at(x.refs + 16 * r, 8)
+    let how = x.data.number_at(x.refs + 16 * r + 8, 8)
+    let offset = bit_and(place, 4294967295)
+    let width = bit_and(how, 255) - 8
+    let id = targets.number_at(x.at.targets + 8 * shift_right(place, 32), 8)
+    let target = if id >= 0 { places[id] } else if id == -1 { x.line * 1024 } else { 1024 + 8 * (-2 - id) }
+    let to = target + shift_right(how, 8) - 1099511627776
+    let at = start + offset
+    if width == 0 {
+      out.set_bytes(at, target - places[i] - offset - 4, 4)
+    } else if width > 0 {
+      out.set_bytes(at, to, width)
     } else {
-      a_fill(out, r.at, r.width, target - places[i] - r.at, target + r.add)
+      a_fill(out, at, width, target - places[i] - offset, to)
     }
   }
 }

@@ -13,6 +13,7 @@ enum Tok {
   TokUpper(Str),
   TokWord(Str), // a keyword
   TokSign(Str),
+  TokBody, // everything between the braces of a function, test or layer, which nobody has read yet
   TokEnd,
 }
 
@@ -79,24 +80,92 @@ fn char_end(text: Str, i: Int) -> Int {
   i + if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
 }
 
-fn lex(text: Str, base: Int) -> List<Token> fails Diag {
-  lex_from(text, base, 0, false, [])?
+fn lex(text: Str, base: Int) -> List<Token> fails Diag { lex_from(text, base, 0, false, [], All)? }
+
+// Leaves out bodies, which are most of a program. A build only reads the ones that it has not compiled before.
+fn lex_heads(text: Str, base: Int) -> List<Token> fails Diag { lex_from(text, base, 0, false, [], Between(0))? }
+
+// What to leave out.
+enum Skipping {
+  All, // nothing: all tokens are wanted
+  Between(Int), // nothing yet, inside this many brackets
+  Ahead(Int), // the next `{ }` that is not inside brackets
 }
 
-fn lex_from(text: Str, base: Int, i: Int, fresh: Bool, out: List<Token>) -> List<Token> fails Diag {
+fn lex_from(text: Str, base: Int, i: Int, fresh: Bool, out: List<Token>, skipping: Skipping) -> List<Token> fails Diag {
   if i == text.size() {
     out.push(Token { tok: TokEnd, span: span(base + i, base + i), fresh: true })
   } else {
     let c = text.byte(i)
     if is_blank(c) {
-      lex_from(text, base, i + 1, fresh || c == 10, out)?
+      lex_from(text, base, i + 1, fresh || c == 10, out, skipping)?
     } else if text.has_at(i, "//") {
-      lex_from(text, base, line_end(text, i), fresh, out)?
+      lex_from(text, base, line_end(text, i), fresh, out, skipping)?
     } else {
-      let next = token_at(text, base, i, c)?
-      let end = next.span.end - base
-      lex_from(text, base, end, false, out.push(Token { ..next, fresh }))?
+      let close = if c == 123 && skipping == Ahead(0) { closing(text, i + 1, 1, false) } else { -1 }
+      if close >= 0 {
+        let body = Token { tok: TokBody, span: span(base + i, base + close), fresh }
+        lex_from(text, base, close, false, out.push(body), Between(0))?
+      } else {
+        let next = token_at(text, base, i, c)?
+        let end = next.span.end - base
+        lex_from(text, base, end, false, out.push(Token { ..next, fresh }), after(skipping, next.tok, c))?
+      }
     }
+  }
+}
+
+// `c` is the first byte of the token.
+fn after(skipping: Skipping, tok: Tok, c: Int) -> Skipping {
+  let inside = if c == 40 || c == 91 || c == 123 { 1 } else if c == 41 || c == 93 || c == 125 { -1 } else { 0 }
+  match skipping {
+    All => All
+    Between(n) => {
+      let starts = n == 0 && (tok == TokWord("fn") || tok == TokWord("test") || tok == TokWord("layer"))
+      if starts { Ahead(0) } else { Between(n + inside) }
+    }
+    Ahead(n) => Ahead(n + inside)
+  }
+}
+
+// Just past the `}` that closes `depth` braces, or -1 if the text ends first. It skips strings and comments in the same
+// way as the tokens do. The code of an interpolation is on one line and has no comments.
+fn closing(text: Str, i: Int, depth: Int, quoted: Bool) -> Int {
+  if i >= text.size() {
+    -1
+  } else {
+    let c = text.byte(i)
+    if c > 47 && c < 123 {
+      closing(text, i + 1, depth, quoted)
+    } else if c == 125 {
+      if depth == 1 { i + 1 } else { closing(text, i + 1, depth - 1, quoted) }
+    } else if c == 34 {
+      let end = string_end(text, i + 1)
+      if end < 0 { -1 } else { closing(text, end, depth, quoted) }
+    } else if c == 47 && !quoted && text.has_at(i, "//") {
+      closing(text, line_end(text, i), depth, quoted)
+    } else if c == 10 && quoted {
+      -1
+    } else {
+      closing(text, i + 1, if c == 123 { depth + 1 } else { depth }, quoted)
+    }
+  }
+}
+
+// Just past the quote that ends a string, or -1.
+fn string_end(text: Str, i: Int) -> Int {
+  let at = plain_end(text, i)
+  if at >= text.size() || text.byte(at) == 10 {
+    -1
+  } else if text.byte(at) == 34 {
+    at + 1
+  } else if text.byte(at) == 92 {
+    string_end(text, at + 2)
+  } else if text.has_at(at, "\${") {
+    let end = closing(text, at + 2, 1, true)
+    if end < 0 { -1 } else { string_end(text, end) }
+  } else {
+    string_end(text, at + 1)
   }
 }
 
@@ -200,4 +269,12 @@ test "tokens" {
   ]
   assert toks[1].span == Span { start: 9, end: 11 }
   assert toks[4].fresh && !toks[3].fresh
+}
+
+test "bodies are left out" {
+  let text = "fn f(p: P) requires g(P { x: 1 }) { \"}\${h(\"}\", P { x: 2 })}\" // }\n{ 1 } }\nstruct S { x: Int }"
+  let toks = lex_heads(text, 0)?
+  let bodies = for t in toks with out = [] { if t.tok == TokBody { out.push(text.slice(t.span.start, t.span.end)) } else { out } }
+  assert bodies == ["{ \"}\${h(\"}\", P { x: 2 })}\" // }\n{ 1 } }"]
+  assert toks[toks.len() - 2].tok == TokSign("}")
 }

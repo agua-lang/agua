@@ -11,13 +11,13 @@ On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler,
 
 | Build | Nothing cached | One function edited | All cached | Through clang |
 |---|---|---|---|---|
-| `hello` | 6.7 ms | | 6.0 ms | 78 ms |
-| The compiler, 8,600 lines | 56 ms | 43 ms | 42 ms | 5.8 s |
+| `hello` | 3.3 ms | | 0.5 ms | 78 ms |
+| The compiler, 8,600 lines | 50 ms | 13 ms | 1.1 ms | 5.8 s |
 
 | Executable | x86-64 | ARM64 | x86-64 through clang |
 |---|---|---|---|
-| `hello` | 4,475 bytes | 5,184 bytes | 10,096 bytes |
-| The compiler | 633,787 bytes | 684,228 bytes | 786,376 bytes |
+| `hello` | 4,665 bytes | 5,376 bytes | 10,096 bytes |
+| The compiler | 672,262 bytes | 725,900 bytes | 830,760 bytes |
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
 that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
@@ -25,8 +25,8 @@ times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
 
-- **Faster small builds.** Every build still reads and parses the whole program and the runtime. That is about 5 of the
-  6 ms for `hello`, and more than a third of the time for the compiler.
+- **Faster edits.** A build after an edit still reads all files, finds the declarations in them and writes the cache. That is
+  about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
 - **macOS**, which needs another file format and a signature. It goes through clang for now.
 - **`agua test`**, whose search is still C, and then removing the C runtime and clang.
 - **Faster code**: values in registers instead of memory, and fewer changes to owner counts.
@@ -57,16 +57,11 @@ backend then serves the browser, servers and hot reloading during development.
 
 ## 2. Hot reloading
 
-`agua dev` keeps the program running and replaces the functions that changed. In a test, replacing a function in a
-running WebAssembly program took 0.02 ms (median of 200) and kept the program's state.
+`agua dev` keeps the program running and loads each edit into it. An edit to a function's body loads at once, one that changes a
+declaration waits for a safe moment, and one that does not check never loads. [Hot reloading](reloading.md) has the design,
+and what Clojure, Erlang, Zig and Dart taught us. It starts with native programs on Linux.
 
-Agua can be stricter than Clojure here, because types, effects and contracts say what a change affects:
-
-- **An edit that does not check is never loaded.** The old code keeps running, and the error shows up beside it.
-- **State moves by field name.** When a struct changes, fields that kept their name and type carry over. A new field
-  needs a default or a migration function.
-- **Contracts guard the swap.** Each `where` is checked on the migrated state first. If one breaks, nothing changes.
-- **Only affected tests run**, since a pure function's result depends on nothing but its code and inputs.
+The compiler then stays in memory between edits, which also makes ordinary builds faster.
 
 **Done when** saving a change to one function shows its effect in under 10 ms, in a program the size of the compiler.
 
@@ -82,8 +77,7 @@ On one machine this works. Each function, layer and test is checked and compiled
 local cache. An edit compiles again only what it touched, and callers only when a signature changed. The
 [design notes](design.md#how-builds-are-cached) say what a cached unit depends on. Still to build:
 
-- **Cached parsing**, which is now the largest part of a small build.
-- **Cached checks:** `agua check` takes 24 ms for the compiler and does not use the cache yet. A contract's result can be
+- **Cached checks:** `agua check` takes 12 ms for the compiler and does not use the cache yet. A contract's result can be
   cached too, since the search is deterministic.
 - **Remote cache:** machines share units by key, so a branch another machine built only needs linking. Keys need a
   cryptographic hash first, because today's digest does not resist someone who looks for collisions.
