@@ -173,6 +173,8 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
       text: "fn a() -> List<Str> needs Files fails FileError { parallel for f in [\"\"] { fail Other(f) } }",
     },
     Mistake { code: "syntax_error", text: "fn a() -> List<Int> { parallel for i in 0..3 with n = 0 { n } }" },
+    // Native programs contain the runtime, which `check` does not see.
+    Mistake { code: "unknown_name", text: "fn main() { rt_syscall(0, 0, 0, 0, 0, 0, 0); () }" },
     Mistake { code: "cannot_embed", text: "fn a() -> Str { embed \"nope\" }" },
   ]
   for m in all with failed = 0 {

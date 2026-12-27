@@ -10,6 +10,8 @@ struct Names {
   sigs: Map<Str, Sig>,
   services: Map<Str, List<Operation>>,
   layers: Map<Str, LayerHead>,
+  user: Int, // where the prelude and the runtime start, as in `Source`
+  runtime: Int,
   home: Str, // the module of what is being checked, as in `File`
   has_modules: Bool, // or `pub`, and otherwise the three below stay empty
   sees_all: Bool, // for code that `agua` writes itself, such as an expression for `agua eval`
@@ -123,8 +125,8 @@ enum Declaring { Declared(Names), Broken(Diag) }
 // Bodies rely on every signature, so these come first.
 fn declare_all(items: List<Item>, source: Source) -> Declaring {
   let empty = Names {
-    types: map(), variants: map(), sigs: map(), services: map(), layers: map(), home: "", has_modules: false, sees_all: false,
-    modules: map(), marked: map(),
+    types: map(), variants: map(), sigs: map(), services: map(), layers: map(), user: source.user, runtime: source.runtime,
+    home: "", has_modules: false, sees_all: false, modules: map(), marked: map(),
   }
   let declared = declare(items, source, with_marks(items, source, empty)) catch { d => Broken(d) }
   declared
@@ -1020,6 +1022,9 @@ fn infer_call(at: Span, short: Str, args: List<Expr>) -> TExpr needs Checking fa
     match Checking.names().sigs.lookup(name) {
       None => fail oops("unknown_name", at, "there is no function `${name}`")
       Some(sig) => {
+        let names = Checking.names()
+        // The runtime reaches the system without saying so, and is only there in native programs.
+        if sig.span.start >= names.runtime && at.start < names.user { fail oops("unknown_name", at, "there is no function `${name}`") }
         for n in sig.uses { use_service(n, at)? }
         let targs = fresh_types(sig.tparams)
         let by = zip_types(sig.tparams, targs)
