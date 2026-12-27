@@ -232,10 +232,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
   fn open_frame(overflow: Option<Key>, _provides: Bool) {
-    // push rbp; mov rbp, rsp; sub rsp, ..
-    become code = code.push_bytes(3850979413, 4).push_bytes(15499592, 3)
-    become frame = code.byte_count()
-    become code = code.push_bytes(0, 4)
+    // This jumps before anything is on the stack, so that it looks like a call. Windows wants rsp to be a multiple of 16.
     match overflow {
       Some(label) => {
         become code = x_mem(code, 59, 1, 4, 15, 0).push_bytes(33295, 2).push_bytes(0, 4)
@@ -243,6 +240,10 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
       }
       None => ()
     }
+    // push rbp; mov rbp, rsp; sub rsp, ..
+    become code = code.push_bytes(3850979413, 4).push_bytes(15499592, 3)
+    become frame = code.byte_count()
+    become code = code.push_bytes(0, 4)
   }
   fn count_step(stop: Key) {
     // dec qword [r15 + ..]; js ..
