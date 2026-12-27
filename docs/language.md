@@ -319,7 +319,7 @@ Native programs do not have these services. A test uses a `layer` of its own, as
 ## Views
 
 The module `ui` describes a screen as a value, finds out where everything is and what a touch does, and draws an image of it.
-It cannot open a window yet. A program that does not mention `ui::` does not contain it.
+On a Mac it also shows it in a [window](#windows). A program that does not mention `ui::` does not contain it.
 
 ```rust
 enum Msg { Add, Reset }
@@ -350,7 +350,28 @@ test "Add sends its message" {
 - `ui::draw(scene)` returns an `Image`, with the same bytes on every system. `ui::row(image, y)` has three bytes for each
   pixel. The only font is `6x13`, which has the characters of ASCII and shows a box for all others.
 
-[`examples/counter`](../examples/counter) is a whole program, which saves its screen as a PNG image.
+### Windows
+
+A program that has no `main` but these three functions runs in a window:
+
+```rust
+struct State { count: Int }
+enum Msg { Add }
+
+fn start() -> State { State { count: 0 } }
+fn view(state: State) -> ui::View<Msg> { ui::Button("Count ${state.count}", Add) }
+fn update(state: State, message: Msg) -> State { State { count: state.count + 1 } }
+```
+
+`start` is the first state, `view` shows a state, and `update` makes the next one from the message of a button. The program ends
+when the window closes. [`examples/counter`](../examples/counter) is a whole one. `agua dev` loads edits while the window is
+open, and keeps the state.
+
+- **Only macOS has windows so far.** Elsewhere such a program does not build, while `agua check` and `agua test` work.
+- **`view` and `update` cannot need services**, so a window cannot read a file or wait for a server yet.
+- There is no keyboard, no scrolling, nothing for a screen reader, and only the font `6x13`. While someone drags the edge of a
+  window, it shows what it had until they let go.
+- `--optimize` does not work for windows.
 
 ## Built-in functions
 

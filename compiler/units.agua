@@ -81,8 +81,9 @@ fn with_owner(owners: Map<Str, List<Int>>, name: Str, i: Int) -> Map<Str, List<I
   owners.put(name, owners.lookup(name).or([]).push(i))
 }
 
-// The items that the text of an item in the module `home` can stand for. This looks names up in the way of `meant`.
-fn named_in(text: Str, home: Str, i: Int, end: Int, owners: Map<Str, List<Int>>, found: Map<Int, Bool>) -> Map<Int, Bool> {
+// The items that the text of an item in the module `home` can stand for. This looks names up in the way of `meant`: a module
+// never means the program's own names, which are those before the item `shared` that have no `::`.
+fn named_in(text: Str, home: Str, shared: Int, i: Int, end: Int, owners: Map<Str, List<Int>>, found: Map<Int, Bool>) -> Map<Int, Bool> {
   if i >= end {
     found
   } else if is_word(text.byte(i)) {
@@ -90,12 +91,14 @@ fn named_in(text: Str, home: Str, i: Int, end: Int, owners: Map<Str, List<Int>>,
     let word = text.slice(i, after)
     let full = if home != "" && word != "embed" && owners.has(home ++ word) { home ++ word } else { word }
     let more = match owners.lookup(full) {
-      Some(all) => for owner in all with found = found { found.put(owner, true) }
+      Some(all) => for owner in all with found = found {
+        if home != "" && home_of(full) == "" && owner < shared { found } else { found.put(owner, true) }
+      }
       None => found
     }
-    named_in(text, home, after, end, owners, more)
+    named_in(text, home, shared, after, end, owners, more)
   } else {
-    named_in(text, home, i + 1, end, owners, found)
+    named_in(text, home, shared, i + 1, end, owners, found)
   }
 }
 
@@ -140,11 +143,11 @@ fn provided_by(source: Source, item: Item, testing: Bool) -> List<Str> {
   }
 }
 
-fn outline(source: Source, item: Item, marks: TextMarks, owners: Map<Str, List<Int>>) -> Outline {
+fn outline(source: Source, item: Item, marks: TextMarks, shared: Int, owners: Map<Str, List<Int>>) -> Outline {
   let at = extent(item)
   let home = file_at(source, at.start).home
-  let heads = named_in(source.text, home, at.start, at.head, owners, map())
-  let all = named_in(source.text, home, at.head, at.end, owners, heads)
+  let heads = named_in(source.text, home, shared, at.start, at.head, owners, map())
+  let all = named_in(source.text, home, shared, at.head, at.end, owners, heads)
   Outline { head: marks.head, whole: marks.whole, heads: heads.keys(), all: all.keys() }
 }
 
@@ -692,7 +695,8 @@ fn build_declared(
     before
   } else {
     let owners = owners_of(items, n)
-    let own = parallel for i in 0..n { outline(source, items[i], texts[i], owners) }
+    let shared = for i in 0..n with shared = 0 { if extent(items[i]).start < source.user { shared + 1 } else { shared } }
+    let own = parallel for i in 0..n { outline(source, items[i], texts[i], shared, owners) }
     Some(Marking { base, outlines: own.push(Outline { head: files, whole: files, heads: [], all: [] }), owners })
   }
   let plan = if alike { quick_plan(items, texts, cache) } else { careful_plan(items, must(marking), n, cache) }

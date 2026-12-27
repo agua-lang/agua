@@ -190,53 +190,58 @@ fn rt_first_color(of: Int) -> Int {
   rt_send(rt_send(of, rt_ptr("colorAttachments"), 0, 0, 0, 0), rt_ptr("objectAtIndexedSubscript:"), 0, 0, 0, 0)
 }
 
-// `gpu.agua` says what a request and its answer are. The answer waits at the address in global 124: a text if something went
-// wrong, or 0, then the image that Metal drew, its width and its height.
+// `gpu.agua` says what a request and its answer are. The answer waits at the address in global 124, as a text.
 fn rt_system_9000(at: Int, _n: Int) -> Int {
-  // "draw", and not a request for worker.js
-  if rt_load(at) != 4 || rt_low(at + 8) != 2002874980 {
-    -38
+  // Four letters, as one number. Requests for worker.js have longer names.
+  let name = if rt_load(at) == 4 { rt_low(at + 8) } else { 0 }
+  let answer = if name == 2002874980 {
+    rt_metal_draw(at + 12)
+  } else if name == 1852141679 {
+    rt_open_window(at + 12)
+  } else if name == 1702521203 {
+    rt_window_size(rt_load(at + 12))
+  } else if name == 2003789939 {
+    rt_window_show(rt_load(at + 12), at + 20)
+  } else if name == 1954047342 {
+    rt_window_next(rt_load(at + 12))
   } else {
-    let kept = rt_alloc(32)
-    rt_store(rt_global(124), kept)
-    rt_store(kept + 8, 0)
-    rt_store(kept + 16, rt_load(at + 12))
-    rt_store(kept + 24, rt_load(at + 20))
-    let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Metal.framework/Metal") + 32, 2, 0, 0, 0, 0)
-    let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Foundation.framework/Foundation") + 32, 2, 0, 0, 0, 0)
-    let pool = rt_loaded(rt_ptr("objc_autoreleasePoolPush"), 0, 0, 0, 0, 0, 0)
-    let gpu = rt_loaded(rt_ptr("MTLCreateSystemDefaultDevice"), 0, 0, 0, 0, 0, 0)
-    let problem = if gpu == 0 { rt_ptr("this system has no GPU for Metal") } else { rt_metal(gpu, at + 12, kept) }
-    rt_store(kept, problem)
-    rt_told(gpu, rt_ptr("release"), 0)
-    let _ = rt_loaded(rt_ptr("objc_autoreleasePoolPop"), pool, 0, 0, 0, 0, 0)
-    8 + (if problem != 0 { rt_load(problem + 16) } else { rt_load(at + 12) * rt_load(at + 20) * 4 })
+    0
   }
+  rt_store(rt_global(124), answer)
+  if answer == 0 { -38 } else { rt_load(answer + 16) }
 }
-// Writes the answer to `at`.
 fn rt_system_9001(at: Int) -> Int {
-  let kept = rt_load(rt_global(124))
-  let problem = rt_load(kept)
-  if problem != 0 {
-    rt_store(at, rt_load(problem + 16))
-    rt_copy(at + 8, problem + 32, rt_load(problem + 16))
-    rt_rel(problem)
-  } else {
-    rt_store(at, 0)
-    // From the left, the top and the front, then the width, the height and the depth. ARM64 passes this by its address.
-    let region = rt_alloc(48)
-    for i in 0..3 { rt_store(region + 8 * i, 0) }
-    rt_store(region + 24, rt_load(kept + 16))
-    rt_store(region + 32, rt_load(kept + 24))
-    rt_store(region + 40, 1)
-    let image = rt_load(kept + 8)
-    let _ = rt_send(image, rt_ptr("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), at + 8, rt_load(kept + 16) * 4, region, 0)
-    rt_told(image, rt_ptr("release"), 0)
-    rt_give_back(region, 48)
-  }
-  rt_give_back(kept, 32)
+  let answer = rt_load(rt_global(124))
+  rt_copy(at, answer + 32, rt_load(answer + 16))
+  rt_rel(answer)
   0
 }
+// Room for an answer without a problem and `n` more bytes, which come 40 bytes after its start.
+fn rt_fine(n: Int) -> Int {
+  let answer = rt_sized(rt_text_type(), 8 + n, 8 + n, 41 + n)
+  rt_store(answer + 32, 0)
+  answer
+}
+fn rt_problem(text: Int) -> Int {
+  let n = rt_load(text + 16)
+  let answer = rt_fine(n)
+  rt_store(answer + 32, n)
+  rt_copy(answer + 40, text + 32, n)
+  rt_rel(text)
+  answer
+}
+
+// The GPU, or 0. From here on, functions of these libraries have an address.
+fn rt_metal_gpu() -> Int {
+  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Metal.framework/Metal") + 32, 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Foundation.framework/Foundation") + 32, 2, 0, 0, 0, 0)
+  rt_loaded(rt_ptr("MTLCreateSystemDefaultDevice"), 0, 0, 0, 0, 0, 0)
+}
+fn rt_no_gpu() -> Int { rt_problem(rt_ptr("this system has no GPU for Metal")) }
+
+// Objects that nobody owns stay until the pool that they are in goes.
+fn rt_pool() -> Int { rt_loaded(rt_ptr("objc_autoreleasePoolPush"), 0, 0, 0, 0, 0, 0) }
+fn rt_end_pool(pool: Int) { let _ = rt_loaded(rt_ptr("objc_autoreleasePoolPop"), pool, 0, 0, 0, 0, 0) }
 
 // What is wrong, from an object that says so.
 fn rt_metal_problem(error: Int) -> Int {
@@ -244,76 +249,327 @@ fn rt_metal_problem(error: Int) -> Int {
   if text == 0 { rt_ptr("Metal does not say what went wrong") } else { rt_text(text, rt_c_size(text, 0)) }
 }
 
-// Translates the program for the GPU, then draws. The size of the image is at `at`, with the number of records and them after it.
-fn rt_metal(gpu: Int, at: Int, kept: Int) -> Int {
+// Translates the program at `code` for the GPU. What draws with it into images of a format goes to `ready`. Returns what is
+// wrong, or 0.
+fn rt_metal_plan(gpu: Int, code: Int, format: Int, ready: Int) -> Int {
   let error = rt_alloc(8)
   rt_store(error, 0)
-  let count = rt_load(at + 16)
-  let code = rt_send(gpu, rt_ptr("newLibraryWithSource:options:error:"), rt_ns_text(at + 24 + 48 * count), 0, error, 0)
-  let problem = if code == 0 {
-    rt_metal_problem(rt_load(error))
-  } else {
-    let plan = rt_send(rt_class_of(rt_ptr("MTLRenderPipelineDescriptor")), rt_ptr("new"), 0, 0, 0, 0)
-    let corner = rt_send(code, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_corner") + 32), 0, 0, 0)
-    let pixel = rt_send(code, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_pixel") + 32), 0, 0, 0)
-    rt_told(plan, rt_ptr("setVertexFunction:"), corner)
-    rt_told(plan, rt_ptr("setFragmentFunction:"), pixel)
-    let colors = rt_first_color(plan)
-    // Red, green, blue and alpha with 8 bits each. What is new counts by its alpha, and what was there by the rest.
-    rt_told(colors, rt_ptr("setPixelFormat:"), 70)
-    rt_told(colors, rt_ptr("setBlendingEnabled:"), 1)
-    rt_told(colors, rt_ptr("setSourceRGBBlendFactor:"), 4)
-    rt_told(colors, rt_ptr("setDestinationRGBBlendFactor:"), 5)
-    let ready = rt_send(gpu, rt_ptr("newRenderPipelineStateWithDescriptor:error:"), plan, error, 0, 0)
-    let problem = if ready == 0 { rt_metal_problem(rt_load(error)) } else { rt_metal_draw(gpu, ready, at, kept) }
-    rt_told(ready, rt_ptr("release"), 0)
-    rt_told(pixel, rt_ptr("release"), 0)
-    rt_told(corner, rt_ptr("release"), 0)
-    rt_told(plan, rt_ptr("release"), 0)
-    problem
-  }
-  rt_told(code, rt_ptr("release"), 0)
+  let all = rt_send(gpu, rt_ptr("newLibraryWithSource:options:error:"), rt_ns_text(code), 0, error, 0)
+  let plan = rt_send(rt_class_of(rt_ptr("MTLRenderPipelineDescriptor")), rt_ptr("new"), 0, 0, 0, 0)
+  let corner = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_corner") + 32), 0, 0, 0)
+  let pixel = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_pixel") + 32), 0, 0, 0)
+  rt_told(plan, rt_ptr("setVertexFunction:"), corner)
+  rt_told(plan, rt_ptr("setFragmentFunction:"), pixel)
+  let colors = rt_first_color(plan)
+  // What is new counts by its alpha, and what was there by the rest.
+  rt_told(colors, rt_ptr("setPixelFormat:"), format)
+  rt_told(colors, rt_ptr("setBlendingEnabled:"), 1)
+  rt_told(colors, rt_ptr("setSourceRGBBlendFactor:"), 4)
+  rt_told(colors, rt_ptr("setDestinationRGBBlendFactor:"), 5)
+  // Without a program there is nothing to plan, and `error` already says why.
+  let made = if all == 0 { 0 } else { rt_send(gpu, rt_ptr("newRenderPipelineStateWithDescriptor:error:"), plan, error, 0, 0) }
+  rt_store(ready, made)
+  let problem = if made == 0 { rt_metal_problem(rt_load(error)) } else { 0 }
+  rt_told(pixel, rt_ptr("release"), 0)
+  rt_told(corner, rt_ptr("release"), 0)
+  rt_told(plan, rt_ptr("release"), 0)
+  rt_told(all, rt_ptr("release"), 0)
   rt_give_back(error, 8)
   problem
 }
 
-fn rt_metal_draw(gpu: Int, ready: Int, at: Int, kept: Int) -> Int {
+// Adds to `work` that the GPU draws records into an image. The size of the image is at `at`, then how many records there are, and
+// the records.
+fn rt_metal_paint(gpu: Int, ready: Int, work: Int, image: Int, at: Int) {
   let count = rt_load(at + 16)
+  let shapes = rt_send(gpu, rt_ptr("newBufferWithBytes:length:options:"), at + 24, 48 * count, 0, 0)
+  let pass = rt_send(rt_class_of(rt_ptr("MTLRenderPassDescriptor")), rt_ptr("renderPassDescriptor"), 0, 0, 0, 0)
+  let colors = rt_first_color(pass)
+  rt_told(colors, rt_ptr("setTexture:"), image)
+  // The first record covers all of the image, so what was there does not matter.
+  rt_told(colors, rt_ptr("setLoadAction:"), 0)
+  rt_told(colors, rt_ptr("setStoreAction:"), 1)
+  let steps = rt_send(work, rt_ptr("renderCommandEncoderWithDescriptor:"), pass, 0, 0, 0)
+  rt_told(steps, rt_ptr("setRenderPipelineState:"), ready)
+  let _ = rt_send(steps, rt_ptr("setVertexBuffer:offset:atIndex:"), shapes, 0, 0, 0)
+  let _ = rt_send(steps, rt_ptr("setVertexBytes:length:atIndex:"), at, 16, 1, 0)
+  let _ = rt_send(steps, rt_ptr("setFragmentBuffer:offset:atIndex:"), shapes, 0, 0, 0)
+  // Two triangles with four corners for each record.
+  let _ = rt_send(steps, rt_ptr("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4, 0, 4, count)
+  rt_told(steps, rt_ptr("endEncoding"), 0)
+  // `work` keeps it for as long as it needs it.
+  rt_told(shapes, rt_ptr("release"), 0)
+}
+
+// Draws into memory. The program for the GPU comes after the records.
+fn rt_metal_draw(at: Int) -> Int {
+  let gpu = rt_metal_gpu()
+  if gpu == 0 {
+    rt_no_gpu()
+  } else {
+    let pool = rt_pool()
+    let ready = rt_alloc(8)
+    // Red, green, blue and alpha with 8 bits each.
+    let problem = rt_metal_plan(gpu, at + 24 + 48 * rt_load(at + 16), 70, ready)
+    let answer = if problem != 0 { rt_problem(problem) } else { rt_draw_image(gpu, rt_load(ready), at) }
+    rt_told(rt_load(ready), rt_ptr("release"), 0)
+    rt_give_back(ready, 8)
+    rt_told(gpu, rt_ptr("release"), 0)
+    rt_end_pool(pool)
+    answer
+  }
+}
+fn rt_draw_image(gpu: Int, ready: Int, at: Int) -> Int {
+  let width = rt_load(at)
+  let height = rt_load(at + 8)
   let sheet = rt_send(
-    rt_class_of(rt_ptr("MTLTextureDescriptor")), rt_ptr("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
-    70, rt_load(at), rt_load(at + 8), 0,
+    rt_class_of(rt_ptr("MTLTextureDescriptor")), rt_ptr("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 70, width, height, 0,
   )
   // Metal draws into it, and the program reads it.
   rt_told(sheet, rt_ptr("setUsage:"), 4)
   rt_told(sheet, rt_ptr("setStorageMode:"), 0)
   let image = rt_send(gpu, rt_ptr("newTextureWithDescriptor:"), sheet, 0, 0, 0)
-  let shapes = rt_send(gpu, rt_ptr("newBufferWithBytes:length:options:"), at + 24, 48 * count, 0, 0)
   let queue = rt_send(gpu, rt_ptr("newCommandQueue"), 0, 0, 0, 0)
-  let problem = if image == 0 || shapes == 0 || queue == 0 {
-    rt_ptr("the GPU has no room for this image")
+  let answer = if image == 0 || queue == 0 {
+    rt_problem(rt_ptr("the GPU has no room for this image"))
   } else {
     let work = rt_send(queue, rt_ptr("commandBuffer"), 0, 0, 0, 0)
-    let pass = rt_send(rt_class_of(rt_ptr("MTLRenderPassDescriptor")), rt_ptr("renderPassDescriptor"), 0, 0, 0, 0)
-    let colors = rt_first_color(pass)
-    rt_told(colors, rt_ptr("setTexture:"), image)
-    // The first record covers all of the image, so what was there does not matter.
-    rt_told(colors, rt_ptr("setLoadAction:"), 0)
-    rt_told(colors, rt_ptr("setStoreAction:"), 1)
-    let steps = rt_send(work, rt_ptr("renderCommandEncoderWithDescriptor:"), pass, 0, 0, 0)
-    rt_told(steps, rt_ptr("setRenderPipelineState:"), ready)
-    let _ = rt_send(steps, rt_ptr("setVertexBuffer:offset:atIndex:"), shapes, 0, 0, 0)
-    let _ = rt_send(steps, rt_ptr("setVertexBytes:length:atIndex:"), at, 16, 1, 0)
-    let _ = rt_send(steps, rt_ptr("setFragmentBuffer:offset:atIndex:"), shapes, 0, 0, 0)
-    // Two triangles with four corners for each record.
-    let _ = rt_send(steps, rt_ptr("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4, 0, 4, count)
-    rt_told(steps, rt_ptr("endEncoding"), 0)
+    rt_metal_paint(gpu, ready, work, image, at)
     rt_told(work, rt_ptr("commit"), 0)
     rt_told(work, rt_ptr("waitUntilCompleted"), 0)
     // 4 says that all of it is done.
-    if rt_send(work, rt_ptr("status"), 0, 0, 0, 0) == 4 { 0 } else { rt_metal_problem(rt_send(work, rt_ptr("error"), 0, 0, 0, 0)) }
+    if rt_send(work, rt_ptr("status"), 0, 0, 0, 0) != 4 {
+      rt_problem(rt_metal_problem(rt_send(work, rt_ptr("error"), 0, 0, 0, 0)))
+    } else {
+      let answer = rt_fine(width * height * 4)
+      // From the left, the top and the front, then the width, the height and the depth. ARM64 passes this by its address.
+      let region = rt_alloc(48)
+      for i in 0..3 { rt_store(region + 8 * i, 0) }
+      rt_store(region + 24, width)
+      rt_store(region + 32, height)
+      rt_store(region + 40, 1)
+      let _ = rt_send(image, rt_ptr("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), answer + 40, width * 4, region, 0)
+      rt_give_back(region, 48)
+      answer
+    }
   }
   rt_told(queue, rt_ptr("release"), 0)
-  rt_told(shapes, rt_ptr("release"), 0)
-  if problem == 0 { rt_store(kept + 8, image) } else { rt_told(image, rt_ptr("release"), 0) }
-  problem
+  rt_told(image, rt_ptr("release"), 0)
+  answer
 }
+
+// ---- Windows ----
+//
+// The program asks macOS for what happened, so macOS never has to call into it. While someone drags the edge of a window,
+// macOS keeps the answer until they let go, and the window shows what it had.
+//
+// A window, in words: 0 the application, 1 the window, 2 its view, 3 the layer that shows images, 4 the GPU, 5 its queue, 6 what
+// it draws with, 7 to 9 the width, the height and the scale that the program knows, 10.. room for `rt_call_wide`.
+
+// Calls the function at an address with six whole numbers and four floating-point ones, which are in the words at `box`. Its
+// own floating-point numbers replace those.
+fn rt_call_wide(f: Int, box: Int) -> Int
+fn rt_send_wide(box: Int, to: Int, message: Int, a: Int, b: Int, c: Int) -> Int {
+  rt_store(box, to)
+  rt_store(box + 8, rt_loaded(rt_ptr("sel_registerName"), message + 32, 0, 0, 0, 0, 0))
+  rt_store(box + 16, a)
+  rt_store(box + 24, b)
+  rt_store(box + 32, c)
+  rt_store(box + 40, 0)
+  rt_call_wide(rt_symbol(rt_ptr("objc_msgSend") + 32), box)
+}
+// Sends a message with two floating-point numbers.
+fn rt_told_pair(box: Int, to: Int, message: Int, x: Int, y: Int) {
+  rt_store(box + 48, rt_floating(x))
+  rt_store(box + 56, rt_floating(y))
+  let _ = rt_send_wide(box, to, message, 0, 0, 0)
+}
+
+// The bits of a floating-point number for a whole one of zero or more, below 2 to the power of 52.
+fn rt_floating(n: Int) -> Int { if n == 0 { 0 } else { rt_floating_from(n, 1075) } }
+fn rt_floating_from(n: Int, power: Int) -> Int {
+  if n >= 4503599627370496 { rt_shl(power, 52) + bit_and(n, 4503599627370495) } else { rt_floating_from(n * 2, power - 1) }
+}
+// The largest whole number that is not above a floating-point one.
+fn rt_floor(bits: Int) -> Int {
+  let power = bit_and(rt_shr(bits, 52), 2047) - 1023
+  let whole = bit_and(bits, 4503599627370495) + 4503599627370496
+  let n = if power < 0 { 0 } else if power > 52 { whole } else { rt_shr(whole, 52 - power) }
+  if bits >= 0 {
+    n
+  } else if rt_floating(n) == bit_and(bits, 9223372036854775807) {
+    0 - n
+  } else {
+    -1 - n
+  }
+}
+
+fn rt_open_window(at: Int) -> Int {
+  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/AppKit.framework/AppKit") + 32, 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/QuartzCore.framework/QuartzCore") + 32, 2, 0, 0, 0, 0)
+  let gpu = rt_metal_gpu()
+  if gpu == 0 {
+    rt_no_gpu()
+  } else {
+    let pool = rt_pool()
+    let w = rt_alloc(160)
+    rt_store(w + 32, gpu)
+    // Blue, green, red and alpha with 8 bits each, since a layer does not take the other order.
+    let problem = rt_metal_plan(gpu, at + 8 + rt_load(at) + 1, 80, w + 48)
+    let answer = if problem != 0 {
+      rt_problem(problem)
+    } else {
+      rt_store(w + 40, rt_send(gpu, rt_ptr("newCommandQueue"), 0, 0, 0, 0))
+      rt_make_window(w, at + 8)
+      let answer = rt_fine(8)
+      rt_store(answer + 40, w)
+      answer
+    }
+    rt_end_pool(pool)
+    answer
+  }
+}
+fn rt_make_window(w: Int, title: Int) {
+  let box = w + 80
+  let app = rt_send(rt_class_of(rt_ptr("NSApplication")), rt_ptr("sharedApplication"), 0, 0, 0, 0)
+  // One with a menu and a place in the Dock, though it is not in a folder of its own.
+  rt_told(app, rt_ptr("setActivationPolicy:"), 0)
+  rt_make_menu(app, title)
+  rt_told(app, rt_ptr("finishLaunching"), 0)
+  let empty = rt_send(rt_class_of(rt_ptr("NSWindow")), rt_ptr("alloc"), 0, 0, 0, 0)
+  rt_store(box + 48, 0)
+  rt_store(box + 56, 0)
+  rt_store(box + 64, rt_floating(640))
+  rt_store(box + 72, rt_floating(480))
+  // With a title, and buttons to close, hide and resize it. 2 says that it draws into memory first.
+  let window = rt_send_wide(box, empty, rt_ptr("initWithContentRect:styleMask:backing:defer:"), 15, 2, 0)
+  // The program looks at it after it closed.
+  rt_told(window, rt_ptr("setReleasedWhenClosed:"), 0)
+  rt_told(window, rt_ptr("setTitle:"), rt_ns_text(title))
+  rt_told_pair(box, window, rt_ptr("setContentMinSize:"), 160, 120)
+  let surface = rt_send(rt_class_of(rt_ptr("CAMetalLayer")), rt_ptr("layer"), 0, 0, 0, 0)
+  rt_told(surface, rt_ptr("setDevice:"), rt_load(w + 32))
+  rt_told(surface, rt_ptr("setPixelFormat:"), 80)
+  // Otherwise the numbers would mean stronger colors on a screen that has them.
+  let colors = rt_loaded(rt_ptr("CGColorSpaceCreateWithName"), rt_load(rt_symbol(rt_ptr("kCGColorSpaceSRGB") + 32)), 0, 0, 0, 0, 0)
+  rt_told(surface, rt_ptr("setColorspace:"), colors)
+  // What is there does not stretch while the window changes its size.
+  rt_told(surface, rt_ptr("setContentsGravity:"), rt_ns_text(rt_ptr("topLeft") + 32))
+  let view = rt_send(window, rt_ptr("contentView"), 0, 0, 0, 0)
+  rt_told(view, rt_ptr("setLayer:"), surface)
+  rt_told(view, rt_ptr("setWantsLayer:"), 1)
+  rt_store(w, app)
+  rt_store(w + 8, window)
+  rt_store(w + 16, view)
+  rt_store(w + 24, surface)
+  rt_told(window, rt_ptr("center"), 0)
+  rt_told(window, rt_ptr("makeKeyAndOrderFront:"), 0)
+  rt_told(app, rt_ptr("activateIgnoringOtherApps:"), 1)
+  let _ = rt_window_moved(w)
+}
+// The menu of the application, with one line that closes the window.
+fn rt_make_menu(app: Int, title: Int) {
+  let bar = rt_send(rt_class_of(rt_ptr("NSMenu")), rt_ptr("new"), 0, 0, 0, 0)
+  let place = rt_send(rt_class_of(rt_ptr("NSMenuItem")), rt_ptr("new"), 0, 0, 0, 0)
+  let menu = rt_send(rt_class_of(rt_ptr("NSMenu")), rt_ptr("new"), 0, 0, 0, 0)
+  let name = rt_say(rt_say(rt_text(0, 0), rt_ptr("Quit ")), rt_text(title, rt_c_size(title, 0)))
+  let close = rt_loaded(rt_ptr("sel_registerName"), rt_ptr("performClose:") + 32, 0, 0, 0, 0, 0)
+  let quit = rt_send(
+    menu, rt_ptr("addItemWithTitle:action:keyEquivalent:"), rt_ns_text(name + 32), close, rt_ns_text(rt_ptr("q") + 32), 0,
+  )
+  rt_told(quit, rt_ptr("setEnabled:"), 1)
+  rt_told(place, rt_ptr("setSubmenu:"), menu)
+  rt_told(bar, rt_ptr("addItem:"), place)
+  rt_told(app, rt_ptr("setMainMenu:"), bar)
+  rt_rel(name)
+}
+
+// Looks at the size of a window, and says whether it is another than before.
+fn rt_window_moved(w: Int) -> Bool {
+  let box = w + 80
+  let _ = rt_send_wide(box, rt_load(w + 16), rt_ptr("bounds"), 0, 0, 0)
+  let width = rt_floor(rt_load(box + 64))
+  let height = rt_floor(rt_load(box + 72))
+  let _ = rt_send_wide(box, rt_load(w + 8), rt_ptr("backingScaleFactor"), 0, 0, 0)
+  let scale = rt_floor(rt_load(box + 48))
+  let same = width == rt_load(w + 56) && height == rt_load(w + 64) && scale == rt_load(w + 72)
+  rt_store(w + 56, width)
+  rt_store(w + 64, height)
+  rt_store(w + 72, scale)
+  !same
+}
+fn rt_window_size(w: Int) -> Int {
+  let answer = rt_fine(24)
+  rt_copy(answer + 40, w + 56, 24)
+  answer
+}
+
+fn rt_window_show(w: Int, at: Int) -> Int {
+  let pool = rt_pool()
+  let surface = rt_load(w + 24)
+  rt_told_pair(w + 80, surface, rt_ptr("setDrawableSize:"), rt_load(at), rt_load(at + 8))
+  rt_told_pair(w + 80, surface, rt_ptr("setContentsScale:"), rt_load(w + 72), 0)
+  // There is none while nobody can see the window.
+  let next = rt_send(surface, rt_ptr("nextDrawable"), 0, 0, 0, 0)
+  if next != 0 {
+    let work = rt_send(rt_load(w + 40), rt_ptr("commandBuffer"), 0, 0, 0, 0)
+    rt_metal_paint(rt_load(w + 32), rt_load(w + 48), work, rt_send(next, rt_ptr("texture"), 0, 0, 0, 0), at)
+    rt_told(work, rt_ptr("presentDrawable:"), next)
+    rt_told(work, rt_ptr("commit"), 0)
+  }
+  rt_end_pool(pool)
+  rt_fine(0)
+}
+
+// Waits for something that the program has to know: 0 a finger or the mouse went down, 1 it went up, 2 something else changed,
+// such as the size or the code, or 3 the window closed. Then come the place, and the size as in `rt_window_size`.
+fn rt_window_next(w: Int) -> Int {
+  let box = w + 80
+  let pool = rt_pool()
+  // Only `agua dev` has something else to wait for.
+  let live = rt_load(rt_global(126))
+  let dates = rt_class_of(rt_ptr("NSDate"))
+  rt_store(box + 48, 4576918229304087675) // a hundredth of a second
+  let until = if live == 0 {
+    rt_send(dates, rt_ptr("distantFuture"), 0, 0, 0, 0)
+  } else {
+    rt_send_wide(box, dates, rt_ptr("dateWithTimeIntervalSinceNow:"), 0, 0, 0)
+  }
+  let app = rt_load(w)
+  let window = rt_load(w + 8)
+  let mode = rt_ns_text(rt_ptr("kCFRunLoopDefaultMode") + 32)
+  let event = rt_send(app, rt_ptr("nextEventMatchingMask:untilDate:inMode:dequeue:"), -1, until, mode, 1)
+  let kind = bit_and(rt_send(event, rt_ptr("type"), 0, 0, 0, 0), 4294967295)
+  // The click that brings a window to the front does nothing else.
+  let ours = event != 0 && (kind == 1 || kind == 2) && rt_send(event, rt_ptr("window"), 0, 0, 0, 0) == window && rt_says(window, rt_ptr("isKeyWindow"))
+  if ours { let _ = rt_send_wide(box, event, rt_ptr("locationInWindow"), 0, 0, 0) }
+  let x = if ours { rt_floor(rt_load(box + 48)) } else { 0 }
+  // It counts from the bottom.
+  let up = if ours { rt_floor(bit_xor(rt_load(box + 56), rt_shl(1, 63))) } else { 0 }
+  if event != 0 { rt_told(app, rt_ptr("sendEvent:"), event) }
+  let there = rt_says(window, rt_ptr("isVisible")) || rt_says(window, rt_ptr("isMiniaturized")) || rt_says(app, rt_ptr("isHidden"))
+  let moved = rt_window_moved(w)
+  let y = rt_load(w + 64) + up
+  let what = if !there {
+    3
+  } else if moved || live != 0 && rt_load(live) != 0 {
+    2
+  } else if ours && (kind == 2 || y >= 0) {
+    kind - 1
+  } else {
+    -1
+  }
+  rt_end_pool(pool)
+  if what < 0 {
+    rt_window_next(w)
+  } else {
+    let answer = rt_fine(48)
+    rt_store(answer + 40, what)
+    rt_store(answer + 48, x)
+    rt_store(answer + 56, y)
+    rt_copy(answer + 64, w + 56, 24)
+    answer
+  }
+}
+// Only the lowest byte of a yes or no counts.
+fn rt_says(of: Int, question: Int) -> Bool { bit_and(rt_send(of, question, 0, 0, 0, 0), 255) != 0 }

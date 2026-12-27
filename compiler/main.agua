@@ -145,7 +145,9 @@ fn read_program(path: Str) -> List<Written> needs Files, Process fails Str {
   read_files(path)?
 }
 
-fn read_files(path: Str) -> List<Written> needs Files fails Str {
+fn read_files(path: Str) -> List<Written> needs Files fails Str { with_window(path, read_parts(path)?)? }
+
+fn read_parts(path: Str) -> List<Written> needs Files fails Str {
   if path.ends_with(".agua") {
     with_modules("", [], [], [read_file(path, "")?], 0)?
   } else {
@@ -321,6 +323,7 @@ fn this_compiler() -> Mark needs Files, Process {
 // A program that is `locked` only takes gotas that are the ones in its lock file. Those from the registry always have to be.
 fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process fails Str {
   let files = if target == "worker" { with_server(path, read_program(path)?)? } else { read_program(path)? }
+  check_window(files, target)?
   // Without knowing the compiler, or a place to keep it, there is no cache.
   let compiler = this_compiler()
   let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
@@ -402,6 +405,96 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
     "}",
   ].join("\n")
   files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n", gota: None })
+}
+
+// Adds the `main` that shows a program in a window, if it has no `main` but a `view`. Without a mistake in its text, that is.
+fn with_window(path: Str, files: List<Written>) -> List<Written> needs Files fails Str {
+  let texts = for f in files with all = "" { if f.home == "" { all ++ f.text } else { all } }
+  if texts.find_text("fn view(", 0) == None || texts.find_text("ui::View", 0) == None || texts.find_text("fn main(", 0) != None {
+    files
+  } else {
+    let source = join_files(files, false)
+    let items = parse_all(source) catch { _ => [] }
+    let found = for item in items with found = map() {
+      match item {
+        FuncItem(f) => if f.span.start < source.user { found.put(f.name, f) } else { found }
+        _ => found
+      }
+    }
+    match found.lookup("view") {
+      Some(view) => if shows_window(view) && !found.has("main") {
+        let state = written_type(view.params[0].ty)
+        let message = written_type(must(view.ret).args[0])
+        let help = "without a `main`, a program with a `view` runs in a window, and needs all three: `start() -> ${state}`, `view(state: ${state}) -> ui::View<${message}>` and `update(state: ${state}, message: ${message}) -> ${state}`"
+        for wanted in [Shape { name: "start", takes: [], gives: state }, Shape { name: "update", takes: [state, message], gives: state }] {
+          let ok = match found.lookup(wanted.name) {
+            Some(f) => shape_of(f) == wanted && is_plain(f)
+            None => false
+          }
+          if !ok { fail render(oops_help("invalid_window", view.span, "this program has no `${wanted.name}` that fits its `view`", help), source) }
+        }
+        let folder = without_extension(without_slash(path)).split("/")
+        files.push(Written { path: "(agua)", home: "", text: window_main(folder[folder.len() - 1], state), gota: None })
+      } else {
+        files
+      }
+      None => files
+    }
+  }
+}
+
+struct Shape { name: Str, takes: List<Str>, gives: Str }
+
+fn shape_of(f: Func) -> Shape {
+  let gives = match f.ret {
+    Some(t) => written_type(t)
+    None => ""
+  }
+  Shape { name: f.name, takes: for p in f.params with all = [] { all.push(written_type(p.ty)) }, gives }
+}
+fn shows_window(f: Func) -> Bool {
+  match f.ret {
+    Some(t) => t.name == "ui::View" && t.args.len() == 1 && f.params.len() == 1 && is_plain(f)
+    None => false
+  }
+}
+fn is_plain(f: Func) -> Bool { f.tparams == [] && f.uses == [] && f.failure == None }
+
+fn written_type(t: TypeExpr) -> Str {
+  let args = for a in t.args with all = [] { all.push(written_type(a)) }
+  if args == [] { t.name } else { "${t.name}<${args.join(", ")}>" }
+}
+
+// A pass for each touch. As it calls itself, `agua dev` can change the state's type while the window is open.
+fn window_main(title: Str, state: Str) -> Str {
+  [
+    "fn main() {",
+    "  provide ui::SystemWindow(ui::open_window(\"${title.split("\\").join("").split("\"").join("").split("$").join("")}\")) {",
+    "    window_pass(start(), None, ui::Window.screen())",
+    "  }",
+    "}",
+    "fn window_pass(state: ${state}, held: Option<ui::Rect>, screen: ui::Screen) needs ui::Window {",
+    "  let scene = ui::lay_out(view(state), screen, held)",
+    "  ui::Window.show(ui::drawing(empty_bytes(), scene))",
+    "  match ui::Window.next() {",
+    "    Some(event) => {",
+    "      let done = ui::touched(scene, held, event.touch)",
+    "      let next = match done.sends {",
+    "        Some(message) => update(state, message)",
+    "        None => state",
+    "      }",
+    "      window_pass(next, done.held, event.screen)",
+    "    }",
+    "    None => ()",
+    "  }",
+    "}",
+  ].join("\n")
+}
+
+// `way` is a target or an option.
+fn check_window(files: List<Written>, way: Str) fails Str {
+  let shown = for f in files with shown = false { shown || f.path == "(agua)" && f.text.find_text("ui::SystemWindow", 0) != None }
+  if shown && way != "macos-arm64" { fail "a program with a window only works for macos-arm64 so far, not ${way}; `agua test` works everywhere" }
 }
 
 // The name by which worker.js finds a service, and what the settings of a Worker say to give it that.
@@ -555,6 +648,8 @@ fn build(file: Str, out: Str, target: Str, optimize: Bool) -> Int needs Files, P
     if status == 127 { fail "cannot run wasm-opt, which --optimize needs for wasm; it is part of Binaryen" }
     if status != 0 { fail "this is a bug in Agua: wasm-opt refused the program" }
   } else if optimize {
+    // C code cannot draw yet.
+    check_window(read_files(file)?, "--optimize")?
     check_lock(without_slash(file), load(file, false)?, true)?
     let c = to_c(file, false)?
     let folder = Process.temp_dir()

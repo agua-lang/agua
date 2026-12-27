@@ -130,12 +130,13 @@ local cache. An edit compiles again only what it touched, and callers only when 
   without a screen. Still missing: windows, and the folder or package that a store takes.
 
 The module [`ui`](language.md#views) is the first step to windows on macOS, iOS, Linux, Android and Windows. A view is a value,
-and layout, touches and a drawing without a GPU work on every system. Metal draws the same image into memory, which only the
-tests can reach until there are windows. Next:
+and layout, touches and a drawing without a GPU work on every system. On macOS, a program can show itself in a
+[window](language.md#windows), which Metal draws. Next:
 
-1. A window on macOS with the text of the system, then iOS. That needs calls from the system into Agua, and floating-point
-   numbers in calls to the system.
-2. Linux and Android with Vulkan, then Windows with Direct3D.
+1. In that window, the text of the system, a keyboard, scrolling and what a screen reader needs. The last one, and drawing while a
+   window changes its size, need calls from the system into Agua.
+2. iOS, where the system calls the program for each touch.
+3. Linux and Android with Vulkan, then Windows with Direct3D.
 
 ## 6. Gotas
 

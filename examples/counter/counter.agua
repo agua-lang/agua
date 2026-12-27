@@ -1,7 +1,9 @@
-// A counter with a screen. There are no windows yet: `agua run examples/counter` saves what it would show in counter.png.
+// A counter in a window: `agua run examples/counter` on a Mac. `agua dev examples/counter` loads edits while it is open.
 
 enum Msg { Add, Reset }
 struct State { count: Int } where count >= 0
+
+fn start() -> State { State { count: 0 } }
 
 fn view(s: State) -> ui::View<Msg> {
   let card = ui::Look { ..ui::plain(), pad: 20, fill: Some(ui::rgb(255, 255, 255)), edge: Some(ui::rgb(210, 214, 222)), radius: 16 }
@@ -33,10 +35,4 @@ fn pressed(s: State, button: Str) -> Option<State> {
 test "Add counts up, and Reset starts again" (s: State) {
   assert pressed(s, "Add") == Some(State { count: s.count + 1 })
   assert pressed(s, "Reset") == Some(State { count: 0 })
-}
-
-fn main() needs Files fails FileError {
-  let image = ui::draw(ui::lay_out(view(State { count: 3 }), small(), None))
-  let rows = for y in 0..ui::height(image) with png = png::start(image.width, ui::height(image)) { png::row(png, ui::row(image, y)) }
-  Files.replace("counter.png", png::finish(rows))?
 }

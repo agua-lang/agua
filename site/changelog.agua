@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "macos-windows", title: "Open a window on a Mac", date: "2026-12-27", version: "0.11.0",
+      summary: "Write what a window shows and what its buttons do. Edits load while it is open, and it keeps its state.",
+      body: embed "changelog/macos-windows.html",
+    },
+    Update {
       slug: "ios-and-android", title: "Build programs for iOS and Android", date: "2026-12-27", version: "0.9.0",
       summary: "New targets write native ARM64 programs for phones. They have no screen yet, and have only run in simulators.",
       body: embed "changelog/ios-and-android.html",

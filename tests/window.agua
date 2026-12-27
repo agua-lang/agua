@@ -1,0 +1,13 @@
+// A program with a window. `tests/run.agua` clicks in it on a Mac, and edits it meanwhile. `Stop` says what it counted.
+
+enum Msg { Add, Stop }
+struct State { count: Int }
+
+fn start() -> State { State { count: 0 } }
+fn view(state: State) -> ui::View<Msg> { ui::Column(0, [ui::Button("Add", Add), ui::Button("Stop", Stop)]) }
+fn update(state: State, message: Msg) -> State {
+  match message {
+    Add => State { count: state.count + 1 }
+    Stop => trap("counted ${state.count}")
+  }
+}

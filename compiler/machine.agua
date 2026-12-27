@@ -98,6 +98,9 @@ service Machine {
   fn call_at()
   // The same with registers 1 to 6. Only the systems of Apple need it.
   fn call_far()
+  // The same with the words at the address in register 1: six for whole numbers, then four for floating-point ones, which
+  // the function may replace with its own.
+  fn call_wide()
   // Returns 0 from the guarded call whose place in the stack is kept at the address in register 0.
   fn give_up()
 
@@ -303,6 +306,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
   // xchg rax, rcx; call rcx
   fn call_at() { become code = code.push_bytes(3523187016, 4) }
   fn call_far() { trap("x86-64 calls no functions of Apple") }
+  fn call_wide() { trap("x86-64 calls no functions of Apple") }
   // mov rsp, [rax]; sub rsp, 8; xor eax, eax; ret
   fn give_up() { become code = code.push_bytes(2511848408648520, 7).push_bytes(12828721, 3) }
 
@@ -708,6 +712,13 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     // mov x16, x0; then the arguments from x0 on; blr x16
     let moved = for i in 0..6 with out = a_regs(code, 2852126720, 16, 31, 0) { a_regs(out, 2852126720, i, 31, i + 1) }
     become code = a_word(moved, 3594453504)
+  }
+  fn call_wide() {
+    // mov x16, x0; str x1, [sp, -16]!; ldp d0, d1, [x1, 48]; ldp d2, d3, [x1, 64]; ldp x2, x3, [x1, 16]; ldp x4, x5, [x1, 32]
+    // ldp x0, x1, [x1]; blr x16; ldr x1, [sp], 16; stp d0, d1, [x1, 48]; stp d2, d3, [x1, 64]
+    let before = [2852127728, 4162785249, 1833108512, 1833176098, 2839612450, 2839680036, 2839544864]
+    let after = [3594453504, 4165011425, 1828914208, 1828981794]
+    become code = for w in before ++ after with out = code { a_word(out, w) }
   }
   fn give_up() {
     // ldr x10, [x0]; mov sp, x10; ldp x29, x9, [sp]; mov x0, 0; br x9

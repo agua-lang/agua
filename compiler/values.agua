@@ -1120,6 +1120,11 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       Machine.call_far()
       true
     }
+    "rt_call_wide" => {
+      into_second(two(args[0], args[1]))
+      Machine.call_wide()
+      true
+    }
     "rt_give_up" => {
       value(args[0], false)
       Machine.give_up()

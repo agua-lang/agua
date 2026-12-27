@@ -46,6 +46,7 @@ fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process f
   let slot = cache_file(file, "${target} live").or("")
   let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
   let files = read_program(file)?
+  check_window(files, target)?
   let wanted = Wanted { live: not_live(), marking: None, moved: [], layers: [], run: None, extra: -1 }
   let done = compiled(file, files, "", target, compiler, read_cache(old, compiler), wanted)?
   match done.kept {

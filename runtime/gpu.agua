@@ -1,23 +1,83 @@
-// The part of the module `ui` that draws with the GPU of the system. It follows `ui.agua`, whose `draw` says how an image has
-// to look. Only macOS and iOS have it so far, through Metal in `macos.agua`.
+// The part of the module `ui` that needs the system: drawing with its GPU, and windows. It follows `ui.agua`, whose `draw` says how
+// an image has to look. Only macOS has windows so far, and only macOS and iOS draw, through Metal in `macos.agua`.
 //
 // Each shape becomes a record of 12 numbers of 4 bytes, and each character of a line one of its own. The GPU draws all of them
-// at once, in order. A request is the word `draw`, the width, the height, how many records there are, the records, and the
-// program for the GPU. The answer is an empty text and 4 bytes for each pixel, or a text that says what went wrong.
+// at once, in order.
+//
+// A request is a word of four letters, then what it takes, with 8 bytes for each number:
+//   draw: the width, the height, how many records, the records, and the program for the GPU; the answer is 4 bytes for each pixel
+//   open: the size of the title, the title, a zero, and the program for the GPU; the answer is the number of a window
+//   size: a window; the answer is its width and height in points, and its scale
+//   show: a window, then the same as for `draw` without the program
+//   next: a window; the answer is what happened, where, and what `size` answers
+// An answer starts with a text that says what went wrong, or an empty one.
 
-// Nothing in Agua can need this yet, so it stays private until there are windows.
+fn asking_for(name: Str) -> Bytes requires name.size() == 4 { empty_bytes().push_bytes(4, 8).push_text(name) }
+
+fn drawing<M>(start: Bytes, scene: Scene<M>) -> Bytes {
+  let shapes = records(scene)
+  let sized = start.push_bytes(scene.screen.width * scene.screen.scale, 8).push_bytes(scene.screen.height * scene.screen.scale, 8)
+  sized.push_bytes(shapes.byte_count() / 48, 8).push_all(shapes)
+}
+
+fn answer_to(request: Bytes) -> Bytes fails Str {
+  let answer = ask_host(request)
+  let problem = answer.number_at(0, 8)
+  if problem > 0 { fail answer.copy_text(8, 8 + problem) }
+  answer
+}
+
+// For the tests, which compare it with what `draw` makes.
 fn draw_on_gpu<M>(scene: Scene<M>) -> Image fails Str {
   let width = scene.screen.width * scene.screen.scale
   let height = scene.screen.height * scene.screen.scale
   // The most that every GPU with Metal can draw into.
   if width > 16384 || height > 16384 { fail "a GPU cannot draw an image of ${width} by ${height} pixels" }
-  let shapes = records(scene)
-  let start = empty_bytes().push_bytes(4, 8).push_text("draw").push_bytes(width, 8).push_bytes(height, 8)
-  let answer = ask_host(start.push_bytes(shapes.byte_count() / 48, 8).push_all(shapes).push_text(metal_program()).push_bytes(0, 1))
-  let problem = answer.number_at(0, 8)
-  if problem > 0 { fail answer.copy_text(8, 8 + problem) }
+  let answer = answer_to(drawing(asking_for("draw"), scene).push_text(metal_program()).push_bytes(0, 1))?
   Image { width, pixels: for i in 0..width * height with b = empty_bytes() { b.push_bytes(answer.number_at(8 + 4 * i, 3), 3) } }
 }
+
+// ---- Windows ----
+
+// Only the `main` that the compiler adds uses these. It is in `with_window` in `compiler/main.agua`.
+struct Event { touch: Touch, screen: Screen }
+
+service Window {
+  fn screen() -> Screen
+  fn show(drawing: Bytes)
+  // Waits. `None` says that the window closed. A `Cancel` can also mean that its size or the code changed.
+  fn next() -> Option<Event>
+}
+
+layer SystemWindow(window: Int) for Window {
+  fn screen() -> Screen { screen_in(from_window(asking_for("size").push_bytes(window, 8)), 8) }
+  fn show(drawing: Bytes) { let _ = from_window(asking_for("show").push_bytes(window, 8).push_all(drawing)) }
+  fn next() -> Option<Event> {
+    let answer = from_window(asking_for("next").push_bytes(window, 8))
+    let what = answer.number_at(8, 8)
+    let x = answer.number_at(16, 8)
+    let y = answer.number_at(24, 8)
+    let touch = if what == 0 { Down(x, y) } else if what == 1 { Up(x, y) } else { Cancel }
+    if what == 3 { None } else { Some(Event { touch, screen: screen_in(answer, 32) }) }
+  }
+}
+
+fn open_window(title: Str) -> Int {
+  let named = asking_for("open").push_bytes(title.size(), 8).push_text(title).push_bytes(0, 1)
+  from_window(named.push_text(metal_program()).push_bytes(0, 1)).number_at(8, 8)
+}
+
+fn from_window(request: Bytes) -> Bytes { answer_to(request) catch { problem => trap("cannot open a window: ${problem}") } }
+
+fn screen_in(answer: Bytes, at: Int) -> Screen
+  requires at >= 0 && at <= answer.byte_count() - 24
+  requires answer.number_at(at, 8) <= 100_000 && answer.number_at(at + 8, 8) <= 100_000 && answer.number_at(at + 16, 8) <= 16
+{
+  let width = larger(answer.number_at(at, 8), 1)
+  Screen { width, height: larger(answer.number_at(at + 8, 8), 1), scale: larger(answer.number_at(at + 16, 8), 1) }
+}
+
+// ---- What the GPU gets ----
 
 fn records<M>(scene: Scene<M>) -> Bytes {
   let scale = scene.screen.scale

@@ -1,0 +1,11 @@
+<p>A program that has no <code>main</code> but <code>start</code>, <code>view</code> and <code>update</code> now runs in a window on macOS:</p>
+<pre class="panel" tabindex="0">struct State { count: Int }
+enum Msg { Add }
+
+fn start() -&gt; State { State { count: 0 } }
+fn view(state: State) -&gt; ui::View&lt;Msg&gt; { ui::Button("Count ${state.count}", Add) }
+fn update(state: State, message: Msg) -&gt; State { State { count: state.count + 1 } }</pre>
+<p>Save it as <code>app.agua</code>, then open it with <code>agua dev app.agua</code>. Each edit shows up in the open window, and the count stays, even when you give <code>State</code> another field. <code>agua build app.agua</code> writes a program that needs nothing else.</p>
+<p>The Mac’s GPU draws the window. A test can press a button without one, on any system: <code>ui::press</code> returns the message that the button sends.</p>
+<h2>What does not work yet</h2>
+<p>There is no keyboard, no scrolling and nothing for screen readers. The only font is a small one for tests, which has just the characters of ASCII. <code>view</code> and <code>update</code> cannot use services, so a window cannot read files or reach a server. Other systems have no windows yet.</p>
