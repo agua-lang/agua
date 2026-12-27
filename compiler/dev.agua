@@ -91,7 +91,8 @@ fn follow(s: Running) -> Int needs Clock, Console, Files, Process {
     Some(status) => status
     None => {
       let names = Files.list(s.folder) catch { _ => [] }
-      let answered = for name in names with s = s { if name.starts_with("ask") { answer(s, name) } else { s } }
+      // A name with a dot is a draft, which `agua eval` still has to rename.
+      let answered = for name in names with s = s { if name.starts_with("ask") && name.find_text(".", 0) == None { answer(s, name) } else { s } }
       let next = look_for_edits(answered)
       Clock.pause(10)
       follow(next)
