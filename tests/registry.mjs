@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 
 export const origin = 'https://gotas.test'
-export const settings = { ORIGIN: origin, GITHUB_CLIENT_ID: 'id&1', GITHUB_CLIENT_SECRET: 'secret' }
+export const settings = { ORIGIN: origin, GITHUB_CLIENT_ID: 'id&1', GITHUB_CLIENT_SECRET: 'secret', KEEPERS: 'agua-lang' }
 
 const sha256 = data => createHash('sha256').update(data).digest()
 const b64 = data => Buffer.from(data).toString('base64url')
@@ -121,7 +121,7 @@ export function pack(files) {
   return Buffer.concat(Object.keys(files).sort().flatMap(name => [...part(name), ...part(files[name])]))
 }
 
-// `serve` answers a request, `mails` are the emails so far, and `sql` asks the database.
+// `serve` answers a request, `mails` are the emails so far if anyone can see them, and `sql` changes the database.
 export async function play(serve, mails, sql, agua) {
   const [ada, eve, nobody] = [new Browser(serve), new Browser(serve), new Browser(serve)]
   const [phone, laptop, stolen, third] = [new Device(), new Device('rsa'), new Device(), new Device()]
@@ -139,6 +139,8 @@ export async function play(serve, mails, sql, agua) {
     assert.ok((answer.to ?? answer.text).includes(part), `expected ${part} in ${answer.to ?? answer.text}`)
     return answer
   }
+
+  const sent = expected => { if (mails) assert.deepEqual(mails.splice(0).map(m => [m.to, m.subject]), expected) }
 
   // Signing in, only where it began.
   is(await nobody.ask('/'), 200, 'Nobody has published')
@@ -211,12 +213,12 @@ export async function play(serve, mails, sql, agua) {
   is(await offer('ada/web/1.0.0', pack({ 'web.agua': 'let a = "‮"', 'gotas.txt': '' }), token('github')), 422, 'nobody can see')
 
   // An offer is seen by its owner alone, and stays what it is.
-  mails.length = 0
+  if (mails) mails.length = 0
   is(await offer('ada/web/1.0.0', data, token('github')), 201, `${origin}/offer/ada/web/1.0.0`)
   is(await offer('ada/web/1.0.0', data, token('github')), 200, 'offered already')
   is(await offer('ada/web/1.0.0', pack({ ...files, 'b.agua': '' }), token('github')), 409, 'other files')
   is(await offer('ada/web/1.0.1', data, token('github', { repository_id: '99' })), 403, 'does not trust')
-  assert.deepEqual(mails.map(m => [m.to, m.subject]), [['Ada@example.com', 'ada/web 1.0.0 waits for you']])
+  sent([['Ada@example.com', 'ada/web 1.0.0 waits for you']])
   const hash = sha256(data).toString('hex')
   is(await nobody.ask('/files/ada/web/1.0.0'), 404)
   is(await nobody.ask('/image/ada/web/1.0.0.png'), 404)
@@ -299,6 +301,70 @@ export async function play(serve, mails, sql, agua) {
   is(await nobody.ask('/files/ada/web/1.0.0'), 200)
   is(await nobody.ask('/@ada/web'), 200, '<b>2 downloads</b>')
 
+  // Whoever looks after the registry can stop a harmful version for everyone. Its own organization cannot, nor take it back.
+  const harmful = { action: 'block', org: 'ada', gota: 'web', version: '1.0.0', why: 'it steals <keys>' }
+  assert.ok(!(await eve.ask('/@ada/web')).text.includes('Block a version') && (await ada.ask('/@ada/web')).text.includes('Block a version'))
+  is(await act(eve, stolen, harmful), 403, 'look after the registry')
+  is(await act(later, third, harmful), 403, 'look after the registry')
+  is(await act(ada, phone, { ...harmful, gota: 'text', version: '0.1.0' }), 409, 'nothing was done')
+  is(await act(ada, phone, harmful), 303, '/@ada/web')
+  is(await act(ada, phone, harmful), 409)
+  is(await nobody.ask('/files/ada/web/1.0.0'), 403, 'ada/web 1.0.0 is blocked for everyone: it steals <keys>')
+  assert.match((await nobody.ask('/versions/ada/web')).text, /^1\.1\.0 .* public \d+\n1\.0\.0 .* blocked \d+ it steals <keys>\n$/)
+  is(await nobody.ask('/@ada/web'), 200, 'blocked: it steals &lt;keys&gt;')
+  is(await offer('ada/web/1.0.0', data, token('github')), 200, 'blocked already')
+
+  // Nobody can bury the members in offers.
+  for (let i = 1; i <= 4; i++) is(await offer(`ada/text/0.1.${i}`, data, token('gitlab')), 201)
+  is(await offer('ada/text/0.1.5', data, token('gitlab')), 429, 'Publish or discard one first')
+  is(await offer('ada/text/0.1.4', data, token('gitlab')), 200, 'offered already')
+  await sql("UPDATE uses SET count = 50 WHERE what = 'offer ada'")
+  is(await offer('ada/web/2.0.0', data, token('github')), 429, 'tomorrow')
+  await sql("UPDATE uses SET count = 0")
+
+  // Who lost every passkey gets in again, but slowly, and everyone hears of it.
+  const [fresh, thief, old] = [new Device(), new Device(), stolen]
+  const week = "UPDATE recoveries SET ready = ready - 604800"
+  const around = subject => [['Ada@example.com', subject], ['eve@example.com', subject]]
+  if (mails) mails.length = 0
+  is(await eve.ask('/confirm', { action: 'finish-recovery' }), 409, 'ready')
+  is(await act(eve, fresh, { action: 'recover' }), 403, 'not accepted')
+  const start = async device => eve.ask('/done', device.answer(await eve.ask('/confirm', { action: 'recover' }), true))
+  is(await start(thief), 303, '/you')
+  sent(around('Is this eve?'))
+  is(await start(fresh), 409, 'waits already')
+  is(await eve.ask('/you'), 200, 'it can replace all others')
+  is(await eve.ask('/confirm', { action: 'finish-recovery' }), 409, 'ready')
+  is(await act(eve, thief, { action: 'add-passkey' }), 403, 'not one of yours')
+  // Stopped by hand, which needs no passkey, or by using an old one.
+  is(await eve.ask('/stop-recovery', {}, { origin: 'https://evil.test' }), 403)
+  is(await nobody.ask('/stop-recovery', {}), 401)
+  is(await eve.ask('/stop-recovery', {}), 303, '/you')
+  sent(around('eve keeps the old passkeys'))
+  is(await start(thief), 303)
+  await sql(week)
+  const ending = await eve.ask('/confirm', { action: 'finish-recovery' })
+  is(await act(eve, old, { action: 'discard', org: 'ada', gota: 'text', version: '0.1.4', hash }), 303)
+  is(await eve.ask('/done', thief.answer(ending, false)), 409, 'ready')
+  if (mails) mails.length = 0
+  // One that nobody finished in time is over.
+  is(await start(thief), 303)
+  await sql("UPDATE recoveries SET ready = ready - 604800 - 31 * 86400")
+  is(await eve.ask('/confirm', { action: 'finish-recovery' }), 409)
+  is(await start(fresh), 303)
+  await sql(week)
+  is(await eve.ask('/you'), 200, 'Your new passkey is ready')
+  const elsewhere = new Browser(serve)
+  await elsewhere.signIn('eve')
+  is(await act(eve, thief, { action: 'finish-recovery' }), 403, 'not the new one')
+  is(await act(eve, old, { action: 'finish-recovery' }), 403, 'not the new one')
+  if (mails) mails.length = 0
+  is(await act(eve, fresh, { action: 'finish-recovery' }), 303, '/you')
+  sent(around('eve has a new passkey'))
+  is(await elsewhere.ask('/you'), 401)
+  is(await act(eve, old, { action: 'add-passkey' }), 403, 'not one of yours')
+  is(await act(eve, fresh, { action: 'discard', org: 'ada', gota: 'text', version: '0.1.3', hash }), 303)
+
   // Every entry of the log vouches for the one before.
   let last = '-'
   const entries = await log()
@@ -309,19 +375,19 @@ export async function play(serve, mails, sql, agua) {
     last = hash
   }
   assert.deepEqual(entries.map(e => e.split(' ').slice(3, 6).join(' ')), [
-    'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0',
+    'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0', 'block ada/web 1.0.0', 'recovery eve github:2',
   ])
   is(await nobody.ask('/log?after=7'), 200, '8 ')
 
   // Not even a mistake in the program can change what is public.
-  for (const bad of ["UPDATE log SET entry = 'x'", 'DELETE FROM log', "INSERT INTO log VALUES (99, 'x', 'x')", "UPDATE releases SET hash = 'x'", "UPDATE releases SET state = 'offered'", "DELETE FROM releases WHERE state <> 'offered'"]) {
+  for (const bad of ["UPDATE log SET entry = 'x'", 'DELETE FROM log', "INSERT INTO log VALUES (99, 'x', 'x')", "UPDATE releases SET hash = 'x'", "UPDATE releases SET state = 'offered'", "UPDATE releases SET state = 'withdrawn' WHERE state = 'blocked'", "DELETE FROM releases WHERE state <> 'offered'"]) {
     await assert.rejects(async () => sql(bad), /constraint failed/i, bad)
   }
 
   if (agua) {
     is(await act(ada, phone, { ...trust, gota: 'greet' }), 303)
     await commands(agua, serve, async (version, hash) => is(await act(ada, phone, { ...publish, gota: 'greet', version, hash }), 303),
-      async (version, why) => is(await act(ada, phone, { action: 'withdraw', org: 'ada', gota: 'greet', version, why }), 303))
+      async (action, version, why) => is(await act(ada, phone, { action, org: 'ada', gota: 'greet', version, why }), 303))
   }
 
   is(await ada.ask('/sign-out', {}), 303, '/')
@@ -330,7 +396,7 @@ export async function play(serve, mails, sql, agua) {
 }
 
 // The compiler on the machines of whoever offers a gota and whoever uses it, with a network that can lie.
-async function commands(agua, serve, publish, withdraw) {
+async function commands(agua, serve, publish, end) {
   const folder = mkdtempSync(join(tmpdir(), 'agua-gotas-'))
   const at = name => join(folder, name)
   const write = (name, text) => { mkdirSync(resolve(at(name), '..'), { recursive: true }); writeFileSync(at(name), text) }
@@ -430,12 +496,17 @@ async function commands(agua, serve, publish, withdraw) {
     lie = (data, url) => url.startsWith('/versions/') ? data.toString().replace(hash('hello'), hash('hi')) : data
     await says(['lock', 'app'], 2, 'must never happen')
     lie = x => x
-    await withdraw('1.2.0', 'it \u009b2J leaks')
+    await end('withdraw', '1.2.0', 'it \u009b2J leaks')
     await says(['lock', 'app'], 0, 'ada/greet 1.2.0 is withdrawn: it   2J leaks')
     again()
     await says(['build', 'app', '-o', 'program'], 0, '')
+    // A blocked one does not, and `agua lock` says so where it is still there.
+    await end('block', '1.2.0', 'it steals keys')
+    await says(['lock', 'app'], 2, 'ada/greet 1.2.0 is blocked: it steals keys')
+    again()
+    await says(['run', 'app'], 2, 'ada/greet 1.2.0 is blocked for everyone: it steals keys')
     rmSync(at('app/gotas.lock'))
-    await says(['lock', 'app'], 2, 'withdrawn')
+    await says(['lock', 'app'], 2, 'blocked')
     await says(['run', 'app'], 2, 'agua lock app')
   } finally {
     server.close()
@@ -453,7 +524,7 @@ if (process.argv[2]) {
   const worker = (await import(pathToFileURL(file))).default
   const db = new DatabaseSync(':memory:')
   db.exec(readFileSync(new URL('../registry/schema.sql', import.meta.url), 'utf8'))
-  const [mails, kept] = [[], new Map()]
+  const [mails, kept, share] = [[], new Map(), new Map()]
   const wait = () => new Promise(done => setImmediate(done))
   const env = {
     ...settings,
@@ -472,9 +543,21 @@ if (process.argv[2]) {
       get: async key => { await wait(); const data = kept.get(key); return data ? { arrayBuffer: async () => data.slice().buffer } : null },
       put: async (key, data) => { await wait(); if (kept.has(key)) return null; kept.set(key, data.slice()); return {} },
     },
+    // Nothing here has an address, except where the limits are tried out.
+    LIMITER: { limit: async ({ key, delta }) => {
+      const used = share.get(key) ?? 0
+      if (key !== '' && used >= 600) return { success: false }
+      share.set(key, used + delta)
+      return { success: true }
+    } },
     EMAIL: { send: async mail => { mails.push(mail) } },
   }
   globalThis.fetch = (url, options) => outside(new Request(url, options))
   await play(request => worker.fetch(request, env), mails, sql => db.exec(sql), process.argv[3] && resolve(process.argv[3]))
+  // Pictures cost more than pages, and the addresses of one customer count together.
+  const from = async (path, address) => (await worker.fetch(new Request(origin + path, { headers: { 'cf-connecting-ip': address } }), env)).status
+  const pictures = []
+  for (let i = 0; i <= 60; i++) pictures.push(await from('/image/ada/web/1.1.0.png', `2001:db8:1:2::${i}`))
+  assert.deepEqual([pictures.indexOf(429), await from('/versions/ada/web', '2001:db8:1:2:3::'), await from('/versions/ada/web', '2001:db8:1:3::')], [60, 429, 200])
   console.log('the registry keeps its promises')
 }

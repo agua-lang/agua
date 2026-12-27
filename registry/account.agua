@@ -68,6 +68,7 @@ fn signed_in(r: Request) -> Response needs worker::Database, worker::Http, worke
   change([
     statement("DELETE FROM intents WHERE expires < ?", [worker::Number(now())]),
     statement("DELETE FROM sessions WHERE expires < ?", [worker::Number(now())]),
+    statement("DELETE FROM uses WHERE day < ?", [worker::Number(now() / 86400)]),
     statement("INSERT INTO sessions (id, github, login, email, names, expires) VALUES (?, ?, ?, ?, ?, ?)", values),
   ], "Please sign in again.")?
   go_to("/you", [kept_cookie("start", "", 0), kept_cookie("session", secret_session, 8 * hours())])
@@ -177,6 +178,9 @@ enum Action {
   AddPasskey,
   // Follows `AddPasskey`, and nobody can ask for it.
   SavePasskey,
+  // For someone who lost every passkey: a new one, and a week later the end of the old ones.
+  Recover,
+  FinishRecovery,
   Found(Str), // an organization
   AddMember(Str, Str), // an organization and an account
   RemoveMember(Str, Str),
@@ -184,7 +188,10 @@ enum Action {
   Publish(Which, Str, Str), // a version and its hash
   Discard(Which, Str, Str),
   Withdraw(Which, Str, Str), // a version and why
+  Block(Which, Str, Str),
 }
+
+fn makes_passkey(action: Action) -> Bool { action == Join || action == SavePasskey || action == Recover }
 
 // A gota by its full name.
 struct Which { org: Str, name: Str }
@@ -201,6 +208,8 @@ fn action_of(all: Map<Str, Str>) -> Action fails Refusal {
     "join" => Join
     "add-passkey" => AddPasskey
     "save-passkey" => SavePasskey
+    "recover" => Recover
+    "finish-recovery" => FinishRecovery
     "found" => Found(org)
     "add-member" => AddMember(org, lower(given(all, "person").trim()))
     "remove-member" => RemoveMember(org, given(all, "person"))
@@ -216,14 +225,17 @@ fn action_of(all: Map<Str, Str>) -> Action fails Refusal {
     }
     "publish" => Publish(gota, version, given(all, "hash"))
     "discard" => Discard(gota, version, given(all, "hash"))
-    "withdraw" => {
-      let why = given(all, "why").split("\n").join(" ").trim()
-      if why == "" || why.size() > 200 { fail Refused(422, "Say in 200 letters or less why nobody should use this version.") }
-      if hides_something(why) { fail Refused(422, "The reason has characters that nobody can see.") }
-      Withdraw(gota, version, why)
-    }
+    "withdraw" => Withdraw(gota, version, reason_in(all)?)
+    "block" => Block(gota, version, reason_in(all)?)
     _ => fail Refused(400, "There is no such action.")
   }
+}
+
+fn reason_in(all: Map<Str, Str>) -> Str fails Refusal {
+  let why = given(all, "why").split("\n").join(" ").trim()
+  if why == "" || why.size() > 200 { fail Refused(422, "Say in 200 letters or less why nobody should use this version.") }
+  if hides_something(why) { fail Refused(422, "The reason has characters that nobody can see.") }
+  why
 }
 
 fn is_path(text: Str) -> Bool {
@@ -237,6 +249,8 @@ fn sentence(action: Action, owner: Str) -> Str {
     Join => "Create the account ${owner} with a new passkey"
     AddPasskey => "Add another passkey to ${owner}"
     SavePasskey => "Make the new passkey"
+    Recover => "Make a passkey that replaces all others of ${owner} in ${recovery_days()} days. Until then you can stop this, and everyone who shares an organization with you hears of it"
+    FinishRecovery => "Remove all old passkeys of ${owner} and use the new one"
     Found(org) => "Create the organization ${lower(org)}"
     AddMember(org, person) => "Let ${person} publish everything of ${org}, and add or remove its members"
     RemoveMember(org, person) => "Remove ${person} from ${org}"
@@ -244,6 +258,7 @@ fn sentence(action: Action, owner: Str) -> Str {
     Publish(gota, version, _) => "Publish ${full(gota)} ${version} for everyone, forever"
     Discard(gota, version, _) => "Discard the offered ${full(gota)} ${version}"
     Withdraw(gota, version, why) => "Warn everyone about ${full(gota)} ${version}: ${why}"
+    Block(gota, version, why) => "Let nobody download ${full(gota)} ${version} again, not even programs that use it already: ${why}"
   }
 }
 
@@ -290,13 +305,16 @@ fn confirmed(s: Session, all: Map<Str, Str>) -> Confirmed needs worker::Database
   let action = take_intent(s, id)?
   let client = data_in(all, "client")?
   let device = data_in(all, "device")?
-  let making = action == Join || action == SavePasskey
+  let making = makes_passkey(action)
   check_browser(client, if making { "webauthn.create" } else { "webauthn.get" }, id, origin())?
   check_device(device, worker::Crypto.sha256(bytes_of(host())))?
   if making {
     Confirmed { action, made: Some(new_passkey(device)?) }
   } else {
-    let passkey = passkey_of(account_in(s)?, data_in(all, "passkey")?)?
+    let a = account_in(s)?
+    let used = data_in(all, "passkey")?
+    let passkey = if action == FinishRecovery { new_passkey_of(a)? } else { passkey_of(a, used)? }
+    if passkey.id != used { fail no_passkey("it is not the new one") }
     check_signature(passkey.key, device, client, data_in(all, "signature")?)?
     Confirmed { action, made: None }
   }
@@ -317,6 +335,65 @@ fn join_registry(s: Session, p: Passkey) needs worker::Database, Clock fails Ref
     statement("INSERT INTO accounts (github, name, email, created) VALUES (?, ?, ?, ?)", values),
     add_passkey(s.github, p, now()),
   ], "This account or passkey exists already.")?
+}
+
+// ---- When every passkey is lost ----
+//
+// GitHub alone says who someone is here, so whoever took over an account on GitHub could try this too. That is why it takes
+// a week, why everyone who could be harmed hears of it, and why any passkey the owner still has stops it.
+
+fn recovery_days() -> Int { 7 }
+
+fn begin_recovery(a: Account, p: Passkey) needs worker::Database, worker::Email, Console, Clock, Process fails Refusal {
+  let ready = now() + recovery_days() * 86400
+  change([
+    statement("DELETE FROM recoveries WHERE account = ? AND ready < ?", [worker::Number(a.id), worker::Number(last_ready(now()))]),
+    statement("INSERT INTO recoveries (account, passkey, kind, a, b, ready) VALUES (?, ?, ?, ?, ?, ?)", [worker::Number(a.id), worker::Data(p.id)] ++ key_values(p.key) ++ [worker::Number(ready)]),
+  ], "A new passkey waits already.")?
+  let what = "Someone signed in on GitHub as ${a.name} and says that all passkeys of this account are lost. On ${day(ready)} a new one can replace them, and then publish everything that ${a.name} can."
+  let stop = "If you are ${a.name} and did not ask for this, stop it at ${origin()}/you, then look after your GitHub account.\nIf you share an organization with ${a.name}, ask them in person. You can remove them from it until this is clear.\n"
+  tell_around(a, "Is this ${a.name}?", "${what}\n\n${stop}")?
+}
+
+// One that nobody finished within a month is over.
+fn last_ready(now: Int) -> Int { now - 30 * 86400 }
+
+// When the new passkey can replace the others, if one waits.
+fn recovery_of(a: Account) -> Option<Int> needs worker::Database, Clock fails Refusal {
+  let found = rows("SELECT ready FROM recoveries WHERE account = ? AND ready >= ?", [worker::Number(a.id), worker::Number(last_ready(now()))])?
+  if found == [] { None } else { Some(as_int(found[0][0])) }
+}
+
+fn new_passkey_of(a: Account) -> Passkey needs worker::Database, Clock fails Refusal {
+  let found = rows("SELECT passkey, kind, a, b FROM recoveries WHERE account = ? AND ready <= ? AND ready >= ?", [worker::Number(a.id), worker::Number(now()), worker::Number(last_ready(now()))])?
+  if found == [] { fail Refused(409, "No new passkey of yours is ready.") }
+  let r = found[0]
+  Passkey { id: as_data(r[0]), key: key_from(as_text(r[1]), as_data(r[2]), as_data(r[3])) }
+}
+
+// Everything stays as it was, so this needs no passkey: whoever has none could not stop it otherwise.
+fn stop_recovery(a: Account) needs worker::Database, worker::Email, Console, Process fails Refusal {
+  if rows("DELETE FROM recoveries WHERE account = ? RETURNING account", [worker::Number(a.id)])? != [] {
+    tell_around(a, "${a.name} keeps the old passkeys", "The new passkey for ${a.name} was stopped. Nothing changed.\n")?
+  }
+}
+
+fn finish_recovery(s: Session, a: Account) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
+  let one = [worker::Number(a.id)]
+  change([
+    logged("${now()} recovery ${a.name} github:${s.github}", "FROM recoveries WHERE account = ? AND ready <= ?", one.push(worker::Number(now())))?,
+    statement("DELETE FROM passkeys WHERE account = ?", one),
+    statement("INSERT INTO passkeys (id, account, kind, a, b, created) SELECT passkey, account, kind, a, b, ? FROM recoveries WHERE account = ?", [worker::Number(now())] ++ one),
+    statement("DELETE FROM recoveries WHERE account = ?", one),
+    statement("DELETE FROM sessions WHERE github = ? AND id <> ?", [worker::Number(s.github), worker::Data(s.id)]),
+  ], moved_on())?
+  tell_around(a, "${a.name} has a new passkey", "A new passkey replaced all others of ${a.name}, a week after we told you about it.\n")?
+}
+
+// Tells this person and everyone in the same organizations.
+fn tell_around(a: Account, subject: Str, text: Str) needs worker::Database, worker::Email, Console, Process fails Refusal {
+  let sql = "SELECT DISTINCT email FROM accounts WHERE id = ? OR id IN (SELECT account FROM members WHERE organization IN (SELECT organization FROM members WHERE account = ?)) ORDER BY id"
+  for row in rows(sql, [worker::Number(a.id), worker::Number(a.id)])? { tell(as_text(row[0]), subject, text) }
 }
 
 // ---- Organizations ----

@@ -115,23 +115,27 @@ fn gota_page(s: Option<Session>, w: Which) -> Response needs worker::Database, w
   let all = for r in releases_of(g)? with all = [] { if r.state == "offered" { all } else { all.push(r) } }
   if all == [] { fail Refused(404, "There is no gota ${full(w)}.") }
   let table = for r in all with table = "" {
-    let state = if r.state == "public" { "since ${day(r.changed)}" } else { "<span class=\"warned\">withdrawn: ${escaped(r.why)}</span>" }
+    let state = if r.state == "public" { "since ${day(r.changed)}" } else { "<span class=\"warned\">${r.state}: ${escaped(r.why)}</span>" }
     "${table}<tr><th>${r.version}</th><td>${state}<br><code class=\"hash\">sha256-${r.hash}</code></td><td>${commit_link(g, r)}</td></tr>\n"
   }
   let files = match last_public(all) {
     Some(r) => "<h2>What is in ${r.version}</h2>\n${shown_files(parts_of(r.hash)?)}"
-    None => "<p class=\"warned\">Every version of this gota is withdrawn.</p>"
+    None => "<p class=\"warned\">No version of this gota can be used any more.</p>"
   }
-  let options = for r in all with options = "" { if r.state == "public" { "${options}<option>${r.version}</option>" } else { options } }
-  let tools = if options != "" && is_member(s, w.org)? {
-    "<h2>Withdraw a version</h2>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "withdraw")}${hidden("org", w.org)}${hidden("gota", w.name)}<label>Version<select name=\"version\">${options}</select></label><label>Why nobody should use it<input name=\"why\" maxlength=\"200\" required></label><button>Withdraw</button></form>"
-  } else {
-    ""
-  }
+  let own = if is_member(s, w.org)? { ending(w, all, ["public"], "Withdraw", "Nobody can add it any more. Programs that use it already still build.") } else { "" }
+  let tools = if is_keeper(s)? { own ++ ending(w, all, ["public", "withdrawn"], "Block", "For a version that does harm. Nobody can download it again, and this cannot be undone.") } else { own }
   let from = "<p class=\"intro\">Offered by <b>${escaped(g.workflow)}</b> of <b>${escaped(g.repository)}</b> on ${shown_provider(g.provider)}.</p>"
   let count = "<p class=\"count\"><b>${counted_downloads(weekly(g)?)}</b> in the last 7 days</p>"
   let head = preview(w, last_public(all).or(all[0]).version)
   page_with(200, full(w), head, s, "<h1><a href=\"/@${escaped(w.org)}\">${escaped(w.org)}</a>/${escaped(w.name)}</h1>\n${from}\n${count}\n<div class=\"wide\"><table>${table}</table></div>\n${files}\n${tools}")
+}
+
+// A form that ends a version which is in one of the states.
+fn ending(w: Which, all: List<Release>, states: List<Str>, verb: Str, what: Str) -> Str {
+  let options = for r in all with options = "" { if states.contains(r.state) { "${options}<option>${r.version}</option>" } else { options } }
+  if options == "" { "" } else {
+    "<h2>${verb} a version</h2>\n<p>${what}</p>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", lower(verb))}${hidden("org", w.org)}${hidden("gota", w.name)}<label>Version<select name=\"version\">${options}</select></label><label>Why nobody should use it<input name=\"why\" maxlength=\"200\" required></label><button>${verb}</button></form>\n"
+  }
 }
 
 fn shown_files(parts: List<Part>) -> Str {
@@ -142,7 +146,7 @@ fn shown_files(parts: List<Part>) -> Str {
 
 // ---- For whoever signed in ----
 
-fn you(s: Session) -> Response needs worker::Database fails Refusal {
+fn you(s: Session) -> Response needs worker::Database, Clock fails Refusal {
   match s.account {
     None => {
       let why = "<p class=\"intro\">GitHub says that you are <b>${escaped(s.login)}</b>. Everything you change here is confirmed with a passkey, so nobody can publish in your name with a stolen password or token.</p>"
@@ -160,8 +164,21 @@ fn you(s: Session) -> Response needs worker::Database fails Refusal {
         "<h3>Create an organization</h3>\n<p>It has your name on GitHub, or that of an organization you run there. If one is missing, let it allow this site on GitHub and sign in again.</p>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "found")}<label>Name<select name=\"org\">${options}</select></label><button>Create</button></form>"
       }
       let count = passkeys_of(a)?.len()
-      let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey you cannot publish." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}"
+      let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey you cannot publish." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}\n${recovery(a)?}"
       page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n<h2>Waiting for you</h2>\n${offers}\n<h2>Your organizations</h2>\n${organizations}\n${create}\n${keys}")
+    }
+  }
+}
+
+// What someone can do who has none of their passkeys any more.
+fn recovery(a: Account) -> Str needs worker::Database, Clock fails Refusal {
+  let stop = "<form method=\"post\" action=\"/stop-recovery\"><button class=\"quiet\">Stop it</button></form>"
+  match recovery_of(a)? {
+    None => "<h3>Lost all of them?</h3>\n<p>You can make a new one that replaces them after ${recovery_days()} days. We write to you and to everyone in your organizations, so that nobody can do this in your name unseen. Using an old passkey stops it.</p>\n${button("I lost all my passkeys", "quiet", [hidden("action", "recover")])}"
+    Some(ready) => if ready > now() {
+      "<h3>A new passkey waits</h3>\n<p class=\"warned\">On ${day(ready)} it can replace all others. If you did not ask for this, stop it and look after your GitHub account.</p>\n${stop}"
+    } else {
+      "<h3>Your new passkey is ready</h3>\n<p class=\"warned\">If you did not ask for one, stop it and look after your GitHub account.</p>\n<div class=\"choice\">${button("Replace the old ones", "", [hidden("action", "finish-recovery")])}${stop}</div>"
     }
   }
 }
@@ -215,10 +232,13 @@ fn ceremony(s: Session, action: Action, asked: Str) -> Response needs worker::Da
     None => lower(s.login)
   }
   let known = match s.account {
-    Some(a) => for id in passkeys_of(a)? with all = [] { all.push(worker::to_base64url(id)) }
+    Some(a) => {
+      let ids = if action == FinishRecovery { [new_passkey_of(a)?.id] } else { passkeys_of(a)? }
+      for id in ids with all = [] { all.push(worker::to_base64url(id)) }
+    }
     None => []
   }
-  let making = action == Join || action == SavePasskey
+  let making = makes_passkey(action)
   let user = worker::to_base64url(worker::Crypto.sha256(bytes_of("${origin()} ${s.github}")))
   let data = "data-host=\"${escaped(host())}\" data-known=\"${known.join(" ")}\" data-user=\"${if making { user } else { "" }}\" data-name=\"${escaped(owner)}\""
   let inputs = for name in ["client", "device", "signature", "passkey"] with out = hidden("intent", intent) { out ++ hidden(name, "") }

@@ -39,6 +39,14 @@ fn as_data(v: worker::Value) -> Bytes {
   }
 }
 
+// Counts one more use of something that has a limit for each day.
+fn count_use(what: Str, most: Int) needs worker::Database, Clock fails Refusal {
+  let sql = "INSERT INTO uses (what, day, count) VALUES (?, ?, 1) ON CONFLICT (what, day) DO UPDATE SET count = count + 1 RETURNING count"
+  if as_int(rows(sql, [worker::Text(what), worker::Number(now() / 86400)])?[0][0]) > most {
+    fail Refused(429, "That was more than ${most} times today. Please try again tomorrow.")
+  }
+}
+
 fn now() -> Int needs Clock { Clock.now_ms() / 1000 }
 
 // Where the registry is, such as `https://gotas.example`. Passkeys and tokens only count for this address.

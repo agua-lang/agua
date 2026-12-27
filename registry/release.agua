@@ -79,6 +79,9 @@ fn offer(r: Request, w: Which, version: Str) -> Response
       plain(200, "${full(w)} ${version} sha256-${hash} is ${old.state} already.\n")
     }
     None => {
+      let waiting = for old in releases_of(g)? with n = 0 { if old.state == "offered" { n + 1 } else { n } }
+      if waiting >= 5 { fail Refused(429, "${waiting} releases of ${full(w)} wait already. Publish or discard one first.") }
+      count_use("offer ${w.org}", 50)?
       let _ = worker::Bucket.create(file_key(hash), data) catch { p => fail Broken("${p}") }
       let values = [worker::Number(g.id), worker::Text(version), worker::Text(hash), worker::Text(run.commit), worker::Text(run.url), worker::Number(now())]
       change([
@@ -158,6 +161,27 @@ fn withdraw(a: Account, w: Which, version: Str, why: Str) needs worker::Database
   tell_members(g.organization, "${full(w)} ${version} is withdrawn", "${a.name} withdrew ${full(w)} ${version}: ${why}\n")?
 }
 
+// The members of one organization look after the registry. The setting `KEEPERS` names it.
+fn is_keeper(s: Option<Session>) -> Bool needs worker::Database, Process fails Refusal {
+  match Process.variable("KEEPERS") {
+    Some(org) => is_member(s, org)?
+    None => false
+  }
+}
+
+// For a version that does harm. Unlike a withdrawal, this also stops programs that have it in their lock file, and it cannot
+// be undone: a good version gets a new number.
+fn block(s: Session, w: Which, version: Str, why: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
+  if !is_keeper(Some(s))? { fail Refused(403, "Only those who look after the registry can block a version.") }
+  let g = gota_called(w)?
+  let which = [worker::Number(g.id), worker::Text(version)]
+  change([
+    logged("${now()} block ${full(w)} ${version} ${why}", "FROM releases WHERE gota = ? AND version = ? AND state IN ('public', 'withdrawn')", which)?,
+    statement("UPDATE releases SET state = 'blocked', why = ? WHERE gota = ? AND version = ?", [worker::Text(why)] ++ which),
+  ], moved_on())?
+  tell_members(g.organization, "${full(w)} ${version} is blocked", "${account_in(s)?.name}, who looks after the registry, blocked ${full(w)} ${version}: ${why}\nNobody can download it any more. Please publish a new version.\n")?
+}
+
 // An email that cannot be sent does not undo what happened, so it only goes to the Worker's log.
 fn tell(to: Str, subject: Str, text: Str) needs worker::Email, Console, Process {
   let problem = told(worker::Message { from: "gotas@${host()}", to, subject, text, html: None }) catch { p => "${p}" }
@@ -176,7 +200,7 @@ fn plain(status: Int, body: Str) -> Response requires status >= 200 && status <=
 }
 
 // One line for each version, the newest first: the version, its hash, its state and when it became public. Then comes why, if
-// it was withdrawn.
+// it was withdrawn or blocked.
 fn versions(w: Which) -> Response needs worker::Database fails Refusal {
   let lines = for r in releases_of(gota_called(w)?)? with lines = "" {
     if r.state == "offered" { lines } else { "${lines}${r.version} sha256-${r.hash} ${r.state} ${r.changed}${if r.why == "" { "" } else { " ${r.why}" }}\n" }
@@ -189,6 +213,7 @@ fn download(r: Request, w: Which, version: Str) -> Response needs worker::Databa
   let g = gota_called(w)?
   let release = release_called(g, version)?
   if release.state == "offered" { fail Refused(404, "There is no ${full(w)} ${version}.") }
+  if release.state == "blocked" { fail Refused(403, "${full(w)} ${version} is blocked for everyone: ${release.why}") }
   let data = match worker::Bucket.read(file_key(release.hash)) catch { p => fail Broken("${p}") } {
     Some(data) => data
     None => fail Broken("the file ${release.hash} is gone")

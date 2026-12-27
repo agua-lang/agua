@@ -72,8 +72,8 @@ test "versions" {
   assert is_full_name("agua-lang/web_2")
 }
 
-// `since` is when it became public, in seconds since 1970, and `why` why it was withdrawn.
-struct Version { version: Str, hash: Str, usable: Bool, since: Int, why: Str }
+// `since` is when it became public, in seconds since 1970, and `why` why it is withdrawn or blocked.
+struct Version { version: Str, hash: Str, state: Str, since: Int, why: Str }
 
 fn read_listed(line: Str) -> Option<Version> {
   let words = line.split(" ")
@@ -81,7 +81,7 @@ fn read_listed(line: Str) -> Option<Version> {
     None
   } else {
     let why = for i in 4..words.len() with why = "" { "${why} ${words[i]}" }
-    Some(Version { version: words[0], hash: words[1].slice(7, 71), usable: words[2] == "public", since: words[3].parse_int().or(0), why: for_terminal(why.trim()) })
+    Some(Version { version: words[0], hash: words[1].slice(7, 71), state: words[2], since: words[3].parse_int().or(0), why: for_terminal(why.trim()) })
   }
 }
 
@@ -97,7 +97,7 @@ fn settled(all: List<Version>, now: Int) -> Option<Str> {
       Some(b) => is_newer(l.version, b)
       None => true
     }
-    if l.usable && l.since <= now - 3 * 86400 && newer { Some(l.version) } else { best }
+    if l.state == "public" && l.since <= now - 3 * 86400 && newer { Some(l.version) } else { best }
   }
 }
 
@@ -158,8 +158,8 @@ fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, P
   let hash = match one {
     Some(l) => {
       if locked != "" && l.hash != locked { fail "the registry has other files for ${g.release} than before, which must never happen; do not use it, and tell us" }
-      if !l.usable && locked == "" { fail "${g.release} is withdrawn: ${l.why}" }
-      if !l.usable { Console.print_error("${g.release} is withdrawn: ${l.why}") }
+      if l.state != "public" && (locked == "" || l.state == "blocked") { fail "${g.release} is ${l.state}: ${l.why}" }
+      if l.state != "public" { Console.print_error("${g.release} is ${l.state}: ${l.why}") }
       l.hash
     }
     None => {

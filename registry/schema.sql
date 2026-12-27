@@ -17,6 +17,16 @@ CREATE TABLE passkeys (
   created INTEGER NOT NULL
 );
 
+-- New passkeys of people who lost all of theirs. Each one waits, so that the owner has time to stop it.
+CREATE TABLE recoveries (
+  account INTEGER PRIMARY KEY REFERENCES accounts (id),
+  passkey BLOB NOT NULL,
+  kind TEXT NOT NULL,
+  a BLOB NOT NULL,
+  b BLOB NOT NULL,
+  ready INTEGER NOT NULL -- when it can replace the others
+);
+
 CREATE TABLE sessions (
   id BLOB PRIMARY KEY, -- the hash of the cookie, so that this table opens no session
   github INTEGER NOT NULL,
@@ -63,7 +73,7 @@ CREATE TABLE releases (
   gota INTEGER NOT NULL REFERENCES gotas (id),
   version TEXT NOT NULL,
   hash TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('offered', 'public', 'withdrawn')),
+  state TEXT NOT NULL CHECK (state IN ('offered', 'public', 'withdrawn', 'blocked')),
   source TEXT NOT NULL, -- the commit
   run TEXT NOT NULL, -- the address of the pipeline that offered it
   changed INTEGER NOT NULL, -- when it was offered, then when it became public
@@ -81,9 +91,18 @@ CREATE TABLE downloads (
   FOREIGN KEY (gota, version) REFERENCES releases (gota, version)
 );
 
+-- How often someone did something on a day that has a limit.
+CREATE TABLE uses (
+  what TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (what, day)
+);
+
 CREATE TRIGGER releases_stay_the_same BEFORE UPDATE ON releases
 WHEN new.gota <> old.gota OR new.version <> old.version OR new.hash <> old.hash OR new.source <> old.source OR new.run <> old.run
-  OR NOT (old.state = 'offered' AND new.state = 'public' OR old.state = 'public' AND new.state = 'withdrawn')
+  OR NOT (old.state = 'offered' AND new.state = 'public' OR old.state = 'public' AND new.state = 'withdrawn'
+    OR old.state IN ('public', 'withdrawn') AND new.state = 'blocked')
 BEGIN SELECT RAISE(ABORT, 'constraint failed: a release stays what it is'); END;
 
 CREATE TRIGGER releases_stay BEFORE DELETE ON releases WHEN old.state <> 'offered'

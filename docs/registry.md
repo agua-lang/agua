@@ -14,11 +14,43 @@ from then on it never changes. There are no publishing tokens, so none can be st
 4. The pipeline [offers a version](#from-a-pipeline) with `agua offer`.
 5. The members get an email, and one of them reads what changed since the last version and publishes it.
 
-GitHub alone lets nobody change anything. Each change needs a passkey, which signs a number that belongs to that one change.
+GitHub alone lets nobody change what is published. Each change needs a passkey, which signs a number that belongs to that one change.
 So neither a stolen cookie nor a stolen GitHub account can publish or trust a pipeline.
 
 Every member of an organization can publish, trust pipelines, and add or remove members. The others hear of each change by
 email. The last member cannot be removed.
+
+## Losing every passkey
+
+Someone who has none of their passkeys any more signs in with GitHub and makes a new one. It counts for nothing yet:
+
+- The registry writes to this person and to every member of their organizations at once.
+- After seven days the new passkey can replace all others. That ends their other sessions and is written into the log.
+- Until then, anyone signed in to the account can stop it, and any use of an old passkey stops it too.
+- A new passkey that nobody puts to use within another 30 days is dropped.
+
+So whoever takes over a GitHub account needs a week in which neither its owner nor anyone in the same organizations reads
+their email. The others can remove that person from the organization in the meantime.
+
+## Withdrawing and blocking
+
+A member **withdraws** a version that nobody should start to use. Programs that have it in `gotas.lock` still build.
+
+A version that does harm can be **blocked**. Nobody can download it any more, not even for a program that has it in
+`gotas.lock`, and `agua lock` refuses it. Files that are on a machine already stay there. Only members of the organization
+in the setting `KEEPERS` can block, each with a passkey. It cannot be undone, and it is in the log like everything else.
+
+## Limits
+
+| What | At most |
+|---|---|
+| Offers of one gota that wait | 5 |
+| New offers of one organization in a day | 50 |
+| Things that one person starts to confirm in a day | 200 |
+| Requests from one address in a minute | 600, where an offer counts as 20 and a picture or a sign-in as 10 |
+| One request | 16 MiB |
+
+Days begin at midnight UTC. Cloudflare counts the minutes, separately in each of its locations and not exactly.
 
 ## From a pipeline
 
@@ -79,8 +111,8 @@ names. `agua lock` hashes exactly these bytes.
 
 | Address | Answer |
 |---|---|
-| `/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public` or `withdrawn`, the time it became public, and why it was withdrawn |
-| `/files/ORGANIZATION/NAME/VERSION` | The package. Offered ones are not there |
+| `/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public`, `withdrawn` or `blocked`, the time it became public, and why it no longer is |
+| `/files/ORGANIZATION/NAME/VERSION` | The package. Offered and blocked ones are not there |
 | `/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
 | `/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
 
@@ -88,7 +120,7 @@ A withdrawn version keeps its file, so that programs with it in `gotas.lock` sti
 
 A `GET` of a package counts as a download. The page of a gota shows those of today and the six days before.
 
-The log holds every organization, trusted pipeline, release and withdrawal. The hash of an entry is the SHA-256 of
+The log holds every organization, trusted pipeline, release, withdrawal, blocked version and replaced passkey. The hash of an entry is the SHA-256 of
 `NUMBER BEFORE ENTRY`, where `BEFORE` is the hash of the entry before it, or `-` for the first. Whoever keeps the last hash
 notices if anything before it changes.
 
@@ -101,8 +133,26 @@ npx wrangler d1 execute registry --local --file ../../registry/schema.sql
 npx wrangler dev
 ```
 
-It needs three settings, for example in `.dev.vars`: `ORIGIN`, the address with `https://` and nothing after the name, and
-`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` of an OAuth app on GitHub whose callback is `ORIGIN/signed-in`. Emails come from
-`gotas@` and the name of the server.
+It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` and the name of the server.
+
+| Setting | What it is |
+|---|---|
+| `ORIGIN` | The address with `https://` and nothing after the name |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | An OAuth app on GitHub whose callback is `ORIGIN/signed-in` |
+| `KEEPERS` | The organization in this registry whose members can block versions. Without it nobody can |
+
+## Opening it
+
+Passkeys and tokens count for one address only, so choose `ORIGIN` for good before anyone signs up. In `build/registry`, after
+building as above:
+
+1. Create the database with `npx wrangler d1 create registry` and the bucket with `npx wrangler r2 bucket create registry`, and
+   put the database's `database_id` into `wrangler.jsonc`.
+2. Lock the bucket, so that nobody can delete or replace a file: `npx wrangler r2 bucket lock add registry gotas gotas/ --retention-indefinite`.
+3. Let Cloudflare's Email Service send from the name of the server.
+4. Create the tables with `npx wrangler d1 execute registry --remote --file ../../registry/schema.sql`.
+5. Add the name of the server to `wrangler.jsonc` as a custom domain, and `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` as `vars`.
+6. Run `npx wrangler secret put GITHUB_CLIENT_SECRET`, then `npx wrangler deploy`.
+7. Sign in and create the organization in `KEEPERS` before you tell anyone about the registry.
 
 `tests/registry.mjs` plays visitors, pipelines and attackers against it, and runs the commands of `agua` with it.

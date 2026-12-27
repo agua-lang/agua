@@ -145,11 +145,9 @@ backend first, and is the first real server written in Agua.
   removes a function, adds a failure or asks for more in `requires`.
 
 [Gotas](language.md#gotas) work today from a folder on the same machine and from a registry, with the services each may use
-and the lockfile. The [registry](registry.md) runs on Cloudflare's local runtime. Before it opens it needs:
+and the lockfile. The [registry](registry.md) runs on Cloudflare's local runtime and has what it needs to
+[open](registry.md#opening-it). After that come:
 
-- **A way back** for someone who lost every passkey. It has to be slow and visible, since it is also a way in.
-- **Limits** on how much one pipeline can offer and how often anyone can ask.
-- **A way to block** a harmful version for everyone, which a withdrawal does not do.
 - **Gotas that use other gotas.**
 - **Someone else who keeps the log,** so that nobody can rewrite it unseen, not even us.
 
