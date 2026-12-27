@@ -65,6 +65,10 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   stands for, and `named_in` in `units` must look names up in the same way, or the cache serves old code.
 - To add a runtime function, declare it in `runtime/prelude.agua`, write `rt_NAME` in both `runtime/native.agua` and
   `runtime/runtime.c`, and list it in `is_builtin` in `compiler/check.agua`.
+- Before adding an API to the standard library, read how the standard libraries of other languages solve it: their code,
+  their edge cases and the bugs they had. Turn what they guarantee into `ensures` and tests with parameters, and run
+  `agua prove` on them. Say which ones are proved and which `agua test` only searched. Take the API that serves agents
+  best, which may be none of theirs.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   The compiler built that way must produce the same bytes as the x86-64 one.
 - `compiler/prove.agua` must follow exactly what a running program does. Whatever it does not know has to become an
@@ -74,8 +78,9 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   it can change without the item's own text. When a build looks stale,
   compare it with one made with `AGUA_CACHE=`, which turns the cache off.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.
-- Start commit titles with `feat:`, `fix:`, `perf:`, `docs:`, `test:`, `ci:`, `refactor:` or `chore:`, and add `!` before
-  the colon for a breaking change. `git-cliff` reads them. After every push to `main`, `.github/workflows/release.yml` runs
-  the tests and publishes a release if there is a feature, a fix, a speedup or a breaking change since the last one. The
+- Start commit titles with `feat:`, `fix:`, `perf:`, `docs:`, `test:`, `ci:`, `refactor:` or `chore:`. Never flag a
+  change as breaking, neither with `!` nor with `BREAKING CHANGE`: Agua is below 1.0, where anything may change.
+  `git-cliff` reads the titles. After every push to `main`, `.github/workflows/release.yml` runs
+  the tests and publishes a release if there is a feature, a fix or a speedup since the last one. The
   number is written into `compiler/version.txt` while building and never committed.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.
