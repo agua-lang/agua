@@ -125,7 +125,8 @@ local cache. An edit compiles again only what it touched, and callers only when 
 - **Agua's own site** is the first real project for this target, written in Agua.
 - **Phones, while developing:** the same WebAssembly inside a web view, reloaded over the network.
 - **Phones, when shipping:** native ARM64 code. Apple does not let ordinary apps generate machine code while they run, so
-  iOS needs code compiled ahead of time.
+  iOS needs code compiled ahead of time. `--target ios-arm64`, `ios-sim-arm64` and `android-arm64` write it, for programs
+  without a screen. Still missing: a way to draw and to react to touches, and the folder or package that a store takes.
 
 ## 6. Gotas
 

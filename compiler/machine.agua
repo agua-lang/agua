@@ -870,6 +870,16 @@ fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int) -> Byte
   elf_segment(two, 1685382481, 6, 0, 0, 0, 16).push_all(data).push_all(code)
 }
 
+// Adds a list of sections that only has their names. Linux needs none, but Android's emulator refuses a program without it.
+fn with_sections(file: Bytes) -> Bytes {
+  let names = ".shstrtab"
+  let whole = file.push_bytes(0, (8 - file.byte_count() % 8) % 8)
+  let at = whole.byte_count()
+  let head = whole.set_bytes(40, at, 8).set_bytes(58, 64, 2).set_bytes(60, 2, 2).set_bytes(62, 1, 2)
+  let one = head.push_bytes(0, 64).push_bytes(1, 4).push_bytes(3, 4).push_bytes(0, 8).push_bytes(0, 8).push_bytes(at + 128, 8)
+  one.push_bytes(names.size() + 2, 8).push_bytes(0, 8).push_bytes(1, 8).push_bytes(0, 8).push_bytes(0, 1).push_text(names).push_bytes(0, 1)
+}
+
 fn elf_segment(b: Bytes, kind: Int, access: Int, at: Int, in_file: Int, in_memory: Int, align: Int) -> Bytes {
   let start = b.push_bytes(kind, 4).push_bytes(access, 4).push_bytes(0, 8).push_bytes(at, 8).push_bytes(at, 8)
   start.push_bytes(in_file, 8).push_bytes(in_memory, 8).push_bytes(align, 8)

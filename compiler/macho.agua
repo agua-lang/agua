@@ -12,9 +12,11 @@ fn paged(n: Int) -> Int { (n + mac_page() - 1) / mac_page() * mac_page() }
 // The constants while their addresses become what the system wants: each says how far the next one is.
 struct Fixing { data: Bytes, symbols: List<Str>, starts: List<Int> }
 
+fn for_apple(target: Str) -> Bool { target.starts_with("macos") || target.starts_with("ios") }
+
 // `own` has the places of addresses in the constants, in order. One below zero belongs to a `LibraryKey`, so its name comes
 // right after it. The code goes to `mac_head()`, where the program starts after `skip` bytes, and the constants to `data_at`.
-fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int) -> Bytes {
+fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int, target: Str) -> Bytes {
   let page = mac_page()
   let code_size = code.byte_count()
   let data_size = data.byte_count()
@@ -56,9 +58,13 @@ fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globa
   let segments = mac_segment(globals, "__LINKEDIT", info_at, paged(last), globals_at, last, 1, 0)
   let listed = mac_words(segments, [2147483700, 16, globals_at, fixups.byte_count(), 2, 24, names_at, 0, names_at, 8, 11, 80])
   let loader = mac_words(listed.push_bytes(0, 72), [14, 32, 12]).padded_text("/usr/lib/dyld", 20)
-  // An identity that follows from what is in the program, then the versions of macOS, from 11.0 on.
+  // An identity that follows from what is in the program, then the system and its versions: macOS from 11.0 on, or iOS from 14.0 on.
   let known = mac_words(loader, [27, 24]).push_bytes(code.digest(1), 8).push_bytes(fixed.data.digest(2), 8)
-  let versions = mac_words(known, [50, 24, 1, 720896, 917504, 0, 2147483688, 24, mac_head() + skip, 0, 0, 0])
+  let system = if target == "ios-arm64" { 2 } else if target == "ios-sim-arm64" { 7 } else { 1 }
+  // The main thread of an iPhone only gets 1 MiB of stack, unless the program asks for more.
+  let stack = if system == 1 { 0 } else { 8388608 }
+  let oldest = if system == 1 { 720896 } else { 917504 }
+  let versions = mac_words(known, [50, 24, system, oldest, 917504, 0, 2147483688, 24, mac_head() + skip, 0, stack, 0])
   let library = mac_words(versions, [12, 56, 24, 2, 88866816, 65536]).padded_text("/usr/lib/libSystem.B.dylib", 32)
   let commands = mac_words(library, [29, 16, sign_at, sign_size])
   let head = mac_words(empty_bytes(), [4277009103, 16777228, 0, 2, 14, commands.byte_count(), 2097285, 0]).push_all(commands)

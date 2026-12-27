@@ -1391,7 +1391,7 @@ fn host_Process_platform() -> Int { rt_platform() }
 fn host_Process_temp_dir() -> Int {
   let base = rt_variable(rt_environment(), rt_ptr("TMPDIR="))
   let folder = if base == 0 || rt_load_byte(base) == 0 {
-    rt_say(rt_text(0, 0), rt_ptr("/tmp"))
+    rt_say(rt_text(0, 0), if rt_on("android-arm64") { rt_ptr("/data/local/tmp") } else { rt_ptr("/tmp") })
   } else {
     rt_text(base, rt_c_size(base, 0))
   }

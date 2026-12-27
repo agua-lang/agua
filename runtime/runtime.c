@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
 #include <mach-o/dyld.h>
 #endif
 
@@ -831,7 +832,13 @@ static P host_Process_ended(I id, Type *t, Type *e) {
 }
 static I host_Process_is_running(I id, Type *t, Type *e) { return id > 0 && !kill((pid_t)id, 0); }
 static P host_Process_platform(Type *t, Type *e) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_SIMULATOR
+  const char *p = "ios-sim-arm64";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+  const char *p = "ios-arm64";
+#elif defined(__ANDROID__)
+  const char *p = "android-arm64";
+#elif defined(__APPLE__)
   const char *p = "macos-arm64";
 #elif defined(__aarch64__)
   const char *p = "linux-arm64";
@@ -844,8 +851,13 @@ static I host_Process_exit(I code, Type *t, Type *e) { exit((int)code); }
 // A new, empty directory for scratch files. The caller removes it.
 static P host_Process_temp_dir(Type *t, Type *e) {
   const char *base = getenv("TMPDIR");
+#ifdef __ANDROID__
+  const char *usual = "/data/local/tmp";
+#else
+  const char *usual = "/tmp";
+#endif
   char path[4096];
-  snprintf(path, sizeof path, "%s/agua-XXXXXX", base && *base ? base : "/tmp");
+  snprintf(path, sizeof path, "%s/agua-XXXXXX", base && *base ? base : usual);
   if (!mkdtemp(path)) { fprintf(stderr, "cannot create %s: %s\n", path, strerror(errno)); exit(102); }
   return mkstr(path, strlen(path));
 }

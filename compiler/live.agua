@@ -489,7 +489,7 @@ fn live_image(
     let program = if first && on_windows {
       win_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
     } else if on_mac {
-      mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
+      mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size, target)
     } else {
       elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
     }

@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -209,11 +209,8 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
 
 // Code from clang and code Agua writes itself must do the same.
 fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let exe = "${under.folder}/refused"
-  let refused = for target in ["windows-x64", "wasm"] with failed = 0 {
-    let ran = agua(under, ["build", "examples/hello.agua", "-o", exe, "--optimize", "--target", target])?
-    failed + verdict("clang is not asked to build for ${target}", ran.status == 2 && has_text(ran.output, "not for ${target}"), ran)
-  }
+  let ran = agua(under, ["build", "examples/hello.agua", "-o", "${under.folder}/refused", "--optimize", "--target", "windows-x64"])?
+  let refused = verdict("clang is not asked to build for Windows", ran.status == 2 && has_text(ran.output, "windows-x64 yet"), ran)
   for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua"] with failed = refused {
     let exe = "${under.folder}/program"
     let native = agua(under, ["build", path, "-o", exe])?
@@ -223,6 +220,36 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
     failed + verdict("clang agrees on ${path}", ok, mine)
   }
+}
+
+// A program has to do on a phone what it does here. The simulator runs what Agua makes for it when one has started, and Linux
+// on ARM64 runs programs for Android.
+fn phones(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let native = without_errors(under, [under.agua, "run", "tests/phone.agua"])?
+  let here = Process.platform()
+  let simulator = here == "macos-arm64" && has_text(agua(Under { ..under, agua: "xcrun" }, ["simctl", "list", "devices", "booted"])?.output, "(Booted)")
+  if here == "linux-arm64" {
+    // The usual folder for scratch files on Android is not there.
+    phone(under, "android-arm64", ["env", "TMPDIR=${under.folder}"], native)?
+  } else if simulator {
+    phone(under, "ios-sim-arm64", ["xcrun", "simctl", "spawn", "booted"], native)?
+  } else {
+    Console.print("ok    skipped: nothing here runs programs for phones")
+    0
+  }
+}
+
+// The simulator does not keep the order between the output and errors.
+fn without_errors(under: Under, command: List<Str>) -> Ran needs Files, Process fails FileError {
+  agua(Under { ..under, agua: "sh" }, ["-c", "\"\$0\" \"\$@\" 2>/dev/null"] ++ command)?
+}
+
+fn phone(under: Under, target: Str, runner: List<Str>, native: Ran) -> Int needs Console, Files, Process fails FileError {
+  let exe = "${under.folder}/phone"
+  let built = agua(under, ["build", "tests/phone.agua", "-o", exe, "--target", target])?
+  let ran = if built.status == 0 { without_errors(under, runner.push(exe))? } else { built }
+  let right = "${target}\n${native.output.slice(Process.platform().size() + 1, native.output.size())}"
+  verdict("a program for ${target} does the same", native.status == 101 && ran == Ran { ..native, output: right }, ran)
 }
 
 // WebAssembly needs a host, which is Node here. A program has to do there what it does natively, traps included.
@@ -236,7 +263,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
     let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?
     let native = agua(under, ["run", path])?
     let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "run", "${exe}.wasm"])? } else { built }
-    failed + verdict("WebAssembly agrees on ${path}", built.status == 0 && ran == native, ran)
+    failed + verdict("WebAssembly agrees on ${path}", built.status == 0 && ran == native, ran) + optimized_web(under, node, path, native)?
   }
   let server = [
     "fn respond(request: Request) -> Response needs Clock {",
@@ -251,6 +278,19 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "\n201 16777220\n413 17\n"), ran)
     + waiting(under, node)?
+}
+
+fn optimized_web(under: Under, node: Under, path: Str, native: Ran) -> Int needs Console, Files, Process fails FileError {
+  let file = "${under.folder}/program"
+  if agua(Under { ..under, agua: "wasm-opt" }, ["--version"])?.status != 0 {
+    Console.print("ok    skipped: there is no wasm-opt to optimize ${path}")
+    0
+  } else {
+    let built = agua(under, ["build", path, "-o", "${file}.wasm", "--target", "wasm", "--optimize"])?
+    // Under the same name, since that is what `Process.program` says.
+    let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "run", "${file}.wasm"])? } else { built }
+    verdict("wasm-opt agrees on ${path}", built.status == 0 && ran == native, ran)
+  }
 }
 
 // The services of `worker`, which need a WebAssembly that can wait. Node has that from 24.20 on.

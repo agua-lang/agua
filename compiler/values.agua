@@ -1124,9 +1124,9 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       arguments(args, 0)
       let n = constant(args[0]).or(0)
       let target = Gen.whole().target
-      if !target.starts_with("linux") {
+      if !on_linux(target) {
         for i in 0..6 { Machine.copy(i, i + 1) }
-        Machine.call_piece(raw(if target == "macos-arm64" { "rt_system_${n}" } else if target == "wasm" { "rt_web_${n}" } else { "rt_windows_${n}" }))
+        Machine.call_piece(raw(if for_apple(target) { "rt_system_${n}" } else if target == "wasm" { "rt_web_${n}" } else { "rt_windows_${n}" }))
       } else {
         Machine.call_system(n)
       }

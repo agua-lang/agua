@@ -583,7 +583,9 @@ fn case_head(w: Whole, p: Piece, name: Str, at: Int, contract: Bool, n: Int) -> 
 }
 
 // On other systems, the linker says where the globals are.
-fn fixed_globals(w: Whole) -> Int { if !w.target.starts_with("linux") { 0 } else { globals_start() } }
+fn fixed_globals(w: Whole) -> Int { if on_linux(w.target) { globals_start() } else { 0 } }
+// Android runs Linux.
+fn on_linux(target: Str) -> Bool { target.starts_with("linux") || target.starts_with("android") }
 
 fn write_tests_entry(w: Whole) needs Machine {
   Machine.enter_program(fixed_globals(w), 6291456)
@@ -862,11 +864,11 @@ fn origin_of(w: Whole, key: Key) -> Int {
 fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
   if target == "wasm" {
     wasm_file(all, targets)
-  } else if target == "macos-arm64" {
+  } else if for_apple(target) {
     let data_at = paged(mac_head() + code_size(all))
     let at = places_at(all, data_at, mac_head())
     let out = filled(all, targets, at, at)
-    mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size())
+    mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
   } else if target == "windows-x64" {
     let data_at = win_code() + win_paged(code_size(all))
     let at = places_at(all, data_at, win_code())
@@ -875,10 +877,11 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
   } else {
     let at = places_from(all, image_start() + elf_size())
     let out = filled(all, targets, at, at)
-    elf_file(processor_of(target), out.data, out.code, globals_size())
+    let file = elf_file(processor_of(target), out.data, out.code, globals_size())
+    if target == "android-arm64" { with_sections(file) } else { file }
   }
 }
-fn processor_of(target: Str) -> Int { if target == "linux-arm64" { 183 } else { 62 } }
+fn processor_of(target: Str) -> Int { if target.ends_with("arm64") { 183 } else { 62 } }
 fn globals_size() -> Int { 139264 }
 
 // Constants first, since only they need to be aligned.

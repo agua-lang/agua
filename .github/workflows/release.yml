@@ -31,6 +31,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: sudo apt-get install -y binaryen
+      # The tests run a program in it.
+      - if: matrix.runner == 'macos-26'
+        run: |
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone"
       - run: ./build.sh
       - run: build/agua run tests/run.agua build/agua
 

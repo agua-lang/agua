@@ -50,7 +50,7 @@ service Process {
   // Whether any program of this user has the number.
   fn is_running(id: Int) -> Bool
   fn exit(code: Int)
-  // "linux-x64", "linux-arm64", "macos-arm64" or "windows-x64"
+  // What `agua build --target` calls the system, such as "linux-x64" or "ios-arm64".
   fn platform() -> Str
   fn temp_dir() -> Str
 }

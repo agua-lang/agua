@@ -37,6 +37,7 @@ that shows it.
 - **A failure has one type** per function. Combining errors takes an explicit `catch`.
 - **Agua writes machine code itself**, one function at a time and without optimizing across them. Builds are fast and
   programs small, but they run slower than clang's. `agua build --optimize` still goes through C and clang.
+  For WebAssembly it runs `wasm-opt` on Agua's own code instead, which gave smaller and faster programs than clang did.
   It stays a choice: `parallel for` runs in order there, so a program that uses many cores can get slower.
 - **The native runtime is written in Agua**, in [`runtime/native.agua`](../runtime/native.agua), with a few functions that
   read and write raw memory. It is written for the system calls of Linux, and [`runtime/macos.agua`](../runtime/macos.agua)

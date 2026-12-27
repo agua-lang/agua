@@ -54,7 +54,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   code through the layers in `machine`, and link it (`macho` for macOS, `pe` for Windows, `wasm` for WebAssembly, with its layer), while `emit` writes C. `live` makes the images
   that `dev` loads into a running program. `main` is the command line.
 - `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `--optimize`. `native.agua` is
-  written for Linux's system calls. For macOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`,
+  written for Linux's system calls, which Android shares. For macOS and iOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`,
   and for Windows an `rt_windows_NUMBER` in `windows.agua`, and for WebAssembly an `rt_web_NUMBER` in `web.agua`. `server.agua`
   and `worker.js` make a Cloudflare Worker of `respond`, and `worker.agua` is the module `worker`, whose requests `worker.js` answers; `site/` is Agua's own site, built that way.
   [`DESIGN.md`](DESIGN.md) says how its pages and those of `registry/` look.
@@ -71,6 +71,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `agua prove` on them. Say which ones are proved and which `agua test` only searched. Take the API that serves agents
   best, which may be none of theirs.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
+  `tests/run.agua` runs `tests/phone.agua` in an iPhone simulator if one has started, and as an Android program on ARM64 Linux.
   The compiler built that way must produce the same bytes as the x86-64 one.
 - `compiler/prove.agua` must follow exactly what a running program does. Whatever it does not know has to become an
   unknown value, never a guess. When you change it or the meaning of the language, add a false claim that a wrong version
