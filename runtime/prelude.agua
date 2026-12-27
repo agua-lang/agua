@@ -31,6 +31,8 @@ service Clock {
 
 service Process {
   fn args() -> List<Str>
+  // The file that this program runs from.
+  fn program() -> Str
   // An environment variable.
   fn variable(name: Str) -> Option<Str>
   // Runs a program and waits for it. 127 says that it could not start, and 128 + n that signal n ended it.

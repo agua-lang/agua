@@ -398,7 +398,7 @@ fn most_cells() -> Int { 524288 }
 
 // A jump to the address in the cell this far from the globals.
 fn put_jump(b: Bytes, target: Str, offset: Int) -> Bytes {
-  if target == "linux-arm64" {
+  if target != "linux-x64" {
     // add x16, x28, ..; ldr x16, [x16]; br x16
     a_word(a_mem(a_add(b, 16, 28, offset), true, 16, 16, 0), 3592356352)
   } else {
@@ -412,11 +412,16 @@ fn live_image(
 ) -> Image {
   // The first image is a program at a fixed address. The others count from their own start.
   let first = l.live.cells == 0
-  let base = if first { image_start() } else { 0 }
+  let on_mac = target == "macos-arm64"
+  let base = if first && !on_mac { image_start() } else { 0 }
   // The first image says where its changes are and how many, as the others do in their longer start.
-  let start = base + (if first { elf_size() + 16 } else { 80 })
-  let at = places_from(all.placed, start)
-  let end = for i in 0..at.len() with end = start { most(end, at[i] + all.placed[i].size) }
+  let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else { elf_size() + 16 })
+  // On macOS the entries of the program and what they lead to go between its code and its constants, so there has to be room.
+  let code_end = start + code_size(all.placed)
+  let data_at = paged(code_end + 32 * all.placed.len() + 16)
+  let apart = first && on_mac
+  let at = if apart { places_at(all.placed, data_at, start) } else { places_from(all.placed, start) }
+  let end = if apart { code_end } else { for i in 0..at.len() with end = start { most(end, at[i] + all.placed[i].size) } }
   let entries_at = (end + 15) / 16 * 16
   let empty = Entering { live: l.live, reached: at, added: empty_bytes(), changes: empty_bytes() }
   let entered = for i in 0..at.len() with s = empty {
@@ -475,7 +480,11 @@ fn live_image(
   if first {
     let head = empty_bytes().push_bytes(changes_at - base, 8).push_bytes(changes.byte_count() / 16, 8)
     let size = globals_size() + 8 * most_cells()
-    let program = elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
+    let program = if apart {
+      mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
+    } else {
+      elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
+    }
     Image { program, loaded: Some(Loaded { live: live, marking: m, names, seen }) }
   } else {
     let slots = match l.run {
@@ -491,7 +500,7 @@ fn live_image(
       }
     }
     let layers_at = changes_at + changes.byte_count() + slots.byte_count()
-    let own = own_addresses(all, at)
+    let own = own_addresses(all.placed, at)
     let own_at = layers_at + layers.byte_count()
     let run = match l.run {
       Some(f) => must(place.lookup(f))
@@ -503,18 +512,6 @@ fn live_image(
       .push_bytes(own_at, 8).push_bytes(own.byte_count() / 8, 8)
     let program = last.push_all(halves.data).push_all(code).push_all(changes).push_all(slots).push_all(layers).push_all(own)
     Image { program, loaded: Some(Loaded { live, marking: m, names, seen }) }
-  }
-}
-
-// Where constants hold addresses in their own image, which count from its start until the image is loaded.
-fn own_addresses(all: Gathered, at: List<Int>) -> Bytes {
-  for i in 0..at.len() with out = empty_bytes() {
-    let x = all.placed[i]
-    if x.at.is_code {
-      out
-    } else {
-      for r in 0..x.count with out = out { out.push_bytes(at[i] + x.data.number_at(x.refs + 16 * r, 4), 8) }
-    }
   }
 }
 

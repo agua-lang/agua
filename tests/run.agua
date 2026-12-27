@@ -220,42 +220,37 @@ struct Edit { from: Str, to: Str }
 
 // After every edit, a build that uses what earlier builds left must give the same program as one that starts over.
 fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
-  // Builds through clang do not use the cache.
-  if !Process.platform().starts_with("linux") {
-    0
-  } else {
-    let edits = [
-      Edit { from: "", to: "" },
-      Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
-      Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
-      Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },
-      Edit { from: "where balance >= 0", to: "where balance >= -1" },
-      Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
-      Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
-      Edit { from: "short by", to: "lacks" },
-      Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
-      Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
-    ]
-    let file = "${under.folder}/program.agua"
-    let mine = "${under.folder}/with-cache"
-    let fresh = "${under.folder}/without-cache"
-    let start = Files.read("examples/bank.agua")?
-    let first = Edited { text: start, failed: 0 }
-    let without = Under { ..under, agua: "env" }
-    let done = for e in edits with s = first {
-      let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
-      Files.write(file, text)?
-      let built = agua(under, ["build", file, "-o", mine])?
-      let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
-      let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
-        && Process.run(["cmp", "-s", mine, fresh]) == 0
-      Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
-    }
-    let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
+  let edits = [
+    Edit { from: "", to: "" },
+    Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
+    Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
+    Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },
+    Edit { from: "where balance >= 0", to: "where balance >= -1" },
+    Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
+    Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
+    Edit { from: "short by", to: "lacks" },
+    Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
+    Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
+  ]
+  let file = "${under.folder}/program.agua"
+  let mine = "${under.folder}/with-cache"
+  let fresh = "${under.folder}/without-cache"
+  let start = Files.read("examples/bank.agua")?
+  let first = Edited { text: start, failed: 0 }
+  let without = Under { ..under, agua: "env" }
+  let done = for e in edits with s = first {
+    let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
+    Files.write(file, text)?
     let built = agua(under, ["build", file, "-o", mine])?
-    let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
-    done.failed + verdict("a damaged cache is ignored", ok, built)
+    let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
+    let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
+      && Process.run(["cmp", "-s", mine, fresh]) == 0
+    Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
   }
+  let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
+  let built = agua(under, ["build", file, "-o", mine])?
+  let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
+  done.failed + verdict("a damaged cache is ignored", ok, built)
 }
 struct Edited { text: Str, failed: Int }
 
@@ -264,63 +259,59 @@ struct Edited { text: Str, failed: Int }
 enum Step { Change(Str, Str), Say(Str), See(Str), Ask(Str, Str) }
 
 fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError {
-  if !Process.platform().starts_with("linux") {
-    0
-  } else {
-    let steps = [
-      Say("apple"), See("apple: 5 | [Item { name: \"apple\", price: 5 }]"),
-      Ask("Till.total()", "5\n"),
-      Change("\"\${i.name}: \${i.price}\"", "\"\${i.name} for \${i.price}\""), See("loaded     show"),
-      Say("fig"), See("fig for 3 |"),
-      Change("{ sum }", "{ summ }"), See("there is no `summ` here"),
-      Change("{ summ }", "{ sum * 10 }"), See("loaded     Drawer"),
-      Ask("Till.total()", "80\n"),
-      Ask("[1][2]", "trap: index 2 is outside a list of 1\n  at (agua):1:38\n"),
-      Change("price: Int }", "price: Int, tag: Option<Int> }"), See("`Item` also needs `tag`"),
-      Change("size() }", "size(), tag: Some(1) }"), See("loaded     Item, serve"),
-      // Nothing checks before the last of these three, so only the whole edit loads.
-      Change("{ sum * 10 }", "{ sum * 100 + added.len() }"), Change("Drawer(sum: Int)", "Drawer(added: List<Int>, sum: Int)"),
-      Change("Drawer(0)", "Drawer([], 0)"), See("loaded     Drawer, main"),
-      Ask("Till.total()", "800\n"),
-      Say("kiwi"), See("kiwi for 4 |"),
-      Say("plum"), See("fig\", price: 3, tag: None }, Item { name: \"kiwi\", price: 4, tag: None }, Item { name: \"plum\", price: 4, tag: Some(1) }]"),
-    ]
-    let folder = under.folder
-    let file = "${folder}/live.agua"
-    Files.write(file, Files.read("tests/live.agua")?)?
-    // Something has to keep the pipe open between two lines.
-    let start = [
-      "AGUA_CACHE=\$1/cache; export AGUA_CACHE; mkfifo \"\$1/in\"; sleep 60 >\"\$1/in\" & echo \$! >\"\$1/holder\"",
-      "(\"\$0\" dev \"\$1/live.agua\" <\"\$1/in\" >\"\$1/live\" 2>&1; echo \"status \$?\" >>\"\$1/live\") &",
-    ].join("\n")
-    let _ = Process.run(["sh", "-c", start, under.agua, folder])
-    let failed = for step in steps with failed = 0 {
-      let problem = match step {
-        Change(from, to) => {
-          Files.write("${file}.new", Files.read(file)?.split(from).join(to))?
-          let _ = Process.run(["mv", "${file}.new", file])
-          ""
-        }
-        Say(line) => {
-          let _ = Process.run(["sh", "-c", "echo \"\$0\" >\"\$1/in\"", line, folder])
-          ""
-        }
-        See(text) => if appears(folder, text) { "" } else { "`${text}` did not appear" }
-        Ask(text, answer) => {
-          let ran = agua(under, ["eval", file, text])?
-          if ran.output == answer { "" } else { "`${text}` gave ${ran.output}" }
-        }
+  let steps = [
+    Say("apple"), See("apple: 5 | [Item { name: \"apple\", price: 5 }]"),
+    Ask("Till.total()", "5\n"),
+    Change("\"\${i.name}: \${i.price}\"", "\"\${i.name} for \${i.price}\""), See("loaded     show"),
+    Say("fig"), See("fig for 3 |"),
+    Change("{ sum }", "{ summ }"), See("there is no `summ` here"),
+    Change("{ summ }", "{ sum * 10 }"), See("loaded     Drawer"),
+    Ask("Till.total()", "80\n"),
+    Ask("[1][2]", "trap: index 2 is outside a list of 1\n  at (agua):1:38\n"),
+    Change("price: Int }", "price: Int, tag: Option<Int> }"), See("`Item` also needs `tag`"),
+    Change("size() }", "size(), tag: Some(1) }"), See("loaded     Item, serve"),
+    // Nothing checks before the last of these three, so only the whole edit loads.
+    Change("{ sum * 10 }", "{ sum * 100 + added.len() }"), Change("Drawer(sum: Int)", "Drawer(added: List<Int>, sum: Int)"),
+    Change("Drawer(0)", "Drawer([], 0)"), See("loaded     Drawer, main"),
+    Ask("Till.total()", "800\n"),
+    Say("kiwi"), See("kiwi for 4 |"),
+    Say("plum"), See("fig\", price: 3, tag: None }, Item { name: \"kiwi\", price: 4, tag: None }, Item { name: \"plum\", price: 4, tag: Some(1) }]"),
+  ]
+  let folder = under.folder
+  let file = "${folder}/live.agua"
+  Files.write(file, Files.read("tests/live.agua")?)?
+  // Something has to keep the pipe open between two lines.
+  let start = [
+    "AGUA_CACHE=\$1/cache; export AGUA_CACHE; mkfifo \"\$1/in\"; sleep 60 >\"\$1/in\" & echo \$! >\"\$1/holder\"",
+    "(\"\$0\" dev \"\$1/live.agua\" <\"\$1/in\" >\"\$1/live\" 2>&1; echo \"status \$?\" >>\"\$1/live\") &",
+  ].join("\n")
+  let _ = Process.run(["sh", "-c", start, under.agua, folder])
+  let failed = for step in steps with failed = 0 {
+    let problem = match step {
+      Change(from, to) => {
+        Files.write("${file}.new", Files.read(file)?.split(from).join(to))?
+        let _ = Process.run(["mv", "${file}.new", file])
+        ""
       }
-      if problem == "" { failed } else { failed + verdict("a running program takes edits", false, Ran { status: 1, output: problem }) }
+      Say(line) => {
+        let _ = Process.run(["sh", "-c", "echo \"\$0\" >\"\$1/in\"", line, folder])
+        ""
+      }
+      See(text) => if appears(folder, text) { "" } else { "`${text}` did not appear" }
+      Ask(text, answer) => {
+        let ran = agua(under, ["eval", file, text])?
+        if ran.output == answer { "" } else { "`${text}` gave ${ran.output}" }
+      }
     }
-    // Not every system lets a program write to memory that it runs.
-    let look = "maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
-    let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, folder])?
-    let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
-    let ended = appears(folder, "status 0")
-    failed + verdict("a running program keeps its state through edits", failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
-      + verdict("a running program never writes to its code", apart.status == 0, apart)
+    if problem == "" { failed } else { failed + verdict("a running program takes edits", false, Ran { status: 1, output: problem }) }
   }
+  // Not every system lets a program write to memory that it runs. Linux does, so it needs a check.
+  let look = "test -d /proc || exit 0; maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
+  let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, folder])?
+  let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
+  let ended = appears(folder, "status 0")
+  failed + verdict("a running program keeps its state through edits", failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
+    + verdict("a running program never writes to its code", apart.status == 0, apart)
 }
 
 fn appears(folder: Str, text: Str) -> Bool needs Process {

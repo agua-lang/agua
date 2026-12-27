@@ -575,8 +575,11 @@ fn case_head(w: Whole, p: Piece, name: Str, at: Int, contract: Bool, n: Int) -> 
   word(word(word(pointer(p, TextKey(name), 0), place), if contract { 1 } else { 0 }), n)
 }
 
-fn write_tests_entry() needs Machine {
-  Machine.enter_program(globals_start(), 6291456)
+// macOS picks where the globals are.
+fn fixed_globals(w: Whole) -> Int { if w.target == "macos-arm64" { 0 } else { globals_start() } }
+
+fn write_tests_entry(w: Whole) needs Machine {
+  Machine.enter_program(fixed_globals(w), 6291456)
   Machine.address(0, TestsKey, 0)
   Machine.address(1, raw("rt_attempt"), 0)
   Machine.call_piece(raw("rt_run_tests"))
@@ -586,8 +589,24 @@ fn write_tests_entry() needs Machine {
 fn write_entry(w: Whole) needs Machine {
   let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
-  Machine.enter_program(globals_start(), 6291456)
-  if w.live { Machine.call_piece(raw("rt_live_start")) }
+  Machine.enter_program(fixed_globals(w), 6291456)
+  if w.live {
+    // Where the program is, where it says what its entries lead to, and what finds functions of the system for later images.
+    if w.target == "macos-arm64" {
+      Machine.address(0, LibraryKey(".start"), 0)
+      Machine.load_at(0, 0, 0)
+      Machine.copy(3, 0)
+      Machine.apply(OpAdd, Num(mac_head()), None)
+      Machine.copy(1, 0)
+      Machine.copy(0, 3)
+      Machine.address(2, raw("rt_symbol"), 0)
+    } else {
+      Machine.number(0, image_start())
+      Machine.number(1, image_start() + elf_size())
+      Machine.number(2, 0)
+    }
+    Machine.call_piece(raw("rt_live_start"))
+  }
   // Code that loads later may need any of them.
   for name in if w.live { host_services() } else { sig.uses } {
     if w.layered.has(name) {
@@ -726,7 +745,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
       match key {
         WhereKey(t) => write_where(w, t)
         HostOpKey(name, op) => write_host(w, name, op)
-        EntryKey => if w.cases == None { write_entry(w) } else { write_tests_entry() }
+        EntryKey => if w.cases == None { write_entry(w) } else { write_tests_entry(w) }
         ReleaseKey => Machine.release_routine(raw("rt_free"))
         _ => trap("this piece needs its item")
       }
@@ -737,7 +756,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
 fn item_start(w: Whole, name: Str) -> Int { extent(must(w.items.lookup(name))).start }
 
 fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
-  if w.target == "linux-arm64" {
+  if w.target != "linux-x64" {
     provide Arm64(empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
@@ -771,6 +790,11 @@ fn data_piece(w: Whole, key: Key) -> Piece {
       }
     }
     TestsKey => tests_piece(w)
+    // The address, then the name for whoever fills it in.
+    LibraryKey(name) => {
+      let bytes = empty_bytes().push_bytes(0, 8).push_text(name)
+      Piece { bytes: bytes.push_bytes(0, 8 - bytes.byte_count() % 8), refs: [Ref { at: 0, to: key, add: 0, width: 16 }] }
+    }
     _ => trap("this has no piece")
   }
 }
@@ -816,10 +840,16 @@ fn origin_of(w: Whole, key: Key) -> Int {
 
 // Lays the pieces out one after the other and fills in their references.
 fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
-  let start = image_start() + elf_size()
-  let at = places_from(all, start)
-  let out = filled(all, targets, at, at)
-  elf_file(processor_of(target), out.data, out.code, globals_size())
+  if target == "macos-arm64" {
+    let data_at = paged(mac_head() + code_size(all))
+    let at = places_at(all, data_at, mac_head())
+    let out = filled(all, targets, at, at)
+    mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size())
+  } else {
+    let at = places_from(all, image_start() + elf_size())
+    let out = filled(all, targets, at, at)
+    elf_file(processor_of(target), out.data, out.code, globals_size())
+  }
 }
 fn processor_of(target: Str) -> Int { if target == "linux-arm64" { 183 } else { 62 } }
 fn globals_size() -> Int { 139264 }
@@ -827,7 +857,11 @@ fn globals_size() -> Int { 139264 }
 // Constants first, since only they need to be aligned.
 fn places_from(all: List<Placed>, start: Int) -> List<Int> {
   let data = for x in all with n = 0 { if x.at.is_code { n } else { n + x.size } }
-  let done = for x in all with s = (Laying { data: start, code: start + data, at: [] }) {
+  places_at(all, start, start + data)
+}
+fn code_size(all: List<Placed>) -> Int { for x in all with n = 0 { if x.at.is_code { n + x.size } else { n } } }
+fn places_at(all: List<Placed>, data: Int, code: Int) -> List<Int> {
+  let done = for x in all with s = (Laying { data, code, at: [] }) {
     if x.at.is_code {
       Laying { ..s, code: s.code + x.size, at: s.at.push(s.code) }
     } else {
@@ -862,12 +896,31 @@ fn with_piece(b: Bytes, x: Placed, targets: Bytes, own: Int, places: List<Int>) 
     let target = if id >= 0 { places[id] } else if id == -1 { x.line * 1024 } else { 1024 + 8 * (-2 - id) }
     let to = target + shift_right(how, 8) - 1099511627776
     let at = start + offset
-    if width == 0 {
+    if width == 16 {
+      out
+    } else if width == 0 {
       out.set_bytes(at, to - own - offset - 4, 4)
     } else if width > 0 {
       out.set_bytes(at, to, width)
     } else {
       a_fill(out, at, width, to - own - offset, to)
+    }
+  }
+}
+
+// Where constants hold addresses that count from the start of the program, in order. The place of a `LibraryKey` is below
+// zero, since whoever fills it in has to look up its name.
+fn own_addresses(all: List<Placed>, at: List<Int>) -> Bytes {
+  for i in 0..at.len() with out = empty_bytes() {
+    let x = all[i]
+    if x.at.is_code {
+      out
+    } else {
+      for r in 0..x.count with out = out {
+        let place = at[i] + x.data.number_at(x.refs + 16 * r, 4)
+        let width = x.data.byte_at(x.refs + 16 * r + 8) - 8
+        out.push_bytes(if width == 16 { -place } else { place }, 8)
+      }
     }
   }
 }

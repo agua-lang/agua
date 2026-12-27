@@ -1016,6 +1016,9 @@ fn rt_read_line_now(line: Int, got: Int) -> Int {
   if from == n {
     let more = rt_syscall(0, 0, rt_global(9216), 65536, 0, 0, 0)
     if more <= 0 {
+      // Still nothing left to read, and `rt_system_271` on macOS sees that this was the end.
+      rt_store(rt_global(121), -1)
+      rt_store(rt_global(122), -1)
       if got == 1 {
         line
       } else {
@@ -1233,6 +1236,14 @@ fn host_Process_args(t: Int) -> Int {
     let arg = rt_load(stack + i * 8 + 8)
     rt_push(out, rt_text(arg, rt_c_size(arg, 0)))
   }
+}
+fn host_Process_program() -> Int {
+  let buffer = rt_alloc(4096)
+  let n = rt_syscall(267, -100, rt_ptr("/proc/self/exe") + 32, buffer, 4096, 0, 0)
+  if n < 0 { rt_die(rt_ptr("cannot find the file of this program")) }
+  let path = rt_text(buffer, n)
+  rt_give_back(buffer, 4096)
+  path
 }
 fn rt_environment() -> Int {
   let stack = rt_load(rt_global(1))
@@ -1610,24 +1621,23 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
 // An image works at any address, and everything in it counts from its start. It starts with these words: its size, where its
 // changes to entries are and how many, an expression to evaluate or 0, where the services are that it needs and how many,
 // where the layers are that got another state and how many, and where the places are that need the image's address added, and
-// how many. A change is a place in the globals, and what in the image it should point to.
+// how many. One of those below zero is for a function of the system instead, whose name comes right after it. A change is a place in the globals, and what in the image it should point to.
 //
 // Global 126 has the address of the shared page, and 127 of what a live program keeps.
 //
 // What a live program keeps, in words: 0 how many images it loaded, 1 the folder, 2 whether it is evaluating, 3 a place in
-// the stack, 4 the number of the image with the expression.
+// the stack, 4 the number of the image with the expression, 5 what finds functions of the system.
 
-// The first image is the program itself, and says where its changes are right after the headers of the file.
-fn rt_live_first() -> Int { 4194304 }
-
-fn rt_live_start() {
-  rt_change(rt_live_first(), rt_live_first() + 232)
+// The first image is the program itself, at `at`. `find` is the address of a function that finds others of the system, or 0.
+fn rt_live_start(at: Int, words: Int, find: Int) {
+  rt_change(at, words)
   // The folder is where the program itself is, as `program`.
   let path = rt_load(rt_load(rt_global(1)) + 8)
   let s = rt_alloc(48)
   rt_store(s, 0)
   rt_store(s + 8, rt_text(path, rt_c_size(path, 0) - 8))
   rt_store(s + 16, 0)
+  rt_store(s + 40, find)
   rt_store(rt_global(127), s)
   // Shows each line at once, whoever watches.
   rt_store(rt_global(7), 1)
@@ -1674,8 +1684,12 @@ fn rt_load_images(s: Int) {
     rt_close(f)
     if at < 0 { rt_die(rt_ptr("cannot load the new code")) }
     for i in 0..rt_load(at + 72) {
-      let place = at + rt_load(at + rt_load(at + 64) + i * 8)
-      rt_store(place, at + rt_load(place))
+      let spot = rt_load(at + rt_load(at + 64) + i * 8)
+      if spot < 0 {
+        rt_store(at - spot, rt_call_at(rt_load(s + 40), at - spot + 8))
+      } else {
+        rt_store(at + spot, at + rt_load(at + spot))
+      }
     }
     // From here on the image can run, and nothing can write to it.
     if rt_syscall(10, at, size, 5, 0, 0, 0) < 0 { rt_die(rt_ptr("cannot run the new code")) }
@@ -1693,8 +1707,8 @@ fn rt_load_images(s: Int) {
 // Puts new layers in place of old ones, from the word at `cell` outwards. The old one stays as it is for the block that
 // provides it. A layer in place is its operations, the layer outside it, then its state.
 //
-// A move of the image at `at`, in words: 0 where the globals point to the old operations, 1 the new ones, 2 the type of a struct with the old state, 3 a function from that
-// to a struct with the new state, and the sizes of both.
+// A move of the image at `at`, in words: 0 where the globals point to the old operations, 1 the new ones, 2 the type of a
+// struct with the old state, 3 a function from that to a struct with the new state, and the sizes of both.
 fn rt_move_layers(cell: Int, at: Int, move: Int) {
   let old = rt_load(cell)
   // The runtime's own operations come right after the word that points to them, and nothing is outside them.

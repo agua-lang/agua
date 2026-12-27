@@ -1106,7 +1106,23 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "rt_syscall" => {
       arguments(args, 0)
-      Machine.call_system(constant(args[0]).or(0))
+      let n = constant(args[0]).or(0)
+      if Gen.whole().target == "macos-arm64" {
+        for i in 0..6 { Machine.copy(i, i + 1) }
+        Machine.call_piece(raw("rt_system_${n}"))
+      } else {
+        Machine.call_system(n)
+      }
+      true
+    }
+    "rt_library" => {
+      match args[0].kind {
+        KStr(name) => {
+          arguments(for i in 1..args.len() with rest = [] { rest.push(args[i]) }, 1)
+          Machine.call_library(name)
+        }
+        _ => trap("`rt_library` needs a name")
+      }
       true
     }
     "len" => size_of(args[0])

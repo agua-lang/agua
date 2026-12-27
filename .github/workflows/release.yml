@@ -55,9 +55,9 @@ jobs:
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
-  # One machine makes the programs for every platform that Agua writes itself.
-  build-linux:
-    name: Build for Linux
+  # One machine makes the programs for every platform, and the tests ran on each of them.
+  build:
+    name: Build
     needs: check
     if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-24.04
@@ -73,7 +73,7 @@ jobs:
           ./build.sh
           printf %s "$VERSION" > compiler/version.txt
           mkdir dist
-          for target in linux-x64 linux-arm64; do
+          for target in linux-x64 linux-arm64 macos-arm64; do
             mkdir -p "out/$target"
             build/agua build compiler --target "$target" -o "out/$target/agua"
             tar -czf "dist/agua-$VERSION-$target.tar.gz" -C "out/$target" agua -C "$PWD" LICENSE
@@ -81,41 +81,12 @@ jobs:
           test "$(out/linux-x64/agua version)" = "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
-          path: dist
-
-  # macOS programs still go through clang.
-  build-macos:
-    name: Build for macOS
-    needs: check
-    if: needs.check.outputs.release == 'true'
-    runs-on: macos-26
-    timeout-minutes: 10
-    env:
-      # clang reads this. Without it, the program would only run on the version that built it, or a newer one.
-      MACOSX_DEPLOYMENT_TARGET: "15.0"
-      VERSION: ${{ needs.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          set -eu
-          ./build.sh
-          printf %s "$VERSION" > compiler/version.txt
-          mkdir dist out
-          build/agua build compiler --optimize -o out/agua
-          test "$(out/agua version)" = "$VERSION"
-          vtool -show-build out/agua | grep -q "minos 15.0"
-          tar -czf "dist/agua-$VERSION-macos-arm64.tar.gz" -C out agua -C "$PWD" LICENSE
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos
+          name: programs
           path: dist
 
   release:
     name: Publish
-    needs: [check, build-linux, build-macos]
+    needs: [check, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

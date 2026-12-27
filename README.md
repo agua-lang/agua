@@ -57,8 +57,8 @@ agua run examples/bank.agua
 agua test examples/bank.agua
 ```
 
-On Linux, Agua writes executables without a C compiler or linker. You need clang only for `--optimize` and on
-macOS. To build Agua itself, see [below](#work-on-the-compiler).
+Agua writes executables without a C compiler or linker, and signs those for macOS. You need clang only for `--optimize`.
+To build Agua itself, see [below](#work-on-the-compiler).
 
 | Command | What it does |
 |---|---|
@@ -70,7 +70,7 @@ macOS. To build Agua itself, see [below](#work-on-the-compiler).
 | `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
 | `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
-| `agua build FILE --target linux-arm64` | Builds for another machine, or `linux-x64` |
+| `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64` or `macos-arm64` |
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 | `agua version` | Prints which release this is, or `dev` |
 

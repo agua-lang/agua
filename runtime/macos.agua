@@ -1,0 +1,171 @@
+// What the runtime asks of the system, on macOS. The rest of the runtime is written for the system calls of Linux, by the
+// numbers they have on x86-64. macOS wants programs to go through its C library instead, so for each of those calls there is
+// a function here that takes and returns what Linux would.
+
+// Calls a function of the C library, which the system connects when it loads the program. `name` has to be a plain text.
+// Arguments from the third on are also where a function with `...` looks for them.
+fn rt_library(name: Str, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int
+
+// The address of a function in the C library, for code that loads later.
+fn rt_symbol(name: Int) -> Int { rt_library("dlsym", -2, name, 0, 0, 0, 0) }
+
+// The last mistake, as Linux returns it.
+fn rt_mistake() -> Int {
+  let code = rt_low(rt_library("__error", 0, 0, 0, 0, 0, 0))
+  0 - (if code == 63 { 36 } else if code == 66 { 39 } else { code })
+}
+fn rt_low(at: Int) -> Int { bit_and(rt_load(at), 4294967295) }
+// Results of 64 bits, and of 32 bits, whose upper half can hold anything.
+fn rt_wide(x: Int) -> Int { if x == -1 { rt_mistake() } else { x } }
+fn rt_narrow(x: Int) -> Int {
+  let n = bit_and(x, 4294967295)
+  if n == 4294967295 { rt_mistake() } else { n }
+}
+
+// ---- Memory ----
+
+// mmap
+fn rt_system_9(at: Int, n: Int, access: Int, flags: Int, f: Int, offset: Int) -> Int {
+  let alone = if bit_and(flags, 32) != 0 { 4096 } else { 0 }
+  let unsure = if bit_and(flags, 16384) != 0 { 64 } else { 0 }
+  rt_wide(rt_library("mmap", at, n, access, bit_and(flags, 19) + alone + unsure, f, offset))
+}
+// mprotect. The processor may still remember what was there before.
+fn rt_system_10(at: Int, n: Int, access: Int) -> Int {
+  let done = rt_narrow(rt_library("mprotect", at, n, access, 0, 0, 0))
+  if done == 0 && bit_and(access, 4) != 0 { let _ = rt_library("sys_icache_invalidate", at, n, 0, 0, 0, 0) }
+  done
+}
+// munmap
+fn rt_system_11(at: Int, n: Int) -> Int { rt_narrow(rt_library("munmap", at, n, 0, 0, 0, 0)) }
+// mremap
+fn rt_system_25(at: Int, old: Int, n: Int) -> Int {
+  let new = rt_system_9(0, n, 3, 34, -1, 0)
+  if new >= 0 {
+    let _ = rt_library("memcpy", new, at, rt_least(old, n), 0, 0, 0)
+    let _ = rt_system_11(at, old)
+  }
+  new
+}
+
+// ---- Files ----
+
+// read, write, close and lseek
+fn rt_system_0(f: Int, at: Int, n: Int) -> Int { rt_wide(rt_library("read", f, at, n, 0, 0, 0)) }
+fn rt_system_1(f: Int, at: Int, n: Int) -> Int { rt_wide(rt_library("write", f, at, n, 0, 0, 0)) }
+fn rt_system_3(f: Int) -> Int { rt_narrow(rt_library("close", f, 0, 0, 0, 0, 0)) }
+fn rt_system_8(f: Int, at: Int, from: Int) -> Int { rt_wide(rt_library("lseek", f, at, from, 0, 0, 0)) }
+// ioctl, which only asks whether the output is a terminal
+fn rt_system_16(f: Int) -> Int { if bit_and(rt_library("isatty", f, 0, 0, 0, 0, 0), 1) == 1 { 0 } else { -25 } }
+// ftruncate
+fn rt_system_77(f: Int, n: Int) -> Int { rt_narrow(rt_library("ftruncate", f, n, 0, 0, 0, 0)) }
+// getdents64
+fn rt_system_217(f: Int, buffer: Int, n: Int) -> Int {
+  // Asks for the names, and for which attributes each entry has, which is not optional.
+  let wanted = rt_alloc(24)
+  rt_store(wanted, 5 + rt_shl(2147483649, 32))
+  rt_store(wanted + 8, 0)
+  rt_store(wanted + 16, 0)
+  let count = rt_narrow(rt_library("getattrlistbulk", f, wanted, buffer, n, 0, 0))
+  rt_give_back(wanted, 24)
+  if count < 0 { count } else { rt_entries(buffer, count) - buffer }
+}
+// Moves each name to where Linux has it. An entry starts with its size.
+fn rt_entries(at: Int, count: Int) -> Int {
+  if count == 0 {
+    at
+  } else {
+    let size = rt_low(at)
+    let name = at + 24 + rt_low(at + 24)
+    let letters = rt_low(at + 28)
+    rt_store_byte(at + 16, size)
+    rt_store_byte(at + 17, rt_shr(size, 8))
+    rt_copy(at + 19, name, letters)
+    rt_entries(at + size, count - 1)
+  }
+}
+// openat, mkdirat, unlinkat, renameat and fchmodat, always from the current folder
+fn rt_system_257(_folder: Int, path: Int, flags: Int, access: Int) -> Int {
+  let create = bit_and(flags, 64) * 8
+  let empty = bit_and(flags, 512) * 2
+  rt_narrow(rt_library("open", path, bit_and(flags, 3) + create + empty, access, 0, 0, 0))
+}
+fn rt_system_258(_folder: Int, path: Int, access: Int) -> Int { rt_narrow(rt_library("mkdir", path, access, 0, 0, 0, 0)) }
+fn rt_system_263(_folder: Int, path: Int, flags: Int) -> Int {
+  if flags == 0 {
+    // Linux tells a folder from a file that must stay.
+    let done = rt_narrow(rt_library("unlink", path, 0, 0, 0, 0, 0))
+    if done == -1 { -21 } else { done }
+  } else {
+    let done = rt_narrow(rt_library("rmdir", path, 0, 0, 0, 0, 0))
+    if done == -20 { -1 } else { done }
+  }
+}
+fn rt_system_264(_from: Int, old: Int, _to: Int, new: Int) -> Int { rt_narrow(rt_library("rename", old, new, 0, 0, 0, 0)) }
+fn rt_system_268(_folder: Int, path: Int, access: Int) -> Int { rt_narrow(rt_library("chmod", path, access, 0, 0, 0, 0)) }
+// memfd_create. Nothing else can map memory for others now and for itself later, so this is a file without a name.
+fn rt_system_319() -> Int {
+  let path = rt_say(rt_text(0, 0), rt_ptr("/tmp/agua-XXXXXX"))
+  let f = rt_narrow(rt_library("mkstemp", path + 32, 0, 0, 0, 0, 0))
+  if f >= 0 { let _ = rt_library("unlink", path + 32, 0, 0, 0, 0, 0) }
+  rt_rel(path)
+  f
+}
+
+// ---- Time and chance ----
+
+// nanosleep, and clock_gettime, whose steady clock has another number
+fn rt_system_35(time: Int, rest: Int) -> Int { rt_narrow(rt_library("nanosleep", time, rest, 0, 0, 0, 0)) }
+fn rt_system_228(clock: Int, time: Int) -> Int {
+  rt_narrow(rt_library("clock_gettime", if clock == 1 { 6 } else { clock }, time, 0, 0, 0, 0))
+}
+// getrandom
+fn rt_system_318(at: Int, n: Int) -> Int { rt_narrow(rt_library("getentropy", at, n, 0, 0, 0, 0)) }
+// ppoll, which only waits for the standard input. `poll` here never says that a named pipe has ended, but `select` does.
+fn rt_system_271(_waits: Int, _n: Int, time: Int) -> Int {
+  let wait = rt_alloc(24)
+  rt_store(wait, 1)
+  rt_store(wait + 8, rt_load(time))
+  rt_store(wait + 16, rt_load(time + 8) / 1000)
+  let ready = rt_narrow(rt_library("select", 1, wait, 0, 0, wait + 8, 0))
+  rt_give_back(wait, 24)
+  // It only says so until a read finds the end. A terminal can go on after that.
+  if ready == 0 && rt_load(rt_global(122)) == -1 && rt_system_16(0) != 0 { 1 } else { ready }
+}
+
+// ---- Processes ----
+
+// clone, execve, wait4, kill and exit_group
+fn rt_system_56() -> Int { rt_narrow(rt_library("fork", 0, 0, 0, 0, 0, 0)) }
+fn rt_system_59(path: Int, args: Int, variables: Int) -> Int {
+  rt_narrow(rt_library("execve", path, args, variables, 0, 0, 0))
+}
+fn rt_system_61(child: Int, status: Int, options: Int) -> Int {
+  rt_narrow(rt_library("waitpid", child, status, options, 0, 0, 0))
+}
+fn rt_system_62(id: Int, signal: Int) -> Int { rt_narrow(rt_library("kill", id, signal, 0, 0, 0, 0)) }
+fn rt_system_231(code: Int) -> Int { rt_library("_exit", code, 0, 0, 0, 0, 0) }
+// sched_getaffinity, with one byte for each core
+fn rt_system_204(_id: Int, _n: Int, set: Int) -> Int {
+  let n = rt_least(rt_narrow(rt_library("sysconf", 58, 0, 0, 0, 0, 0)), 1024)
+  for i in 0..n { rt_store_byte(set + i, 1) }
+  n
+}
+// waitid, which always looks without waiting here. The process and its status are 4 bytes further on Linux.
+fn rt_system_247(kind: Int, id: Int, info: Int) -> Int {
+  for i in 0..13 { rt_store(info + i * 8, 0) }
+  let done = rt_narrow(rt_library("waitid", kind, id, info, 37, 0, 0))
+  let who = rt_low(info + 12)
+  let status = rt_low(info + 20)
+  rt_store(info + 16, who)
+  rt_store(info + 24, status)
+  done
+}
+// readlink, which only asks where the program itself is
+fn rt_system_267(_folder: Int, _path: Int, at: Int, n: Int) -> Int {
+  let size = rt_alloc(8)
+  rt_store(size, n)
+  let done = rt_narrow(rt_library("_NSGetExecutablePath", at, size, 0, 0, 0, 0))
+  rt_give_back(size, 8)
+  if done < 0 { -36 } else { rt_c_size(at, 0) }
+}

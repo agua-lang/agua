@@ -225,6 +225,7 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
     ServiceKey(name) => b.push_bytes(15, 1).put_text(name)
     CaseKey(i, asking) => b.push_bytes(16, 1).push_bytes(i, 4).push_bytes(if asking { 1 } else { 0 }, 1)
     TestsKey => b.push_bytes(17, 1)
+    LibraryKey(name) => b.push_bytes(18, 1).put_text(name)
   }
 }
 
@@ -357,7 +358,8 @@ fn read_key() -> Key needs Reading {
       let i = Reading.number(4)
       CaseKey(i, Reading.number(1) == 1)
     }
-    _ => TestsKey
+    17 => TestsKey
+    _ => LibraryKey(Reading.text())
   }
 }
 
@@ -985,7 +987,7 @@ test "names survive being written and read" {
   let keys = [
     FuncKeyOf("f", [TyInt, t]), PreKey("g", []), WhereKey(t), LayerOpKey("L", 3), HostOpKey("H", 300), EntryKey, ReleaseKey,
     TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
-    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey,
+    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"),
   ]
   for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
 }

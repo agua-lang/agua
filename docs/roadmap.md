@@ -35,19 +35,19 @@ calls Linux itself is smaller still: 1.7 KB to print a line. Blood's executables
 others need nothing.
 
 Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
-that mostly allocate take about 3 times as long. ARM64 has only run under emulation so far. We have not compared build
+that mostly allocate take about 3 times as long. ARM64 has run on Linux under emulation and on an M5 Pro with macOS 27. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
 
 - **Faster edits.** A build after an edit still reads all files, finds the declarations in them and writes the cache. That is
   about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
-- **macOS**, which needs another file format, a signature and code that runs at any address. It goes through clang for now.
-  After it, the C runtime and clang can go.
+- **Smaller and faster on macOS.** Printing a line takes 33 KB there, since code, constants and the signature each need pages
+  of 16 KB. The compiler builds itself in about 160 ms on an M5 Pro, three times what 16 cores need on Linux.
 - **Windows**, which needs its own file format, and a runtime that calls Windows instead of Linux. It cannot copy a running
   process, so `parallel for` needs another way to split its work there.
 
-Either one is done when the whole test suite passes on it, with [`agua dev`](#2-hot-reloading) included.
+It is done when the whole test suite passes on it, with [`agua dev`](#2-hot-reloading) included.
 
 Also next:
 
@@ -80,11 +80,11 @@ backend then serves the browser, servers and hot reloading during development.
 
 ## 2. Hot reloading
 
-`agua dev` keeps a program running on Linux and loads every edit into it, also when a type or a signature changes, and
+`agua dev` keeps a program running and loads every edit into it, also when a type or a signature changes, and
 `agua eval` runs expressions inside it. [Hot reloading](reloading.md) says how it works and what is missing. Next:
 
-- **macOS and Windows.** `agua dev` and `agua eval` come with the native backend of each system, not after it. The parts that
-  only Linux allows go first, since that can be tested on Linux. [The plan](reloading.md#macos-and-windows) has the steps.
+- **Windows.** `agua dev` and `agua eval` come with its native backend, not after it.
+  [The plan](reloading.md#macos-and-windows) says what it needs.
 - **Speed:** an edit takes 12 ms in a small program, and 35 ms in one the size of the compiler.
 
 **Done when** the same reloading checks pass on Linux, macOS and Windows, and saving a change to one

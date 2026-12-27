@@ -36,10 +36,10 @@ that shows it.
 - **`needs` is exact.** Declaring a service and not using it is an error.
 - **A failure has one type** per function. Combining errors takes an explicit `catch`.
 - **Agua writes machine code itself**, one function at a time and without optimizing across them. Builds are fast and
-  programs small, but they run slower than clang's. `agua build --optimize` still goes through C and clang, as does
-  everything on macOS.
+  programs small, but they run slower than clang's. `agua build --optimize` still goes through C and clang.
 - **The native runtime is written in Agua**, in [`runtime/native.agua`](../runtime/native.agua), with a few functions that
-  read and write raw memory. Programs share that set of names, so avoid names that start with `rt_` or `host_`.
+  read and write raw memory. It is written for the system calls of Linux, and [`runtime/macos.agua`](../runtime/macos.agua)
+  does each of them with the C library of macOS, since Apple supports no other way. Programs share that set of names, so avoid names that start with `rt_` or `host_`.
 
 ## How the search works
 

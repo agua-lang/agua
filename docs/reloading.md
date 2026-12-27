@@ -2,7 +2,7 @@
 
 `agua dev FILE` keeps a program running and loads each edit into it. `agua eval FILE EXPRESSION` prints a value from inside
 it. The aim is the feedback of Clojure, without the ways in which a Clojure program and its source drift apart. It works on
-Linux so far, and [macOS and Windows](#macos-and-windows) come next.
+Linux and macOS, and [Windows](#macos-and-windows) comes next.
 
 ```
 $ agua dev shop.agua
@@ -92,30 +92,30 @@ About 5 ms of that is the wait until `agua dev` looks at the files again, which 
   or with an `ensures`, and in a caller that waits for a loop to end.
 - **Conversions of generic types**, and conversions that the author writes.
 - **Old images stay in memory** until the program ends.
-- **macOS and Windows**, as the next part says.
+- **Windows**, as the next part says.
 
 ## macOS and Windows
 
-`agua dev` and `agua eval` should do the same on Linux, macOS and Windows. How entries, identities and conversions work does
+`agua dev` and `agua eval` do the same on Linux and macOS, and should on Windows. How entries, identities and conversions work does
 not depend on the system. What does is how a program gets new code into memory, and how `agua dev` starts and watches it:
 
-| | Linux today | macOS | Windows |
+| | Linux | macOS | Windows |
 |---|---|---|---|
 | Memory for new code | Maps the image's file, fills in its addresses, then makes it executable | Never both at once on Apple silicon: write first, then make it executable | The same, with `VirtualAlloc` and `VirtualProtect` |
 | Before new code runs | Nothing | Clear the instruction cache | Clear the instruction cache |
 | Where code is | The system picks for images; the program itself is below 4 GB | The system picks, above 4 GB | The system picks on ARM64, and can on x86-64 |
 | Word that announces an image | A page in a shared file | The same | A named file mapping |
-| Waiting for input or an image | `ppoll` | `poll` | Waits differently for a console and for a pipe |
+| Waiting for input or an image | `ppoll` | `select`, since `poll` never says that a named pipe has ended | Waits differently for a console and for a pipe |
 | Starting and watching the program | `clone`, `waitid`, `kill` | The same, through the system library | `CreateProcess` and what it returns |
 
 So most of the work was to stop relying on what only Linux allows. The first three steps did that on Linux:
 
 1. **Keep addresses apart from code.** Done: no memory of a running program is both writable and executable.
 2. **Let code run at any address.** Done for images: their code counts from where it is, and the program fills in the
-   addresses in their constants when it loads them. The same code for ARM64 will do for macOS. Released programs for Linux
+   addresses in their constants when it loads them. The same code for ARM64 runs on macOS. Released programs for Linux
    keep fixed addresses, since that makes them smaller on x86-64.
 3. **Start and watch programs without a shell.** Done, with new operations in `Process`, `Clock` and `Files`.
-4. **macOS**, together with its native backend.
+4. **macOS**, together with its native backend. Done: the whole test suite passes on macOS 27.
 5. **Windows**, together with its native backend.
 
 A new backend is only done when `agua dev` works on it. The reloading checks in `tests/run.agua` then run on every system
@@ -125,10 +125,9 @@ This is only about development. Released programs have no entries and never load
 approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the
 [roadmap](roadmap.md#5-the-web-and-phones) says.
 
-We have not tried any of this on macOS or Windows yet. The table comes from what
-[Apple](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon) and
-[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) document and from how
-Agua works today, so each backend starts with a small program that loads one function.
+We have not tried any of this on Windows yet. Its column comes from what
+[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) documents and from how
+Agua works today, so that backend starts with a small program that loads one function, as the one for macOS did.
 
 ## What we decided against
 

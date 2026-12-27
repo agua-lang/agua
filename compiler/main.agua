@@ -12,7 +12,7 @@ fn usage() -> Str {
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         let clang optimize it: slower to build, faster to run",
-    "             [--target TARGET]    build for linux-x64 or linux-arm64 from any machine",
+    "             [--target TARGET]    build for linux-x64, linux-arm64 or macos-arm64",
     "  agua emit  [--test] FILE        print the C a program becomes",
     "  agua version                    print which release this is",
     "",
@@ -55,9 +55,8 @@ fn command(given: List<Str>) -> Int needs Clock, Console, Files, Process fails S
     0
   } else if verb == "run" && args.len() >= 2 {
     let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
-    if is_native() { run_native(file, rest)? } else { execute(to_c(file, false)?, rest)? }
+    run_program(to_program(file, Process.platform())?, rest)?
   } else if verb == "dev" && args.len() >= 2 {
-    if !is_native() { fail "`agua dev` works on Linux only so far" }
     dev(file, for i in 2..args.len() with rest = [] { rest.push(args[i]) })?
   } else if verb == "eval" && args.len() == 3 {
     ask_running(file, args[2])?
@@ -128,6 +127,7 @@ fn without_slash(path: Str) -> Str {
 fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
 
 fn native_text() -> Str { embed "../runtime/native.agua" }
+fn mac_text() -> Str { embed "../runtime/macos.agua" }
 
 struct Written { path: Str, text: Str }
 
@@ -148,7 +148,7 @@ fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
   let runtime = shared.text.size()
-  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() } else { shared.text } }
+  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() } else { shared.text } }
   Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 
@@ -200,9 +200,7 @@ fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {
 
 // ---- Native programs ----
 
-// Programs for other platforms go through clang.
-fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64"] }
-fn is_native() -> Bool needs Process { native_targets().contains(Process.platform()) }
+fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64", "macos-arm64"] }
 
 // Where units stay from one build to the next. All programs share 256 files, so the cache cannot grow without end. Two that
 // get the same file push each other out, which costs time and nothing else.
@@ -224,7 +222,7 @@ fn cache_folder() -> Option<Str> needs Process {
 fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
   let files = read_files(path)?
   // The compiler's own bytes say which compiler this is. Without them, or a place to keep it, there is no cache.
-  let itself = Files.read_bytes("/proc/self/exe") catch { _ => empty_bytes() }
+  let itself = Files.read_bytes(Process.program()) catch { _ => empty_bytes() }
   let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
   let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
   let given = for f in files with b = empty_bytes().put_mark(compiler).put_text(target) {
@@ -271,19 +269,11 @@ fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str
   Files.write_program(out, to_program(file, target)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
-fn run_native(file: Str, args: List<Str>) -> Int needs Files, Process fails Str {
-  run_program(to_program(file, Process.platform())?, args)?
-}
-
 fn search(file: Str, runs: Str) -> Int needs Files, Process fails Str {
-  if is_native() {
-    let source = load(file, true)?
-    let built = build_program(parse_all(source)?, source, Process.platform(), no_mark(), no_cache(), None, true)
-    reject(built.diags, source)?
-    run_program(built.program, [runs])?
-  } else {
-    execute(to_c(file, true)?, [runs])?
-  }
+  let source = load(file, true)?
+  let built = build_program(parse_all(source)?, source, Process.platform(), no_mark(), no_cache(), None, true)
+  reject(built.diags, source)?
+  run_program(built.program, [runs])?
 }
 
 fn run_program(program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str {
@@ -349,15 +339,4 @@ fn built(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Pr
 fn built_text(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Process fails Str {
   clang(c, flags, folder, out)?
   ""
-}
-
-fn execute(c: Str, args: List<Str>) -> Int needs Files, Process fails Str {
-  let folder = Process.temp_dir()
-  let exe = "${folder}/program"
-  let problem = built(c, ["-O1"], folder, exe)
-  let status = if problem == "" { Process.run([exe] ++ args) } else { 0 }
-  Files.remove(exe) catch { _ => () }
-  Files.remove(folder) catch { _ => () }
-  if problem != "" { fail problem }
-  status
 }

@@ -134,7 +134,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `Console` | `print(line)`, `print_error(line)`, `read_line() -> Option<Str>` |
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
 | `Clock` | `now_ms() -> Int`, `pause(ms)` |
-| `Process` | `args() -> List<Str>`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+| `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
 `Files.write_at` changes a part of a file that exists.

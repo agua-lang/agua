@@ -1,0 +1,197 @@
+// ---- Mach-O, the format of macOS executables ----
+//
+// A file has these parts, each of which starts on a page of its own: headers and code; constants, in which the system fills
+// in addresses before it makes them read-only; then a list of those addresses and a signature. The globals are zeros that
+// take no space in the file. macOS decides where all of it goes, so places here count from the start of the program.
+
+fn mac_page() -> Int { 16384 }
+// Room for the headers. The code comes right after them.
+fn mac_head() -> Int { 1024 }
+fn paged(n: Int) -> Int { (n + mac_page() - 1) / mac_page() * mac_page() }
+
+// The constants while their addresses become what the system wants: each says how far the next one is.
+struct Fixing { data: Bytes, symbols: List<Str>, starts: List<Int> }
+
+// `own` has the places of addresses in the constants, in order. One below zero belongs to a `LibraryKey`, so its name comes
+// right after it. The code goes to `mac_head()`, where the program starts after `skip` bytes, and the constants to `data_at`.
+fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int) -> Bytes {
+  let page = mac_page()
+  let code_size = code.byte_count()
+  let data_size = data.byte_count()
+  let globals_at = data_at + paged(data_size)
+  let info_at = globals_at + paged(globals_size)
+  let n = own.byte_count() / 8
+  let empty = Fixing { data, symbols: [], starts: for _ in 0..paged(data_size) / page with s = [] { s.push(65535) } }
+  let fixed = for k in 0..n with s = empty {
+    let place = own.number_at(8 * k, 8)
+    let i = positive(place) - data_at
+    let next = if k + 1 == n { i } else { positive(own.number_at(8 * k + 8, 8)) - data_at }
+    let step = if next / page == i / page { shift_left((next - i) / 4, 51) } else { 0 }
+    let name = if place < 0 { s.data.copy_text(i + 8, zero_from(s.data, i + 8)) } else { "" }
+    let is_symbol = place < 0 && !name.starts_with(".")
+    let value = if is_symbol {
+      bit_or(shift_left(1, 63), s.symbols.len())
+    } else if name == ".globals" {
+      globals_at
+    } else if name == ".start" {
+      0
+    } else {
+      s.data.number_at(i, 8)
+    }
+    let starts = if s.starts[i / page] == 65535 { s.starts.set(i / page, i % page) } else { s.starts }
+    let symbols = if is_symbol { s.symbols.push(name) } else { s.symbols }
+    Fixing { data: s.data.set_bytes(i, bit_or(value, step), 8), symbols, starts }
+  }
+  // The list of addresses, then a table of names, which has to be there but not to say anything.
+  let fixups = mac_fixups(fixed, data_at)
+  let names_at = globals_at + fixups.byte_count()
+  let sign_at = names_at + 16
+  let sign_size = 128 + 32 * ((sign_at + 4095) / 4096)
+  let last = sign_at + sign_size - globals_at
+  let zero_page = mac_words(empty_bytes(), [25, 72]).padded_text("__PAGEZERO", 24)
+    .push_bytes(4294967296, 8).push_bytes(0, 16).push_bytes(0, 16)
+  let text = mac_section(mac_segment(zero_page, "__TEXT", 0, data_at, 0, data_at, 5, 0), code_size)
+  let constants = mac_segment(text, "__DATA_CONST", data_at, globals_at - data_at, data_at, globals_at - data_at, 3, 16)
+  let globals = mac_segment(constants, "__DATA", globals_at, info_at - globals_at, 0, 0, 3, 0)
+  let segments = mac_segment(globals, "__LINKEDIT", info_at, paged(last), globals_at, last, 1, 0)
+  let listed = mac_words(segments, [2147483700, 16, globals_at, fixups.byte_count(), 2, 24, names_at, 0, names_at, 8, 11, 80])
+  let loader = mac_words(listed.push_bytes(0, 72), [14, 32, 12]).padded_text("/usr/lib/dyld", 20)
+  // An identity that follows from what is in the program, then the versions of macOS, from 11.0 on.
+  let known = mac_words(loader, [27, 24]).push_bytes(code.digest(1), 8).push_bytes(fixed.data.digest(2), 8)
+  let versions = mac_words(known, [50, 24, 1, 720896, 917504, 0, 2147483688, 24, mac_head() + skip, 0, 0, 0])
+  let library = mac_words(versions, [12, 56, 24, 2, 88866816, 65536]).padded_text("/usr/lib/libSystem.B.dylib", 32)
+  let commands = mac_words(library, [29, 16, sign_at, sign_size])
+  let head = mac_words(empty_bytes(), [4277009103, 16777228, 0, 2, 14, commands.byte_count(), 2097285, 0]).push_all(commands)
+  let coded = head.push_bytes(0, mac_head() - head.byte_count()).push_all(code)
+  let all = coded.push_bytes(0, data_at - mac_head() - code_size).push_all(fixed.data)
+  let whole = all.push_bytes(0, globals_at - data_at - data_size).push_all(fixups).push_bytes(32, 16)
+  let signature = mac_signature(whole, data_at, sign_size)
+  whole.push_all(signature)
+}
+
+fn positive(n: Int) -> Int { if n < 0 { -n } else { n } }
+fn zero_from(b: Bytes, i: Int) -> Int { if b.byte_at(i) == 0 { i } else { zero_from(b, i + 1) } }
+fn mac_words(b: Bytes, words: List<Int>) -> Bytes { for w in words with b = b { b.push_bytes(w, 4) } }
+fn padded_text(b: Bytes, text: Str, width: Int) -> Bytes { b.push_text(text).push_bytes(0, width - text.size()) }
+
+fn mac_segment(b: Bytes, name: Str, at: Int, size: Int, file_at: Int, in_file: Int, access: Int, flags: Int) -> Bytes {
+  let sections = if name == "__TEXT" { 1 } else { 0 }
+  let named = mac_words(b, [25, 72 + 80 * sections]).padded_text(name, 16)
+  let placed = named.push_bytes(4294967296 + at, 8).push_bytes(size, 8).push_bytes(file_at, 8).push_bytes(in_file, 8)
+  mac_words(placed, [access, access, sections, flags])
+}
+fn mac_section(b: Bytes, code_size: Int) -> Bytes {
+  let named = b.padded_text("__text", 16).padded_text("__TEXT", 16).push_bytes(4294967296 + mac_head(), 8).push_bytes(code_size, 8)
+  mac_words(named, [mac_head(), 2, 0, 0, 2147484672, 0, 0, 0])
+}
+
+// Where the first address in each page of the constants is, and the names of what comes from the C library.
+fn mac_fixups(f: Fixing, data_at: Int) -> Bytes {
+  let empty = Listed { places: empty_bytes(), names: empty_bytes().push_bytes(0, 1) }
+  let named = for name in f.symbols with s = empty {
+    // The first library, and where the name starts.
+    let places = s.places.push_bytes(1 + s.names.byte_count() * 512, 4)
+    Listed { places, names: s.names.push_text("_").push_text(name).push_bytes(0, 1) }
+  }
+  let size = 22 + 2 * f.starts.len()
+  let places_at = 32 + 24 + (size + 3) / 4 * 4
+  let head = mac_words(empty_bytes(), [0, 32, places_at, places_at + named.places.byte_count(), f.symbols.len(), 1, 0, 0])
+  let segments = mac_words(head, [5, 0, 0, 24, 0, 0])
+  // Addresses count from the start of the program, which is way 6 of writing them.
+  let first = mac_words(segments, [size]).push_bytes(mac_page(), 2).push_bytes(6, 2).push_bytes(data_at, 8).push_bytes(0, 4)
+  let pages = for x in f.starts with b = first.push_bytes(f.starts.len(), 2) { b.push_bytes(x, 2) }
+  let all = pages.push_bytes(0, places_at - pages.byte_count()).push_all(named.places).push_all(named.names)
+  all.push_bytes(0, (16 - all.byte_count() % 16) % 16)
+}
+struct Listed { places: Bytes, names: Bytes }
+
+// ---- The signature ----
+//
+// ARM64 Macs only run signed programs. This kind of signature names nobody: it has a hash of every 4 KiB, so that the system
+// notices when something changes. Its numbers have the highest byte first.
+
+fn mac_signature(whole: Bytes, text_size: Int, room: Int) -> Bytes {
+  let n = whole.byte_count()
+  let slots = (n + 4095) / 4096
+  let hashes = parallel for i in 0..slots { sha256(whole, i * 4096, if i * 4096 + 4096 < n { i * 4096 + 4096 } else { n }) }
+  let size = 88 + 5 + 32 * slots
+  let start = high_words(empty_bytes(), [4208856256, 20 + size, 1, 0, 20])
+  // Which kind it is, where the name and the hashes start, how many of them there are and what they cover.
+  let about = high_words(start, [4208856066, size, 132096, 131074, 93, 88, 0, slots, n, 537001996, 0, 0, 0, 0, 0, 0])
+  // The code may run, and this is the main program.
+  let named = high_words(about, [0, 0, 0, text_size, 0, 1]).push_text("agua").push_bytes(0, 1)
+  let all = for h in hashes with b = named { high_words(b, h) }
+  all.push_bytes(0, room - all.byte_count())
+}
+
+fn high_words(b: Bytes, words: List<Int>) -> Bytes { for w in words with b = b { b.push_bytes(turned(w), 4) } }
+fn turned(w: Int) -> Int {
+  bit_or(bit_or(shift_left(bit_and(w, 255), 24), shift_left(bit_and(w, 65280), 8)),
+    bit_or(bit_and(shift_right(w, 8), 65280), bit_and(shift_right(w, 24), 255)))
+}
+
+// The SHA-256 hash of the bytes from `from` to `to`, as 8 numbers of 32 bits.
+fn sha256(b: Bytes, from: Int, to: Int) -> List<Int> {
+  let n = to - from
+  let blocks = n / 64
+  let start = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  let factors = sha_factors()
+  let most = for i in 0..blocks with h = start { sha_block(h, factors, b, from + 64 * i) }
+  let rest = b.copy_bytes(from + 64 * blocks, to).push_bytes(128, 1)
+  let room = rest.byte_count() + 8
+  let ended = rest.push_bytes(0, (64 - room % 64) % 64)
+  let tail = high_words(ended, [shift_right(n, 29), bit_and(n * 8, 4294967295)])
+  for i in 0..tail.byte_count() / 64 with h = most { sha_block(h, factors, tail, 64 * i) }
+}
+
+fn sha_factors() -> List<Int> {
+  [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+  ]
+}
+
+// Everything here is a number of 32 bits. A number next to a copy of itself turns by shifting.
+fn doubled(x: Int) -> Int { bit_or(x, shift_left(x, 32)) }
+fn low(x: Int) -> Int { bit_and(x, 4294967295) }
+
+fn sha_block(h: List<Int>, factors: List<Int>, b: Bytes, at: Int) -> List<Int> {
+  let first = for i in 0..16 with w = [] { w.push(turned(b.number_at(at + 4 * i, 4))) }
+  let words = for i in 16..64 with w = first {
+    let x = doubled(w[i - 15])
+    let y = doubled(w[i - 2])
+    let p = low(bit_xor(bit_xor(shift_right(x, 7), shift_right(x, 18)), shift_right(w[i - 15], 3)))
+    let q = low(bit_xor(bit_xor(shift_right(y, 17), shift_right(y, 19)), shift_right(w[i - 2], 10)))
+    w.push(low(w[i - 16] + p + w[i - 7] + q))
+  }
+  let r = sha_rounds(factors, words, 0, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7])
+  for i in 0..8 with out = [] { out.push(low(h[i] + r[i])) }
+}
+
+fn sha_rounds(
+  factors: List<Int>, words: List<Int>, i: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int,
+) -> List<Int> {
+  if i == 64 {
+    [a, b, c, d, e, f, g, h]
+  } else {
+    let x = doubled(e)
+    let y = doubled(a)
+    let p = low(bit_xor(bit_xor(shift_right(x, 6), shift_right(x, 11)), shift_right(x, 25)))
+    let q = low(bit_xor(bit_xor(shift_right(y, 2), shift_right(y, 13)), shift_right(y, 22)))
+    let choice = bit_xor(g, bit_and(e, bit_xor(f, g)))
+    let more = bit_xor(bit_and(a, bit_xor(b, c)), bit_and(b, c))
+    let t = h + p + choice + factors[i] + words[i]
+    sha_rounds(factors, words, i + 1, low(t + q + more), a, b, c, low(d + t), e, f, g)
+  }
+}
+
+test "a hash is the one that others compute" {
+  assert sha256(empty_bytes(), 0, 0)[0] == 3820012610
+  assert sha256(empty_bytes().push_text("abc"), 0, 3) == [3128432319, 2399260650, 1094795486, 1571693091, 2953011619, 2518121116, 3021012833, 4060091821]
+}

@@ -15,6 +15,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 typedef int64_t I;
 typedef struct Type Type;
@@ -770,6 +773,17 @@ static P host_Process_args(Type *t, Type *e) {
   P out = mklist(t, 0, host_argc);
   for (int i = 1; i < host_argc; i++) out = rt_push(out, (I)mkstr(host_argv[i], strlen(host_argv[i])), t);
   return out;
+}
+static P host_Process_program(Type *t, Type *e) {
+  char path[4096];
+#ifdef __APPLE__
+  uint32_t size = sizeof path;
+  ssize_t n = _NSGetExecutablePath(path, &size) ? -1 : (ssize_t)strlen(path);
+#else
+  ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+#endif
+  if (n < 0) { fflush(stdout); fputs("cannot find the file of this program\n", stderr); exit(102); }
+  return mkstr(path, n);
 }
 static P host_Process_variable(P name, Type *t, Type *e) {
   const char *v = getenv(S(name)->b);

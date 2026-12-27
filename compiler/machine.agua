@@ -26,11 +26,13 @@ enum Key {
   PlaceKey, // the line where the referring piece starts, times 1024
   ServiceKey(Str), // where the globals hold the layer that implements it now
   CaseKey(Int, Bool), // runs one of the tests, or only checks its `requires`
+  // An address that macOS fills in: of a function in its C library, or of the program's `.globals` or its `.start`.
+  LibraryKey(Str),
   TestsKey, // everything the search for counterexamples starts from
 }
 
 // `width` is 0 for a distance of 4 bytes, which counts from its own end, or the size of the address in bytes. ARM64 splits
-// both over instructions, in the ways that `a_fill` numbers below zero.
+// both over instructions, in the ways that `a_fill` numbers below zero. 16 is an address that the linker leaves to the system.
 struct Ref { at: Int, to: Key, add: Int, width: Int }
 struct Piece { bytes: Bytes, refs: List<Ref> }
 
@@ -56,7 +58,8 @@ fn if_more() -> Int { 15 }
 service Machine {
   fn new_label() -> Int
   fn place_label(label: Int)
-  // The first instructions of a program: `limit` is how much stack it may use.
+  // The first instructions of a program: `limit` is how much stack it may use. Without a place for the globals, it is a
+  // program for macOS, which starts as a C function does.
   fn enter_program(globals: Int, limit: Int)
   // Starts a function. With `overflow`, it jumps there when the stack is used up.
   fn open_frame(overflow: Option<Key>)
@@ -117,6 +120,8 @@ service Machine {
   fn call_op(op: Int)
   // The system call with this number on x86-64, which register 0 holds too.
   fn call_system(number: Int)
+  // Calls a function of the system's C library with registers 1 to 6.
+  fn call_library(name: Str)
   // Adds an owner to the value in register 0.
   fn add_owner()
   // The routine that takes an owner from the value in register 0, if there is one, and jumps to `free` at the last.
@@ -371,6 +376,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = x_regs(code, 139, 1, 7, 1)
     become code = x_regs(code, 135, 1, 2, 6).push_bytes(1295, 2)
   }
+  fn call_library(name: Str) { trap("x86-64 has no `${name}`") }
   fn add_owner() {
     // cmp qword [rax], 0; jle +3; inc qword [rax]
     become code = code.push_bytes(3703624, 4).push_bytes(894, 2).push_bytes(65352, 3)
@@ -522,6 +528,7 @@ fn a_system(n: Int) -> Int {
     318 => 278
     8 => 62 // lseek
     10 => 226 // mprotect
+    267 => 78 // readlinkat
     35 => 101 // nanosleep
     62 => 129 // kill
     247 => 95 // waitid
@@ -564,9 +571,15 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become last = Start
   }
   fn enter_program(globals: Int, limit: Int) {
-    become code = a_add(a_number(code, 28, globals), 17, 31, 0)
+    if globals == 0 {
+      // The number of arguments is right before their list, as on Linux.
+      become refs = refs.push(Ref { at: code.byte_count(), to: LibraryKey(".globals"), add: 0, width: -2 })
+      become code = a_add(a_mem(a_word(a_word(code, 2415919132), 2432697244), true, 28, 28, 0), 17, 1, -8)
+    } else {
+      become code = a_add(a_number(code, 28, globals), 17, 31, 0)
+    }
     become code = a_mem(code, false, 17, 28, 8)
-    become code = a_mem(a_add(code, 17, 17, -limit), false, 17, 28, 0)
+    become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
   fn open_frame(overflow: Option<Key>) {
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..
@@ -776,6 +789,14 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     // The kernel wants the number in x8 and the arguments from x0 on.
     let moved = for i in 0..6 with out = a_number(code, 8, a_system(number)) { a_regs(out, 2852126720, i, 31, i + 1) }
     become code = a_word(moved, 3556769793)
+  }
+  fn call_library(name: Str) {
+    let moved = for i in 0..6 with out = code { a_regs(out, 2852126720, i, 31, i + 1) }
+    // stp x2, x3, [sp, -16]!; adrp x16, ..; add x16, x16, ..; ldr x16, [x16]; blr x16; add sp, sp, 16
+    let saved = a_word(moved, 2847870946)
+    become refs = refs.push(Ref { at: saved.byte_count(), to: LibraryKey(name), add: 0, width: -2 })
+    become code = a_word(a_mem(a_word(a_word(saved, 2415919120), 2432696848), true, 16, 16, 0), 3594453504)
+    become code = a_add(code, 31, 31, 16)
   }
   fn add_owner() {
     // ldr x16, [x0]; cmp x16, 0; b.le +12; add x16, x16, 1; str x16, [x0]

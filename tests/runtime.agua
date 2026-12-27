@@ -39,6 +39,7 @@ fn main() needs Console, Files, Process, Clock fails Bad {
   Console.print("${Process.run(["rm", "-r", folder])}")
   Files.replace("/proc/nope/file", data) catch { NotFound(p) => Console.print(p), _ => Console.print("other") }
   Console.print("${Process.variable("AGUA_TEST_NOPE")} ${Process.variable("AGUA_CACHE") != None}")
+  Console.print("${Process.program().starts_with("/")}")
   Console.print("${Process.args()} ${Clock.now_ms() > 1700000000000} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()}")
   Console.print_error("err")
   fail Worse(3)
