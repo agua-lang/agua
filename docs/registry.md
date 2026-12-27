@@ -149,25 +149,28 @@ It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` a
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | An OAuth app on GitHub whose callback is `ORIGIN/gotas/signed-in` |
 | `KEEPERS` | The organization in this registry whose members can block versions. Without it nobody can |
 
-## Opening it
+## Putting it online
 
-Passkeys and tokens count for one address only, so choose `ORIGIN` for good before anyone signs up.
+[`deploy.yml`](../.github/workflows/deploy.yml) deploys every push to `main`, after the tests pass. Nobody deploys from their own
+machine. It creates the tables from `schema.sql` once, so a later change to them needs a migration of its own.
 
-First create the OAuth app in the settings of the organization `agua-lang` on GitHub, and not in those of a person: GitHub
-hides an organization from apps that it neither owns nor allowed, and then nobody can take its name here. Then, in
-`build/registry`, after building as above:
+What it needs exists already, made by hand and only once. The token of the workflow cannot reach the files, so whoever steals it
+cannot unlock them:
 
-1. Create the database with `npx wrangler d1 create registry` and the bucket with `npx wrangler r2 bucket create registry`, and
-   put the database's `database_id` into `wrangler.jsonc`.
-2. Lock the bucket, so that nobody can delete or replace a file: `npx wrangler r2 bucket lock add registry gotas gotas/ --retention-indefinite`.
-3. Add the name of the server to Cloudflare's Email Sending, which creates the DNS records it needs.
-4. Create the tables with `npx wrangler d1 execute registry --remote --file ../../registry/schema.sql`.
-5. Add `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` to `wrangler.jsonc` as `vars`, and `"workers_dev": true`. Run
-   `npx wrangler deploy`, then `npx wrangler secret put GITHUB_CLIENT_SECRET`. Look at the pages at the `workers.dev` address.
-   Nobody can sign in there, because GitHub sends people to `ORIGIN`.
-6. Take `agua-lang.org` from the Pages project that has it now and delete its `CNAME` record, because a Worker cannot take a
-   name that has one. Add the name to `wrangler.jsonc` as a custom domain, set `workers_dev` to `false` and deploy again. To go
-   back, remove the custom domain, and give the name and the record back to the Pages project.
-7. Sign in and create the organization in `KEEPERS` before you tell anyone about the registry.
+- On GitHub, an OAuth app that belongs to the organization `agua-lang`. GitHub hides an organization from apps that it neither owns
+  nor allowed, and then nobody can take its name here.
+- On Cloudflare, a D1 database and an R2 bucket, both called `registry`. The bucket has a lock without end on `gotas/`, so nobody can
+  delete or replace a file. Email Sending knows `agua-lang.org`.
+- On GitHub, an environment `production` that only `main` can use:
+
+| Name | Kind | What it is |
+|---|---|---|
+| `CLOUDFLARE_API_TOKEN` | Secret | May write Workers Scripts and D1, and for `agua-lang.org` write Workers Routes and read the zone |
+| `OAUTH_CLIENT_SECRET` | Secret | From the OAuth app |
+| `OAUTH_CLIENT_ID` | Variable | From the OAuth app |
+| `DATABASE_ID` | Variable | The number of the database |
+
+Passkeys and tokens count for one address only, so `ORIGIN` must not change once someone has signed up. Whoever opens the registry
+signs in and creates the organization in `KEEPERS` before telling anyone about it.
 
 `tests/registry.mjs` plays visitors, pipelines and attackers against it, and runs the commands of `agua` with it.

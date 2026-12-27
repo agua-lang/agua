@@ -1,0 +1,64 @@
+# Puts the site and the registry of gotas online after every push to `main`. `docs/registry.md` says what has to exist before.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    if: github.repository == 'agua-lang/agua' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - run: ./build.sh
+      - run: build/agua run tests/run.agua build/agua
+      - run: build/agua build registry --worker -o build/registry
+      # Nothing published after that day gets in, not even through what Wrangler itself depends on.
+      - run: npm install --prefix "$RUNNER_TEMP/wrangler" --before 2026-12-23 --no-audit --no-fund wrangler@4.177.0
+      - name: Write the settings
+        working-directory: build/registry
+        env:
+          DATABASE_ID: ${{ vars.DATABASE_ID }}
+          OAUTH_CLIENT_ID: ${{ vars.OAUTH_CLIENT_ID }}
+        run: |
+          set -eu
+          test -n "$DATABASE_ID"
+          test -n "$OAUTH_CLIENT_ID"
+          jq '.d1_databases[0].database_id = env.DATABASE_ID
+            | .workers_dev = true
+            | .observability = { enabled: true }
+            | .vars = { ORIGIN: "https://agua-lang.org", GITHUB_CLIENT_ID: env.OAUTH_CLIENT_ID, KEEPERS: "agua-lang" }' wrangler.jsonc > settings.json
+          mv settings.json wrangler.jsonc
+          mkdir migrations
+          cp ../../registry/schema.sql migrations/0001_schema.sql
+      - name: Deploy
+        working-directory: build/registry
+        env:
+          CLOUDFLARE_ACCOUNT_ID: f9ff288745920897fb7b7b8b2669e477
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          WRANGLER_SEND_METRICS: false
+        run: |
+          set -eu
+          test -n "$GITHUB_CLIENT_SECRET"
+          PATH="$RUNNER_TEMP/wrangler/node_modules/.bin:$PATH"
+          wrangler d1 migrations apply registry --remote
+          (umask 077 && jq -n '{ GITHUB_CLIENT_SECRET: env.GITHUB_CLIENT_SECRET }' > "$RUNNER_TEMP/secrets.json")
+          wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json"
