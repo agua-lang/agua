@@ -40,7 +40,8 @@ fn read_grant(line: Str) -> Grant fails Str {
   let rest = for i in 3..words.len() with rest = "" { rest ++ words[i] }
   let allowed = if rest == "" { [] } else { rest.split(",") }
   for n in allowed {
-    if !host_services().contains(n) { fail "there is no service `${n}`; a gota can need ${host_services().join(", ")}" }
+    let known = host_services() ++ worker_services()
+    if !known.contains(n) { fail "there is no service `${n}`; a gota can need ${known.join(", ")}" }
   }
   Grant { name, folder: without_slash(words[1]), allowed }
 }

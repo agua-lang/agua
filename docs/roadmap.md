@@ -81,7 +81,6 @@ servers and hot reloading during development.
 and Windows as the native one. `--worker` makes a [server](language.md#servers) for Cloudflare. Still missing:
 
 - **`agua test` and `agua dev`** for programs in WebAssembly. Both have to leave a function from deep inside a call.
-- **Calls to other servers and databases** from a Worker, which need a function that can wait.
 - **Smaller files:** `hello` takes 6.5 KB, 1.4 times its size on Linux.
 
 **Done when** the test suite passes on WebAssembly.

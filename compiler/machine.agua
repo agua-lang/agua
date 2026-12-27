@@ -557,6 +557,9 @@ fn a_system(n: Int) -> Int {
     62 => 129 // kill
     247 => 95 // waitid
     271 => 73
+    // None, so the kernel refuses it. See `rt_ask_host`.
+    9000 => 9000
+    9001 => 9001
     _ => trap("system call ${n} has no number on ARM64")
   }
 }

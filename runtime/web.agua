@@ -181,5 +181,8 @@ fn rt_web_228(clock: Int, time: Int) -> Int {
   rt_store(time + 8, now % 1000000000)
   rt_web_done(code)
 }
+// Not in WASI: asks worker.js, which returns the size of its answer once it has one, and then copies it to an address.
+fn rt_web_9000(at: Int, n: Int) -> Int { rt_library("ask", at, n, 0, 0, 0, 0) }
+fn rt_web_9001(at: Int) -> Int { rt_library("answer", at, 0, 0, 0, 0, 0) }
 fn rt_web_318(at: Int, n: Int) -> Int { rt_web_done(rt_library("random_get", at, n, 0, 0, 0, 0)) }
 fn rt_web_231(code: Int) -> Int { rt_library("proc_exit", code, 0, 0, 0, 0, 0) }

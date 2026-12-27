@@ -528,3 +528,5 @@ fn rt_windows_symbol(name: Int) -> Int {
   let library = rt_wide_text(rt_ptr("kernel32.dll") + 32, 12)
   rt_library("GetProcAddress", rt_library("GetModuleHandleW", library + 32, 0, 0, 0, 0, 0), name, 0, 0, 0, 0)
 }
+fn rt_windows_9000() -> Int { -38 }
+fn rt_windows_9001() -> Int { -38 }

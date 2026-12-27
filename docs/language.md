@@ -208,6 +208,7 @@ text ../text
 ```
 
 - **A gota uses only the services after `needs`.** If any of its functions needs another one, the program does not compile.
+- That includes the [services of a Worker](#databases-files-email-and-other-servers), such as `needs worker::Database`.
 - A gota sees the other gotas in a `gotas.txt` of its own, which the program has to list too. It sees no module of the
   program, folders inside it are not modules, and it can only `embed` files from its own folder.
 - `agua lock FOLDER` writes the hash of each gota into `gotas.lock`. `agua build` refuses a gota that changed since then or
@@ -248,8 +249,39 @@ and a `value` on one line each.
 
 `agua build FILE --worker -o FOLDER` writes a Cloudflare Worker, which `npx wrangler deploy` in that folder puts online. Each
 request runs on its own with fresh memory. What `respond` prints with `Console` goes to the Worker's log. A trap goes there
-too, and the visitor gets status 500. `Clock.now_ms` works, but there are no files and no other programs. A server cannot
-reach other servers or a database yet. [`site`](../site) is an example.
+too, and the visitor gets status 500. `Clock.now_ms` works, but there are no files and no other programs. [`site`](../site) is an
+example.
+
+### Databases, files, email and other servers
+
+The module `worker` is part of Agua. A server that declares its services in `needs` can use them, and each call waits for its
+answer while other requests go on:
+
+| Service | Operations | Name in `wrangler.jsonc` |
+|---|---|---|
+| `worker::Database` | `query(sql, values) -> List<List<worker::Value>>`, `change(statements)` | `DATABASE`, a D1 database |
+| `worker::Bucket` | `read(key) -> Option<Bytes>`, `write(key, data)`, `create(key, data) -> Bool`, `remove(key)`, `list(prefix, after) -> List<Str>` | `BUCKET`, an R2 bucket |
+| `worker::Http` | `send(call) -> Response` | |
+| `worker::Email` | `send(message)` | `EMAIL`, Cloudflare's Email Service |
+
+```rust
+fn title(id: Int) -> Option<worker::Value> needs worker::Database fails worker::Problem {
+  let rows = worker::Database.query("SELECT title FROM posts WHERE id = ?", [worker::Number(id)])?
+  if rows == [] { None } else { rows[0].get(0) }
+}
+```
+
+- All of them `fails worker::Problem`, which is `Conflict(message)` when a rule of the database refuses a change, such as
+  `UNIQUE`, and `Failed(message)` otherwise.
+- A `worker::Value` is `Null`, `Number(Int)`, `Text(Str)` or `Data(Bytes)`. D1 cannot pass whole numbers beyond 2^53, and Agua
+  has no fractions, so a query with one of those fails instead of rounding.
+- `Database.change` makes all of its changes or none. `Bucket.create` writes only if the key is new, and says whether it did.
+- `Bucket.list` returns some of the keys after `after`. Ask again with the last one until the list is empty.
+- `Http.send` does not follow redirects.
+
+The first `--worker` build writes the names into `wrangler.jsonc`. Later ones leave that file alone and say what it lacks.
+Native programs do not have these services. A test uses a `layer` of its own, as for any other service, and
+`npx wrangler dev` runs the Worker with a local database, bucket and mailbox.
 
 ## Built-in functions
 

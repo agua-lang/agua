@@ -169,3 +169,5 @@ fn rt_system_267(_folder: Int, _path: Int, at: Int, n: Int) -> Int {
   rt_give_back(size, 8)
   if done < 0 { -36 } else { rt_c_size(at, 0) }
 }
+fn rt_system_9000() -> Int { -38 }
+fn rt_system_9001() -> Int { -38 }

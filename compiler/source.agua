@@ -41,8 +41,11 @@ fn file_at(s: Source, at: Int) -> File {
   if at >= s.user { nowhere } else { for f in s.files with found = nowhere { if f.start <= at { f } else { found } } }
 }
 
-// Whether the program itself has this, and not a gota or the prelude. Gotas are tested and proved on their own.
-fn is_own(s: Source, at: Int) -> Bool { at < s.user && file_at(s, at).gota == None }
+// Whether the program itself has this, and not a gota or a part of Agua. Gotas are tested and proved on their own.
+fn is_own(s: Source, at: Int) -> Bool {
+  let file = file_at(s, at)
+  at < s.user && file.gota == None && !file.path.starts_with("(")
+}
 
 struct Place { path: Str, line: Int, column: Int }
 

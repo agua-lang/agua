@@ -1,0 +1,170 @@
+// The module `worker`: what a Cloudflare Worker reaches besides its request. It is part of a program that mentions it.
+//
+// Every operation waits for its answer. The layers send a request to worker.js as bytes: the name of the operation, then what
+// it takes. A text is its size in 8 bytes, then its bytes, and a list is how many, then each one. An answer starts with a
+// text: nothing if all went well, `conflict`, or `failed`, and after those two comes the message.
+
+// `Conflict` says that the database refused a change because of a rule in its tables, such as `UNIQUE`.
+pub enum Problem { Conflict(Str), Failed(Str) }
+
+pub enum Value { Null, Number(Int), Text(Str), Data(Bytes) }
+
+pub struct Statement { sql: Str, values: List<Value> }
+
+pub struct Call { method: Str, url: Str, headers: List<Header>, body: Str }
+
+pub struct Message { from: Str, to: Str, subject: Str, text: Str, html: Option<Str> }
+
+// A D1 database.
+pub service Database {
+  // The rows that a statement returns. Each `?` stands for the next value.
+  fn query(sql: Str, values: List<Value>) -> List<List<Value>> fails Problem
+  // Makes all of the changes, or none of them.
+  fn change(statements: List<Statement>) fails Problem
+}
+
+// An R2 bucket.
+pub service Bucket {
+  fn read(key: Str) -> Option<Bytes> fails Problem
+  fn write(key: Str, data: Bytes) fails Problem
+  // Writes only if nothing has that key yet, and says whether it did.
+  fn create(key: Str, data: Bytes) -> Bool fails Problem
+  fn remove(key: Str) fails Problem
+  // The next keys that start with `prefix` and come after `after`, in order. There are no more when the list is empty.
+  fn list(prefix: Str, after: Str) -> List<Str> fails Problem
+}
+
+// Other servers. A redirect is an answer like any other, and nobody follows it.
+pub service Http {
+  fn send(call: Call) -> Response fails Problem
+}
+
+// Cloudflare's Email Service.
+pub service Email {
+  fn send(message: Message) fails Problem
+}
+
+layer CloudDatabase for Database {
+  fn query(sql: Str, values: List<Value>) -> List<List<Value>> fails Problem {
+    let count = answered(put_values(asking("query").add_text(sql), values))?.next_number()
+    let rows = for _ in 0..count.number with rows = (Rows { from: count.from, all: [] }) {
+      let width = rows.from.next_number()
+      let row = for _ in 0..width.number with row = (Row { from: width.from, all: [] }) { row.next_value() }
+      Rows { from: row.from, all: rows.all.push(row.all) }
+    }
+    rows.all
+  }
+  fn change(statements: List<Statement>) fails Problem {
+    let all = for s in statements with b = asking("change").push_bytes(statements.len(), 8) { put_values(b.add_text(s.sql), s.values) }
+    let _ = answered(all)?
+  }
+}
+
+layer CloudBucket for Bucket {
+  fn read(key: Str) -> Option<Bytes> fails Problem {
+    let found = answered(asking("read").add_text(key))?.next_number()
+    if found.number == 0 { None } else { Some(found.from.bytes.copy_bytes(found.from.at, found.from.bytes.byte_count())) }
+  }
+  fn write(key: Str, data: Bytes) fails Problem {
+    let _ = answered(asking("write").add_text(key).push_all(data))?
+  }
+  fn create(key: Str, data: Bytes) -> Bool fails Problem {
+    answered(asking("create").add_text(key).push_all(data))?.next_number().number == 1
+  }
+  fn remove(key: Str) fails Problem {
+    let _ = answered(asking("remove").add_text(key))?
+  }
+  fn list(prefix: Str, after: Str) -> List<Str> fails Problem {
+    let count = answered(asking("list").add_text(prefix).add_text(after))?.next_number()
+    let keys = for _ in 0..count.number with keys = (Keys { from: count.from, all: [] }) {
+      let key = keys.from.next_text()
+      Keys { from: key.from, all: keys.all.push(key.text) }
+    }
+    keys.all
+  }
+}
+
+layer CloudHttp for Http {
+  fn send(call: Call) -> Response fails Problem {
+    let start = asking("http").add_text(call.method).add_text(call.url).push_bytes(call.headers.len(), 8)
+    let head = for h in call.headers with b = start { b.add_text(h.name).add_text(h.value) }
+    let status = answered(head.add_text(call.body))?.next_number()
+    let count = status.from.next_number()
+    let headers = for _ in 0..count.number with all = (Headers { from: count.from, all: [] }) {
+      let name = all.from.next_text()
+      let value = name.from.next_text()
+      Headers { from: value.from, all: all.all.push(Header { name: name.text, value: value.text }) }
+    }
+    Response { status: status.number, headers: headers.all, body: headers.from.next_text().text }
+  }
+}
+
+layer CloudEmail for Email {
+  fn send(message: Message) fails Problem {
+    let start = asking("email").add_text(message.from).add_text(message.to).add_text(message.subject).add_text(message.text)
+    let all = match message.html {
+      Some(html) => start.push_bytes(1, 8).add_text(html)
+      None => start.push_bytes(0, 8)
+    }
+    let _ = answered(all)?
+  }
+}
+
+// ---- Requests and answers ----
+
+fn asking(operation: Str) -> Bytes { empty_bytes().add_text(operation) }
+
+fn add_text(b: Bytes, text: Str) -> Bytes { b.push_bytes(text.size(), 8).push_text(text) }
+
+fn put_values(b: Bytes, values: List<Value>) -> Bytes {
+  for v in values with b = b.push_bytes(values.len(), 8) {
+    match v {
+      Null => b.push_bytes(0, 8)
+      Number(n) => b.push_bytes(1, 8).push_bytes(n, 8)
+      Text(s) => b.push_bytes(2, 8).add_text(s)
+      Data(d) => b.push_bytes(3, 8).push_bytes(d.byte_count(), 8).push_all(d)
+    }
+  }
+}
+
+struct Reading { bytes: Bytes, at: Int }
+struct NextNumber { from: Reading, number: Int }
+struct NextText { from: Reading, text: Str }
+struct Row { from: Reading, all: List<Value> }
+struct Rows { from: Reading, all: List<List<Value>> }
+struct Keys { from: Reading, all: List<Str> }
+struct Headers { from: Reading, all: List<Header> }
+
+fn next_number(r: Reading) -> NextNumber {
+  NextNumber { from: Reading { ..r, at: r.at + 8 }, number: r.bytes.number_at(r.at, 8) }
+}
+
+fn next_text(r: Reading) -> NextText {
+  let size = r.next_number()
+  let end = size.from.at + size.number
+  NextText { from: Reading { ..r, at: end }, text: r.bytes.copy_text(size.from.at, end) }
+}
+
+fn next_value(row: Row) -> Row {
+  let kind = row.from.next_number()
+  if kind.number == 0 {
+    Row { from: kind.from, all: row.all.push(Null) }
+  } else if kind.number == 1 {
+    let n = kind.from.next_number()
+    Row { from: n.from, all: row.all.push(Number(n.number)) }
+  } else if kind.number == 2 {
+    let s = kind.from.next_text()
+    Row { from: s.from, all: row.all.push(Text(s.text)) }
+  } else {
+    let size = kind.from.next_number()
+    let end = size.from.at + size.number
+    Row { from: Reading { ..row.from, at: end }, all: row.all.push(Data(row.from.bytes.copy_bytes(size.from.at, end))) }
+  }
+}
+
+fn answered(request: Bytes) -> Reading fails Problem {
+  let outcome = Reading { bytes: ask_host(request), at: 0 }.next_text()
+  if outcome.text == "conflict" { fail Conflict(outcome.from.next_text().text) }
+  if outcome.text == "failed" { fail Failed(outcome.from.next_text().text) }
+  outcome.from
+}

@@ -36,7 +36,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "compiler", "site", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
+  let paths = ["tests/semantics.agua", "tests/worker.agua", "compiler", "site", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
   for path in paths with failed = 0 {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
@@ -175,6 +175,8 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     Mistake { code: "syntax_error", text: "fn a() -> List<Int> { parallel for i in 0..3 with n = 0 { n } }" },
     // Native programs contain the runtime, which `check` does not see.
     Mistake { code: "unknown_name", text: "fn main() { rt_syscall(0, 0, 0, 0, 0, 0, 0); () }" },
+    Mistake { code: "unknown_name", text: "fn a() -> Bytes { ask_host(empty_bytes()) }" },
+    Mistake { code: "missing_provider", text: "fn main() needs worker::Email { let _ = worker::Email.send(worker::Message { from: \"\", to: \"\", subject: \"\", text: \"\", html: None }) catch { _ => () } }" },
     Mistake { code: "cannot_embed", text: "fn a() -> Str { embed \"nope\" }" },
   ]
   for m in all with failed = 0 {
@@ -243,6 +245,34 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal"), ran)
+    + waiting(under, node)?
+}
+
+// The services of `worker`, which need a WebAssembly that can wait. Node has that from 24.20 on.
+fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/waiting"
+  let built = agua(under, ["build", "tests/worker.agua", "--worker", "-o", folder])?
+  let settings = Files.read("${folder}/wrangler.jsonc")?
+  let bound = built.status == 0 && has_text(settings, "DATABASE") && has_text(settings, "BUCKET") && has_text(settings, "EMAIL")
+  let failed = verdict("a Worker gets the settings for its services", bound, built)
+  if agua(node, ["-e", "process.exit(WebAssembly.Suspending ? 0 : 1)"])?.status != 0 {
+    Console.print("ok    skipped: this Node is too old for a Worker that waits")
+    failed
+  } else {
+    let ran = agua(node, ["--no-warnings", "tests/web.mjs", "wait", folder])?
+    let right = [
+      "GET /query 200 null 2 [] 7 true true true true",
+      "GET /half 200 null failed: 1.5 is not a whole number; let the query round it or CAST it to TEXT",
+      "GET /conflict 200 null conflict: UNIQUE constraint failed: t.name",
+      "GET /bucket 200 null true false true [\"a/1\", \"a/2\"] [\"a/2\"] None",
+      "GET /http 200 null 418 true PUT né",
+      "GET /lost 200 null failed: cannot reach https://lost/",
+      "{\"from\":\"a@b.c\",\"to\":\"d@e.f\",\"subject\":\"s\",\"text\":\"t\"}",
+      "GET /email 200 null sent",
+    ].join("\n")
+    let ends = has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "Text(\"one\") Text(\"two\")\n")
+    failed + verdict("a Worker waits for its services", ran.output.starts_with(right) && ends, ran)
+  }
 }
 
 // A program with a module, and what its next version prints or which mistake it makes. The versions share a cache, so each
@@ -318,6 +348,7 @@ fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
     // Its own test fails, but this is about the program.
     Use { file: "web/web.agua", text: page, args: ["test", app], output: "ok    own\n\n1 passed, 0 failed\n" },
     Use { file: "web/web.agua", text: "${page}fn f() needs Files { Files.remove(\"\") catch { _ => () } }", args: run, output: "error[gota_needs]" },
+    Use { file: "web/web.agua", text: "${page}fn f() -> Bool needs worker::Bucket { worker::Bucket.create(\"\", empty_bytes()) catch { _ => false } }", args: run, output: "error[gota_needs]" },
     Use { file: "web/web.agua", text: "${page}fn f() -> Int { store::all() }", args: run, output: "error[unknown_module]" },
     Use { file: "web/web.agua", text: "${page}fn f() -> Str { name() }", args: run, output: "error[private_name]" },
     Use { file: "web/web.agua", text: "${page}fn f() -> Str { embed \"../secret.txt\" }", args: run, output: "error[cannot_embed]" },

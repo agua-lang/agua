@@ -121,6 +121,16 @@ which would read it while compiling.
 
 What remains is what the program allowed: a gota with `Files` can use every file.
 
+## Why nothing in Agua is `async`
+
+A Worker gets answers from databases and other servers as JavaScript promises. In most languages, a function that waits then
+has another type, and so do all its callers. In Agua, `needs worker::Database` already says that a call reaches outside, so a
+second mark would repeat it. WebAssembly can suspend a whole program until a promise is settled, so the code calls the
+database like any other function. Each request runs in memory of its own, and others go on in the meantime.
+
+These services live in a module and not among the built-in names, so a program can still have a type named `Email`. A program
+that does not mention `worker::` does not contain them.
+
 ## What is missing
 
 - Functions as values, which `map` and `filter` need

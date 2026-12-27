@@ -36,12 +36,116 @@ function joined(parts) {
   return all
 }
 
+// ---- What runtime/worker.agua asks for ----
+
+// A program that asks for nothing runs as it is, also where WebAssembly cannot wait.
+const waits = WebAssembly.Module.imports(program).some(i => i.name === 'ask')
+
+class Reader {
+  constructor(bytes) { this.bytes = bytes; this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length); this.at = 0 }
+  int() { this.at += 8; return this.view.getBigInt64(this.at - 8, true) }
+  size() { return Number(this.int()) }
+  data() { const n = this.size(); this.at += n; return this.bytes.subarray(this.at - n, this.at) }
+  text() { return decoder.decode(this.data()) }
+  rest() { return this.bytes.subarray(this.at) }
+  list(next) { return Array.from({ length: this.size() }, () => next()) }
+  value() {
+    const kind = this.size()
+    if (kind === 0) return null
+    if (kind === 1) return safe(Number(this.int()))
+    return kind === 2 ? this.text() : this.data().slice()
+  }
+}
+
+const int = n => new Uint8Array(new BigInt64Array([BigInt(n)]).buffer)
+const data = bytes => joined([int(bytes.length), bytes])
+const text = s => data(encoder.encode(s))
+const list = all => joined([int(all.length), ...all])
+
+// D1 passes numbers as JavaScript does, which cannot hold every number of 64 bits.
+function safe(n) {
+  if (Number.isSafeInteger(n)) return n
+  throw new Error(Number.isInteger(n) ? 'D1 cannot pass whole numbers beyond 2^53; store them as text' : `${n} is not a whole number; let the query round it or CAST it to TEXT`)
+}
+
+function value(v) {
+  if (v === null) return int(0)
+  if (typeof v === 'number') return joined([int(1), int(safe(v))])
+  return typeof v === 'string' ? joined([int(2), text(v)]) : joined([int(3), data(Uint8Array.from(v))])
+}
+
+function bound(env, name) {
+  if (env[name]) return env[name]
+  throw new Error(`this Worker has no binding named ${name}; add it to wrangler.jsonc`)
+}
+
+const statement = (env, r) => bound(env, 'DATABASE').prepare(r.text()).bind(...r.list(() => r.value()))
+
+const operations = {
+  async query(r, env) {
+    const rows = await statement(env, r).raw()
+    return list(rows.map(row => list(row.map(value))))
+  },
+  async change(r, env) {
+    const all = r.list(() => statement(env, r))
+    if (all.length > 0) await bound(env, 'DATABASE').batch(all)
+    return int(0)
+  },
+  async read(r, env) {
+    const found = await bound(env, 'BUCKET').get(r.text())
+    return found ? joined([int(1), new Uint8Array(await found.arrayBuffer())]) : int(0)
+  },
+  async write(r, env) {
+    await bound(env, 'BUCKET').put(r.text(), r.rest())
+    return int(0)
+  },
+  async create(r, env) {
+    const made = await bound(env, 'BUCKET').put(r.text(), r.rest(), { onlyIf: new Headers({ 'if-none-match': '*' }) })
+    return int(made ? 1 : 0)
+  },
+  async remove(r, env) {
+    await bound(env, 'BUCKET').delete(r.text())
+    return int(0)
+  },
+  async list(r, env) {
+    const [prefix, startAfter] = [r.text(), r.text()]
+    const { objects } = await bound(env, 'BUCKET').list({ prefix, ...(startAfter && { startAfter }) })
+    return list(objects.map(o => text(o.key)))
+  },
+  async http(r) {
+    const [method, url] = [r.text(), r.text()]
+    const headers = r.list(() => [r.text(), r.text()])
+    const body = r.data()
+    const answer = await fetch(url, { method, headers, redirect: 'manual', ...(body.length > 0 && { body }) })
+    const given = [...answer.headers].map(([name, v]) => joined([text(name), text(v)]))
+    return joined([int(answer.status), list(given), data(new Uint8Array(await answer.arrayBuffer()))])
+  },
+  async email(r, env) {
+    const [from, to, subject, plain] = [r.text(), r.text(), r.text(), r.text()]
+    const html = r.size() === 1 ? { html: r.text() } : {}
+    await bound(env, 'EMAIL').send({ from, to, subject, text: plain, ...html })
+    return int(0)
+  },
+}
+
+async function ask(request, env) {
+  const r = new Reader(request)
+  const name = r.text()
+  try {
+    return joined([text(''), await operations[name](r, env)])
+  } catch (e) {
+    const conflict = (name === 'query' || name === 'change') && /constraint failed/i.test(e.message)
+    return joined([text(conflict ? 'conflict' : 'failed'), text(String(e.message))])
+  }
+}
+
 class Exit { constructor(code) { this.code = code } }
 
 // The part of WASI that a server uses. Its files are the request, to read, and the response, to write.
-function run(input) {
+async function run(input, env) {
   let memory
   let position = 0
+  let answer
   const written = { 1: [], 2: [], 5: [] }
   const view = () => new DataView(memory.buffer)
   const parts = (at, n) => Array.from({ length: n }, (_, i) => {
@@ -92,13 +196,20 @@ function run(input) {
     environ_get: () => 0,
     proc_exit(code) { throw new Exit(code) },
   }
+  if (waits) {
+    calls.ask = new WebAssembly.Suspending(async (at, n) => {
+      answer = await ask(new Uint8Array(memory.buffer, at, n).slice(), env)
+      return answer.length
+    })
+    calls.answer = at => { new Uint8Array(memory.buffer).set(answer, at); return 0 }
+  }
   // What else a program may ask for does not exist here.
   const host = new Proxy(calls, { get: (all, name) => all[name] ?? (() => 52) })
   const instance = new WebAssembly.Instance(program, { wasi_snapshot_preview1: host })
   memory = instance.exports.memory
   let code = 0
   try {
-    instance.exports._start()
+    await (waits ? WebAssembly.promising(instance.exports._start) : instance.exports._start)()
   } catch (e) {
     code = e instanceof Exit ? e.code : 1
     if (!(e instanceof Exit)) written[2].push(encoder.encode(`trap: ${e.message}\n`))
@@ -110,8 +221,8 @@ function run(input) {
 }
 
 export default {
-  async fetch(request) {
-    const { code, response } = run(await pack(request))
+  async fetch(request, env) {
+    const { code, response } = await run(await pack(request), env)
     return code === 0 ? unpack(response, request.method) : new Response('Internal Server Error', { status: 500 })
   },
 }

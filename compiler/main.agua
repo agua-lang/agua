@@ -127,13 +127,14 @@ fn windows_text() -> Str { embed "../runtime/windows.agua" }
 fn web_text() -> Str { embed "../runtime/web.agua" }
 fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
+fn worker_module() -> Str { embed "../runtime/worker.agua" }
 
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
 // The files of a program: one file, or every `.agua` file in a folder, then those of the modules and gotas it uses.
 fn read_files(path: Str) -> List<Written> needs Files fails Str {
   if path.ends_with(".agua") {
-    [read_file(path, "")?]
+    with_modules("", [], [], [read_file(path, "")?], 0)?
   } else {
     let folder = without_slash(path)
     let names = Files.list(folder) catch { e => fail "cannot read ${path}: ${explain(e)}" }
@@ -145,7 +146,7 @@ fn read_files(path: Str) -> List<Written> needs Files fails Str {
     for g in grants {
       if others.contains(g.name) { fail "${folder}/gotas.txt lists `${g.name}`, but the folder ${folder}/${g.name} is that module" }
     }
-    if others == [] && grants == [] { own } else { with_modules(folder, others, grants, own, 0)? }
+    with_modules(folder, others, grants, own, 0)?
   }
 }
 
@@ -168,12 +169,15 @@ fn with_modules(
     let all = for name in modules_in(files[i].text, 0, []) with all = files {
       // A gota does not see the modules of the program.
       let hidden = match files[i].gota {
-        Some(g) => !g.uses.contains(name)
+        Some(g) => !g.uses.contains(name) && "${name}::" != worker_home()
         None => false
       }
       let known = for f in all with known = hidden { known || f.home == "${name}::" }
       let grant = grant_for(grants, name)
-      if known || grant == None && !others.contains(name) {
+      if !known && "${name}::" == worker_home() {
+        if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
+        all.push(Written { path: "(${name})", home: worker_home(), text: worker_module(), gota: None })
+      } else if known || grant == None && !others.contains(name) {
         all
       } else if grant != None {
         all ++ read_gota(folder, must(grant), grants)?
@@ -339,8 +343,8 @@ fn finished(slot: Str, key: Mark) -> Option<Bytes> needs Files {
   }
 }
 
-// Adds the `main` that serves `respond`, which needs the same as that and the files that stand for the request.
-fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fails Str {
+// What the function `respond` needs.
+fn server_needs(path: Str, files: List<Written>) -> List<Str> needs Files fails Str {
   let found = for item in parse_all(join_files(files, false))? with found = None {
     match item {
       FuncItem(f) => if f.name == "respond" { Some(f) } else if f.name == "main" { fail "${path} has a `main`; a server has only `respond`" } else { found }
@@ -348,32 +352,59 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
     }
   }
   match found {
-    Some(f) => {
-      let uses = for n in f.uses with all = ["Files"] { if all.contains(n.name) { all } else { all.push(n.name) } }
-      let main = [
-        "fn main() needs ${uses.join(", ")} fails FileError {",
-        "  let answer: Response = respond(server_request(Files.read(\"request\")?))",
-        "  Files.write(\"response\", server_answer(answer))?",
-        "}",
-      ].join("\n")
-      files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n", gota: None })
-    }
+    Some(f) => for n in f.uses with all = [] { all.push(n.name) }
     None => fail "${path} has no `fn respond(request: Request) -> Response`"
   }
 }
 
+// Adds the `main` that serves `respond`. It provides the services of a Worker, and needs the others and the files that stand
+// for the request.
+fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fails Str {
+  let all = server_needs(path, files)?
+  let uses = for n in all with uses = ["Files"] { if uses.contains(n) || worker_services().contains(n) { uses } else { uses.push(n) } }
+  let answer = for n in all with inside = "respond(request)" {
+    if worker_services().contains(n) { "provide ${worker_home()}Cloud${bare(n)} { ${inside} }" } else { inside }
+  }
+  let main = [
+    "fn main() needs ${uses.join(", ")} fails FileError {",
+    "  let request = server_request(Files.read(\"request\")?)",
+    "  let answer: Response = ${answer}",
+    "  Files.write(\"response\", server_answer(answer))?",
+    "}",
+  ].join("\n")
+  files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n", gota: None })
+}
+
+// The name by which worker.js finds a service, and what the settings of a Worker say to give it that.
+struct Binding { name: Str, setting: Str }
+
+fn binding_of(service_name: Str, worker: Str) -> Option<Binding> {
+  match bare(service_name) {
+    "Database" => Some(Binding { name: "DATABASE", setting: "\"d1_databases\": [{ \"binding\": \"DATABASE\", \"database_name\": \"${worker}\" }]" })
+    "Bucket" => Some(Binding { name: "BUCKET", setting: "\"r2_buckets\": [{ \"binding\": \"BUCKET\", \"bucket_name\": \"${worker}\" }]" })
+    "Email" => Some(Binding { name: "EMAIL", setting: "\"send_email\": [{ \"name\": \"EMAIL\" }]" })
+    _ => None
+  }
+}
+
 // A folder that Cloudflare's tools deploy. Its settings are the author's, so they are only written once.
-fn write_worker(file: Str, out: Str) needs Files, Process fails Str {
+fn write_worker(file: Str, out: Str) needs Console, Files, Process fails Str {
   let program = to_program(file, "worker", true)?
   save("${out}/program.wasm", program)?
   save("${out}/worker.js", empty_bytes().push_text(worker_text()))?
   let settings = "${out}/wrangler.jsonc"
   let there = Files.read(settings) catch { _ => "" }
+  let parts = out.split("/")
+  let name = parts[parts.len() - 1]
+  let bindings = for n in server_needs(file, read_files(file)?)? with all = [] { all ++ listed(binding_of(n, name)) }
   if there == "" {
-    let parts = out.split("/")
-    let name = parts[parts.len() - 1]
-    let lines = ["{", "  \"name\": \"${name}\",", "  \"main\": \"worker.js\",", "  \"compatibility_date\": \"2026-12-01\"", "}", ""]
-    save(settings, empty_bytes().push_text(lines.join("\n")))?
+    let start = ["  \"name\": \"${name}\"", "  \"main\": \"worker.js\"", "  \"compatibility_date\": \"2026-12-01\""]
+    let lines = for b in bindings with lines = start { lines.push("  ${b.setting}") }
+    save(settings, empty_bytes().push_text("{\n${lines.join(",\n")}\n}\n"))?
+  } else {
+    for b in bindings {
+      if there.find_text("\"${b.name}\"", 0) == None { Console.print_error("${settings} lacks what this program needs: ${b.setting}") }
+    }
   }
 }
 

@@ -1,0 +1,63 @@
+// A Worker that uses every service of the module `worker`. tests/web.mjs plays Cloudflare's part.
+
+fn respond(request: Request) -> Response needs worker::Database, worker::Bucket, worker::Http, worker::Email {
+  let body = answer(request) catch {
+    worker::Conflict(m) => "conflict: ${m}"
+    worker::Failed(m) => "failed: ${m}"
+  }
+  Response { status: 200, headers: [], body }
+}
+
+fn answer(r: Request) -> Str needs worker::Database, worker::Bucket, worker::Http, worker::Email fails worker::Problem {
+  if r.path == "/query" {
+    let bytes = empty_bytes().push_bytes(65280, 2)
+    let values = [worker::Text("ñ\n"), worker::Number(-9007199254740991), worker::Null, worker::Data(bytes)]
+    let rows = worker::Database.query("ask", values)?
+    worker::Database.change([worker::Statement { sql: "one", values }, worker::Statement { sql: "two", values: [] }])?
+    "${rows.len()} ${rows[1]} ${rows[0].len()} ${rows[0][3] == values[0]} ${rows[0][4] == values[1]} ${rows[0][5] == values[2]} ${rows[0][6] == values[3]}"
+  } else if r.path == "/half" {
+    "${worker::Database.query("half", [worker::Null])?}"
+  } else if r.path == "/conflict" {
+    "${worker::Database.query("conflict", [])?}"
+  } else if r.path == "/bucket" {
+    let data = empty_bytes().push_bytes(51200, 3)
+    worker::Bucket.write("a/1", data)?
+    let made = worker::Bucket.create("a/2", empty_bytes())?
+    let again = worker::Bucket.create("a/1", empty_bytes())?
+    let same = worker::Bucket.read("a/1")? == Some(data) && worker::Bucket.read("a/2")? == Some(empty_bytes())
+    let all = worker::Bucket.list("a/", "")?
+    let rest = worker::Bucket.list("a/", "a/1")?
+    worker::Bucket.remove("a/1")?
+    "${made} ${again} ${same} ${all} ${rest} ${worker::Bucket.read("a/1")?}"
+  } else if r.path == "/http" || r.path == "/lost" {
+    let url = if r.path == "/http" { "https://other/" } else { "https://lost/" }
+    let got = worker::Http.send(worker::Call { method: "PUT", url, headers: [Header { name: "x-a", value: "b" }], body: "né" })?
+    "${got.status} ${got.headers.contains(Header { name: "x-a", value: "b" })} ${got.body}"
+  } else if r.path == "/email" {
+    worker::Email.send(worker::Message { from: "a@b.c", to: "d@e.f", subject: "s", text: "t", html: None })?
+    "sent"
+  } else if r.path == "/echo" {
+    "${worker::Database.query(r.query, [])?[0][0]}"
+  } else {
+    let _ = worker::Database.query("wait", [worker::Null, worker::Null])?
+    trap("asked to")
+  }
+}
+
+// Without Cloudflare, a layer stands in.
+layer Table(asked: List<Str>) for worker::Database {
+  fn query(sql: Str, values: List<worker::Value>) -> List<List<worker::Value>> fails worker::Problem {
+    become asked = asked.push(sql)
+    [values]
+  }
+  fn change(statements: List<worker::Statement>) fails worker::Problem { fail worker::Conflict("no") }
+}
+
+fn first(sql: Str) -> List<worker::Value> needs worker::Database {
+  let rows = worker::Database.query(sql, [worker::Number(1)]) catch { _ => [] }
+  rows.get(0).or([])
+}
+
+test "a layer stands in for the database" {
+  provide Table([]) { assert first("sql") == [worker::Number(1)] && Table.asked == ["sql"] }
+}

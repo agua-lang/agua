@@ -829,6 +829,16 @@ fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
   rt_store(s + 8, t)
   s
 }
+// Only WebAssembly has a host to ask. Everywhere else there is no such system call.
+fn rt_ask_host(b: Int, t: Int) -> Int {
+  let n = rt_syscall(9000, b + 32, rt_load(b + 16), 0, 0, 0, 0)
+  rt_rel(b)
+  if n < 0 { rt_stop(rt_ptr("only a Cloudflare Worker can do this"), rt_ptr("a service of `worker`")) }
+  let answer = rt_sized(t, n, n, 33 + n)
+  let _ = rt_syscall(9001, answer + 32, 0, 0, 0, 0, 0)
+  rt_store_byte(answer + 32 + n, 0)
+  answer
+}
 fn rt_digest(b: Int, seed: Int) -> Int {
   let n = rt_load(b + 16)
   let h = rt_digest_from(b + 32, n, seed * 5545529020109919103 + n) * 2207594729465964107
