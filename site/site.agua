@@ -1,4 +1,5 @@
 // Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker.
+// https://agua-lang.org is the Cloudflare Pages project `agua-lang`, whose `_worker.bundle` holds the two files that writes.
 
 struct Page { title: Str, body: Str }
 
@@ -6,13 +7,23 @@ fn respond(request: Request) -> Response {
   if request.method != "GET" && request.method != "HEAD" {
     Response { status: 405, headers: [Header { name: "allow", value: "GET, HEAD" }], body: "" }
   } else if request.path == "/style.css" {
-    Response { status: 200, headers: [Header { name: "content-type", value: "text/css; charset=utf-8" }], body: embed "style.css" }
+    file("text/css", embed "style.css")
+  } else if request.path == "/font.css" {
+    file("text/css", embed "font.css")
+  } else if request.path == "/icon.svg" {
+    file("image/svg+xml", embed "icon.svg")
+  } else if request.path == "/water.js" {
+    file("text/javascript", embed "water.js")
   } else {
     match page(request.path) {
       Some(found) => shown(200, found)
       None => shown(404, Page { title: "Not found", body: "<h1>Not found</h1>\n<p>There is no page at <code>${escaped(request.path)}</code>.</p>" })
     }
   }
+}
+
+fn file(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == None {
+  Response { status: 200, headers: [Header { name: "content-type", value: "${kind}; charset=utf-8" }, Header { name: "cache-control", value: "public, max-age=300" }], body }
 }
 
 fn page(path: Str) -> Option<Page> {
@@ -43,6 +54,9 @@ fn asked(path: Str) -> Request { Request { method: "GET", path, query: "", heade
 test "pages" {
   assert respond(asked("/")).status == 200
   assert respond(asked("/gotas")).status == 200
+  assert respond(asked("/water.js")).headers.contains(Header { name: "content-type", value: "text/javascript; charset=utf-8" })
+  assert respond(asked("/font.css")).status == 200
+  assert respond(asked("/icon.svg")).status == 200
   assert respond(asked("/nothing")).status == 404
   assert respond(Request { ..asked("/"), method: "POST" }).status == 405
 }

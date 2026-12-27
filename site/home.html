@@ -1,4 +1,26 @@
-<h1>A pure language for coding agents, written in itself.</h1>
-<p>Signatures say what code can do and how it can fail. Contracts are proved where possible and searched for counterexamples everywhere. Edits load into the running program.</p>
-<pre>mise use github:agua-lang/agua
-agua run hello.agua</pre>
+<h1><svg class="mark" viewBox="0 0 440 141" role="img" aria-label="Agua"><use href="#agua"/></svg></h1>
+<div class="lead">
+<p class="big">A programming language for coding agents.</p>
+<p>Agua is pure and compiled, and its compiler is written in Agua. Install it with <a href="https://mise.jdx.dev">mise</a>:</p>
+<pre tabindex="0">mise use -g github:agua-lang/agua</pre>
+</div>
+<section>
+<h2>Promises are proved</h2>
+<p>A function’s signature says what it needs, how it can fail and what it promises. <code>agua prove</code> shows that the promise holds for every input. Where a proof is out of reach, <code>agua test</code> hunts for an input that breaks it.</p>
+</section>
+<section>
+<h2>Edits flow into the running program</h2>
+<p>Change the code and the program carries on with its state, even when a type changes. An edit with a mistake is never loaded.</p>
+</section>
+<section>
+<h2>Builds you don’t wait for</h2>
+<p>Agua writes machine code itself, compiles in parallel and recompiles only what changed. It builds its own compiler in about 50 ms on a <span class="whole">16-core</span> Linux machine.</p>
+</section>
+<section>
+<h2>Programs are a few drops</h2>
+<p>Printing a line takes 4.5 KB, less than the same program written with Zig’s standard library.</p>
+</section>
+<section>
+<h2>One language, many shores</h2>
+<p>Agua runs on Linux and macOS, and this site is Agua running as WebAssembly on Cloudflare. Windows and phones are coming.</p>
+</section>
