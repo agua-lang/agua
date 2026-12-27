@@ -12,6 +12,8 @@ fn respond(request: Request) -> Response {
     file("text/css", embed "font.css")
   } else if request.path == "/icon.svg" {
     file("image/svg+xml", embed "icon.svg")
+  } else if request.path == "/page.js" {
+    file("text/javascript", embed "page.js")
   } else if request.path == "/water.js" {
     file("text/javascript", embed "water.js")
   } else {
@@ -26,6 +28,11 @@ fn file(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == No
   Response { status: 200, headers: [Header { name: "content-type", value: "${kind}; charset=utf-8" }, Header { name: "cache-control", value: "public, max-age=300" }], body }
 }
 
+// Browsers and Cloudflare keep files for hours, so a page asks for them by what is in them, and is itself never kept unasked.
+fn version() -> Int {
+  empty_bytes().push_text(embed "style.css").push_text(embed "water.js").push_text(embed "page.js").digest(1)
+}
+
 fn page(path: Str) -> Option<Page> {
   if path == "/" {
     Some(Page { title: "Agua", body: embed "home.html" })
@@ -38,8 +45,8 @@ fn page(path: Str) -> Option<Page> {
 
 fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
   let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
-  let html = (embed "layout.html").split("{title}").join(title).split("{body}").join(p.body)
-  Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }], body: html }
+  let html = (embed "layout.html").split("{title}").join(title).split("{version}").join("${version()}").split("{body}").join(p.body)
+  Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: html }
 }
 
 // Text that a browser shows as it is.
@@ -55,6 +62,7 @@ test "pages" {
   assert respond(asked("/")).status == 200
   assert respond(asked("/gotas")).status == 200
   assert respond(asked("/water.js")).headers.contains(Header { name: "content-type", value: "text/javascript; charset=utf-8" })
+  assert respond(asked("/page.js")).status == 200
   assert respond(asked("/font.css")).status == 200
   assert respond(asked("/icon.svg")).status == 200
   assert respond(asked("/nothing")).status == 404

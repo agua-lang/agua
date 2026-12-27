@@ -1,20 +1,20 @@
 :root {
   color-scheme: light;
-  --edge: 6px; --wall: 13px; --base: 46px; --foot: 56px;
-  --side: calc(var(--edge) + var(--wall) + clamp(20px, 6vw, 104px));
-  --mark: min(100vw - 2 * var(--side), 1040px);
+  --side: clamp(22px, 7vw, 120px);
+  --mark: min(100vw - 2 * var(--side), 1180px);
   --level: 132px;
   --deep: #0518ba;
+  --lit: #8ff0ff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-@media (max-width: 640px) { :root { --edge: 3px; --wall: 7px; --base: 30px; --foot: 36px } }
 :root:has(.mark) { --level: calc(100px + var(--mark) * .14) }
 * { box-sizing: border-box; margin: 0 }
-html { background: #dbe9fb }
+html { background: #06157c }
 body {
   position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column;
-  padding: 0 var(--side) calc(var(--base) + var(--foot)); overflow-x: hidden;
-  font: 500 19px/1.6 "Hanken Grotesk", system-ui, sans-serif; color: #fff;
-  background: linear-gradient(#f2f8ff var(--level), #3fd8ff var(--level), #0f6df2 calc(var(--level) + 130px), #0a3fdc calc(var(--level) + 400px), #06157c);
+  padding: 0 var(--side); overflow-x: clip;
+  font: 500 19px/1.55 "Hanken Grotesk", system-ui, sans-serif; color: #fff;
+  background: linear-gradient(#f2f8ff var(--level), #3fd8ff var(--level), #0f6df2 calc(var(--level) + 130px), #0a3fdc calc(var(--level) + 400px), #06157c 50%, #020a3a);
 }
 canvas { display: none; position: fixed; z-index: -1; inset: 0; width: 100%; height: 100vh; height: 100lvh }
 .water canvas { display: block }
@@ -31,19 +31,113 @@ nav { display: flex; gap: 28px }
 :root:has(.mark) .brand { visibility: hidden }
 main { flex: 1; padding-top: 136px }
 main:has(.mark) { padding-top: 8px }
-h1, h2, .big { font-weight: 800; letter-spacing: -.035em; line-height: 1.02; text-wrap: balance }
+h1, h2, .big, strong { font-weight: 800; letter-spacing: -.035em; line-height: 1.02; text-wrap: balance }
 h1 { font-size: clamp(52px, 9vw, 120px) }
+h2 { font-size: clamp(34px, 4.6vw, 64px) }
 .mark { display: block; width: var(--mark); height: calc(var(--mark) * 141 / 440); fill: var(--deep) }
 .water .mark { opacity: 0 }
 .lead { margin-top: clamp(28px, 4vw, 48px); max-width: 780px }
 .big { font-size: clamp(36px, 5.4vw, 68px); margin-bottom: 24px }
 .intro { font-size: clamp(21px, 2.2vw, 27px); line-height: 1.45; max-width: 24em; margin: 28px 0 80px }
-pre { margin-top: 14px; font: 600 clamp(14px, 1.7vw, 20px)/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-x: auto }
-code { font: 600 .92em ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere }
-section { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px clamp(32px, 7vw, 120px); align-items: end; margin-top: clamp(130px, 24vh, 240px); max-width: 1240px }
-h2 { font-size: clamp(36px, 5.2vw, 72px) }
-section p { max-width: 30em }
-footer { margin-top: clamp(130px, 24vh, 240px); padding-bottom: 36px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 32px; font-size: 16px }
+pre, code, samp { font-family: var(--mono) }
+pre { font-size: clamp(12.5px, 1.35vw, 18px); font-weight: 500; line-height: 1.6; overflow-x: auto }
+.lead pre { margin-top: 14px; font-weight: 600; font-size: clamp(14px, 1.7vw, 20px) }
+code { font-size: .9em; font-weight: 600 }
+pre b, pre mark { color: var(--lit); font-weight: 600 }
+.say { max-width: 31em }
+.note { max-width: 40em; font-size: 16px; color: #cfe4ff }
+section { margin-top: clamp(150px, 26vh, 280px) }
+
+/* Bubbles that hold text. The water draws them; this is for when it cannot. */
+.orb { width: calc(2 * var(--r)); height: calc(2 * var(--r)); border-radius: 50%; display: grid; place-content: center; text-align: center;
+  background: radial-gradient(circle at 50% 45%, transparent 60%, #8ff0ff66 100%); box-shadow: inset 0 0 0 1.5px #8ff0ffaa }
+.water .orb { background: none; box-shadow: none }
+
+/* The bubble rises from the line that lets it out. */
+.promise { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px }
+.promise h2 { grid-column: 1 / -1; max-width: 9em; margin-bottom: 24px }
+.promise .say { grid-column: 1 }
+.contract { grid-column: 1; margin-top: 56px; padding-bottom: 8px }
+.contract mark { background: none; text-decoration: underline wavy 1.5px; text-underline-offset: 7px }
+.found { --r: clamp(180px, 18.5vw, 250px); grid-column: 2; grid-row: 2 / 4; align-self: start; margin: -40px calc(var(--side) * -.35) 0 0; gap: 14px }
+.found pre { text-align: left; font-size: clamp(12.5px, 1.2vw, 16.5px); font-weight: 600; overflow: visible }
+.found p { font-size: 18px; line-height: 1.4 }
+.after { grid-column: 1 / -1; justify-self: end; max-width: 23em; margin-top: 40px; font-size: clamp(21px, 2.2vw, 28px); line-height: 1.35; font-weight: 600 }
+.after code { font-size: .86em }
+
+/* A current that carries the output of a running program. */
+.stream { margin-inline: calc(-1 * var(--side)); padding-inline: var(--side); overflow-x: clip }
+.stream h2 { margin-bottom: 20px }
+.current { list-style: none; padding: 0; margin-top: 48px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 26px; font: 700 clamp(24px, 3vw, 46px)/1.3 "Hanken Grotesk", system-ui, sans-serif; letter-spacing: -.02em; white-space: nowrap }
+.current .edit { flex: 1 0 100%; margin: 14px 0; letter-spacing: 0 }
+.edit pre { font-size: 15px }
+.edit samp { display: block; font-size: 15px; font-weight: 600; color: var(--lit) }
+.refused pre b, .refused samp { color: #ffd2a8 }
+.flows .stream { height: 340vh }
+.flows .pin { position: sticky; top: 0; height: 100vh; height: 100svh; padding-top: clamp(56px, 11vh, 120px) }
+.flows .current { position: absolute; top: 62%; left: calc(-1 * var(--side)); margin: 0; flex-wrap: nowrap; gap: clamp(26px, 3.4vw, 50px); width: max-content }
+.flows .current li { flex: none; will-change: transform }
+.flows .current .edit { flex: none; width: 14px; height: 14px; margin: 0; align-self: center; border-radius: 50%; background: var(--lit); position: relative }
+.flows .edit.refused { background: #ffd2a8 }
+.flows .edit pre { position: absolute; bottom: 58px; left: 50%; transform: translate(-50%, -34px); transition: transform .5s cubic-bezier(.5, 0, .9, .6); font-size: clamp(13px, 1.25vw, 17px); overflow: visible }
+.flows .edit samp { position: absolute; top: 58px; left: 50%; transform: translate(-50%, 0); font-size: clamp(13px, 1.15vw, 16px); line-height: 1.5; opacity: 0; transition: opacity .3s .3s }
+.flows .edit.landed pre { transform: translate(-50%, 0) }
+.flows .edit.landed samp { opacity: 1 }
+.flows .refused.landed pre { animation: float-up 1.8s cubic-bezier(.3, 0, .3, 1) forwards }
+@keyframes float-up { 0% { transform: translate(-50%, -34px) } 25% { transform: translate(-50%, 16px) } 100% { transform: translate(-50%, -70px) rotate(-3deg); opacity: .75 } }
+
+/* Every function of the compiler, and the one that changed. */
+.ripple { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end }
+.ripple h2 { margin-bottom: 20px }
+.ripple .say { padding-right: 24px }
+.time { font-size: 17px; margin-left: calc((100vw / 41) * 29.5 - 50vw); position: relative; padding: 0 0 14px 16px }
+.time strong { display: block; font-size: clamp(56px, 9.4vw, 138px); letter-spacing: -.05em; line-height: .95 }
+.time::before { content: ""; position: absolute; left: 0; bottom: calc(-27px * 3.5); height: calc(100% + 27px * 3.5 - 20px); width: 1.5px; background: linear-gradient(transparent, #fff) }
+.field { grid-column: 1 / -1; position: relative; margin: 0 calc(-1 * var(--side)); height: 486px;
+  background: radial-gradient(circle, #6cc4ff99 2px, transparent 2.6px) 0 0 / calc(100% / 41) calc(100% / 18) }
+.field i { position: absolute; left: calc(100% / 41 * 29.5); top: calc(100% / 18 * 3.5); width: 11px; height: 11px; margin: -5.5px; border-radius: 50%; background: #dff }
+.water .field, .water .field i { background: none }
+.ripple .note { grid-column: 1 / -1; margin-top: 28px }
+
+/* Two executables, by area. */
+.sizes { --r: min(39vw, 300px); display: grid; grid-template-columns: auto 1fr; column-gap: clamp(28px, 6vw, 100px) }
+.sizes h2 { grid-column: 2; max-width: 6em; align-self: end }
+.zig { grid-column: 1; grid-row: 1 / 4; margin-left: calc(var(--side) * -.5); padding: 0 12%; font-size: 17px }
+.sizes strong { font-size: clamp(28px, 3.6vw, 50px) }
+.hello { grid-column: 2; align-self: center; margin: 28px 0 }
+.own { grid-column: 2; display: flex; align-items: center; gap: 20px; align-self: start; font-size: 17px }
+.drop { --r: calc(min(39vw, 300px) / 5.977); flex: none; background: #52e0ff }
+.sizes .note { grid-column: 1 / -1; margin-top: 44px }
+
+/* Each name is as full of water as Agua is ready for it. */
+.shores h2 { font-size: clamp(24px, 2.6vw, 36px); margin-bottom: 20px }
+.shores dl > div { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 28px }
+.shores dt { font-size: clamp(50px, 11.2vw, 164px); font-weight: 800; letter-spacing: -.05em; line-height: 1.08; padding-right: .05em; color: transparent;
+  --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 14' preserveAspectRatio='none'%3E%3Cpath d='M0 7Q60 -5 120 7T240 7V14H0Z' fill='%23dff6ff'/%3E%3C/svg%3E");
+  background: var(--wave) 0 calc(94% - var(--full) * .78) / 240px 14px repeat-x, linear-gradient(#dff6ff, #dff6ff) 0 100% / 100% calc(var(--full) * .86) no-repeat, linear-gradient(#7fd0ff70, #7fd0ff70); background-clip: text; -webkit-background-clip: text; animation: lap 7s linear infinite }
+.shores div:last-child dt { background-size: 0, 0, auto }
+.shores dd { max-width: 23em; font-size: 17px; line-height: 1.45 }
+@keyframes lap { to { background-position: 240px calc(94% - var(--full) * .78), 0 100%, 0 0 } }
+
+footer { margin-top: clamp(120px, 20vh, 200px); padding-bottom: 40px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 32px; font-size: 16px }
 main:not(:has(.mark)) + footer { margin-top: 40px }
-@media (max-width: 860px) { section { grid-template-columns: 1fr } }
 .whole { white-space: nowrap }
+
+@media (max-width: 860px) {
+  .promise { display: block }
+  .contract mark { text-underline-offset: 3px }
+  .contract { margin-top: 36px; margin-right: calc(-1 * var(--side)) }
+  .found { margin: 28px auto 0; --r: min(44vw, 190px) }
+  .found p { font-size: 15px }
+  .ripple { display: block }
+  .time { margin: 44px 0 0 calc((100vw / 18) * 3.5 - var(--side)) }
+  .time::before { bottom: calc(-100vw / 27 * 4.5); height: calc(100% + 100vw / 27 * 4.5 - 14px) }
+  .field { height: calc(100vw / 27 * 41); background-size: calc(100% / 18) calc(100% / 41) }
+  .field i { left: calc(100% / 18 * 3.5); top: calc(100% / 41 * 4.5) }
+  .sizes { display: block }
+  .sizes .zig { --r: 42vw; margin: 36px auto 0 }
+  .own { margin-top: 24px }
+  .drop { --r: calc(42vw / 5.977) }
+  .shores dl > div { display: block; margin-bottom: 22px }
+}
+@media (prefers-reduced-motion: reduce) { .shores dt { animation: none } }

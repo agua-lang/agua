@@ -1,10 +1,10 @@
-// The page is a glass of water: the rim is at its top, the base at its end, and scrolling goes down through it.
+// The page is water: its surface is at the top, its bed at the end, and scrolling goes down through it.
 // Without WebGL 2 the style sheet draws a still version.
 (() => {
 const canvas = document.querySelector('canvas'), gl = canvas.getContext('webgl2', { antialias: false, alpha: false })
 if (!gl) return
 
-const COLUMNS = 160, BUBBLES = 22, RINGS = 6
+const COLUMNS = 160, BUBBLES = 22, RINGS = 6, ORBS = 3, ACROSS = 41, DOWN = 18   // 41 × 18 are the 738 functions of the compiler.
 const vertex = `#version 300 es
 void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0,1);}`
 const fragment = `#version 300 es
@@ -17,11 +17,12 @@ uniform highp sampler2D letters;
 uniform vec4 mark;           // Where the wordmark is: x, y, width, height.
 uniform vec3 bubbles[${BUBBLES}];
 uniform vec4 rings[${RINGS}];
-uniform vec4 glass;          // Margin, wall, base, foot.
+uniform vec4 orbs[${ORBS}];        // Bubbles that hold text: x, y, radius, light.
+uniform vec4 field;          // Where the functions are: x, y, width, height.
+uniform vec2 cells,lit;      // How many there are across and down, and which one changed.
 out vec4 frag;
 float S(float a,float b,float x){return smoothstep(0.,1.,(x-a)/(b-a));}
 float G(float x,float r){x/=r;return exp(-x*x);}
-float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(0.,max(q.x,q.y))-r;}
 float ink(vec2 p,float blur){
  if(mark.z<1.)return 0.;
  vec2 uv=(p-mark.xy)/mark.zw;
@@ -44,29 +45,26 @@ vec3 air(vec2 p){
  return c+vec3(.05)*G(p.x-view.x*.62,view.x*.2);
 }
 vec3 water(vec2 p,float top){
- float d=max(0.,p.y-top)/max(560.,view.y),end=page-glass.w-glass.z;
+ float d=max(0.,p.y-top)/max(560.,view.y),far=max(2600.,page-top-300.),deep=(p.y-top)/far;
  vec3 c=mix(vec3(.06,.62,1.),vec3(.025,.19,.86),S(0.,mark.z>1.?clamp(view.x*.22,85.,215.):80.,p.y-top));
- c=mix(c,vec3(.02,.12,.78),S(.25,1.5,d));
- c=mix(c,vec3(.012,.045,.46),S(1.3,3.6,d));
+ c=mix(c,vec3(.02,.12,.78),S(.03,.22,deep));
+ c=mix(c,vec3(.012,.07,.58),S(.18,.55,deep));
+ c=mix(c,vec3(.008,.035,.34),S(.5,1.,deep));
  vec2 q=p/420.;
  float glow=sin(q.x*1.7+sin(q.y*1.3+time*.21)*1.4+time*.13)*sin(q.y*1.9-time*.17+sin(q.x*1.1)*1.2);
- c+=vec3(.0,.06,.12)*glow*(1.-.4*S(0.,2.,d));
- // Shafts of light, spreading from a lamp above the glass.
+ c+=vec3(.0,.06,.12)*glow*(1.-.75*S(.1,.9,deep));
+ // Shafts of light, spreading from a lamp above the water.
  float a=(p.x-view.x*.6)/(d*.55+.9)/150.;
  float shaft=(.5+.5*sin(a*2.1+time*.23))*(.5+.5*sin(a*3.7-time*.31+1.))+.35*pow(.5+.5*sin(a*7.3+time*.4),3.);
  c+=vec3(.03,.22,.34)*shaft*exp(-d*.8)*S(0.,.12,d)*.72;
- c+=vec3(.10,.55,.6)*threads(p/vec2(190.,140.),time*.45)*(.26*exp(-d*2.6)+.12*exp(-d*.45));
- // The base throws light back up.
- float up=(end-p.y)/230.;
- c+=vec3(.0,.15,.34)*exp(-max(0.,up)*1.7)*(.7+.6*threads(p/vec2(210.,90.),time*.5));
+ c+=vec3(.10,.55,.6)*threads(p/vec2(190.,140.),time*.45)*(.26*exp(-d*2.6)+.12*exp(-d*.45)+.035);
  return c;
 }
 void main(){
  vec2 p=vec2(gl_FragCoord.x,view.y*ratio-gl_FragCoord.y)/ratio;
- vec2 at=p;                  // On the window, for light on the front of the glass.
  p.y+=scroll;
  vec2 s=p;
- float aa=.75/ratio,m=glass.x,w=glass.y,foot=page-glass.w;
+ float aa=.75/ratio;
  float column=clamp(p.x/view.x*${COLUMNS}.-.5,0.,${COLUMNS - 1}.);
  int left=int(column);
  vec2 h=min(mix(surface[left],surface[min(left+1,${COLUMNS - 1})],fract(column)),vec2(text));
@@ -91,7 +89,36 @@ void main(){
     shine+=in_*(.42*S(.62,1.,l)*(.6-.5*v.y)+.9*G(length(v-vec2(-.36,-.42)),.2)-.05);
    }
   }
+  // Large bubbles turn what is behind them around, and are brightest where they turn away.
+  float body=0.,edge=0.,own=0.;
+  for(int i=0;i<${ORBS};i++){
+   vec4 o=orbs[i];if(o.z<=0.)continue;
+   vec2 v=p-o.xy;float l=length(v);if(l>o.z*1.4+20.)continue;
+   float a=atan(v.y,v.x),size=o.z*(1.+.012*sin(a*3.+time*1.3)+.009*sin(a*2.-time*.9)+.006*sin(a*5.+time*1.9));
+   l/=size;v/=size;
+   float in_=S(1.+aa/size,1.-aa/size,l);
+   s=mix(s,o.xy-v*size*(.7+1.6*l*l),in_);
+   body=max(body,in_);own=max(own,in_*o.w);
+   edge+=in_*(.10*l*l+.55*pow(l,9.)*(.62-.38*v.y)+.75*G(l-.90,.028)*S(.55,1.,dot(v/max(l,.01),vec2(-.62,-.78)))+.30*G(l-.93,.03)*S(.7,1.,dot(v/max(l,.01),vec2(.6,.8))));
+   edge+=.10*exp(-max(0.,l-1.)*size/16.)*(1.-in_);
+  }
   vec3 deep=water(s,front)+shine*vec3(.6,.9,1.);
+  deep=mix(deep,deep*.86+vec3(.0,.02,.05),body)+edge*vec3(.45,.85,1.);
+  deep=mix(deep,vec3(.32,.88,1.)+edge*.5,own);
+  // The functions hang in the water, so a ring that passes moves them.
+  if(field.w>0.&&p.y>field.y-20.&&p.y<field.y+field.w+20.){
+   vec2 f=s+vec2(sin(s.y*.013+time*.7),sin(s.x*.011-time*.6))*vec2(5.,8.);
+   vec2 g=(f-field.xy)/field.zw*cells,cell=floor(g);
+   if(cell.x>=0.&&cell.y>=0.&&cell.x<cells.x&&cell.y<cells.y){
+    vec2 v=(fract(g)-.5)*field.zw/cells;float l=length(v);
+    bool one=cell==lit;
+    float flick=.5+.5*sin(cell.x*12.9+cell.y*78.2+time*.8);
+    deep+=vec3(.20,.50,.62)*(.45+.55*flick)*S(1.9+flick+aa,1.9+flick-aa,l)*(one?0.:1.);
+    if(one)deep=mix(deep,vec3(.75,1.,1.),S(5.5+aa,5.5-aa,l));
+   }
+   vec2 v=f-field.xy-(lit+.5)*field.zw/cells;
+   deep+=vec3(.05,.42,.6)*exp(-length(v)/22.)*(.8+.2*sin(time*2.));
+  }
   // The top of the water, seen from slightly above.
   float k=clamp((p.y-back)/max(1.,front-back),0.,1.);
   vec3 top=mix(vec3(.42,.95,1.),vec3(.03,.55,1.),k*k*.9);
@@ -104,7 +131,7 @@ void main(){
   c+=vec3(.05,.35,.3)*exp(-max(0.,p.y-front)/16.)*wet;
  }
 
- // The wordmark stands in the middle of the glass, so the water cuts it and bends what is below.
+ // The wordmark stands in the water, which cuts it and bends what is below.
  if(mark.z>1.){
   float cut=mix(back,front,.45);
   float dry=ink(p,0.)*S(aa,-aa,p.y-cut);
@@ -126,43 +153,14 @@ void main(){
   }
  }
 
- // Glass. 'across' goes from the inside of a wall (0) to its outside (1).
- vec2 reach=vec2(view.x*.5-m,4000.);
- float outer=box(vec2(p.x-view.x*.5,p.y-foot+4000.),reach,w*2.+8.);
- float inner=box(vec2(p.x-view.x*.5,p.y-(foot-glass.z)+4000.),reach-vec2(w,0.),w+10.);
- float lip=10.,near=max(0.,-inner);
- c*=1.-vec3(.42,.30,.12)*exp(-near/w)*wet;             // The water darkens where it meets the wall.
- c-=vec3(.10,.07,.03)*exp(-near/(w*.7))*(1.-wet);
- float wall=S(-aa,aa,inner)*S(aa,-aa,outer)*S(lip-aa,lip+aa,p.y);
- if(wall>0.){
-  float across=clamp(inner/max(.01,inner-outer),0.,1.),base=S(foot-glass.z-w,foot-glass.z+w,p.y);
-  // Clear glass shows what is behind it, bent: the water, brighter and shifted.
-  vec3 blue=water(vec2(view.x-p.x*.6,p.y-90.*across),front)*vec3(1.,1.12,1.06)+vec3(.02,.13,.12);
-  vec3 g=mix(vec3(.86,.91,.97),blue,S(-aa,14.,p.y-front));
-  float lit=threads(vec2(p.x/150.,across*1.6+1.),time*.5);
-  g=mix(g,mix(vec3(.05,.36,.98),vec3(.60,.88,1.),across*across),base*.8);
-  g+=vec3(.25,.6,.6)*lit*base*(1.-across);
-  g=mix(g,vec3(.90,.96,1.),.75*S(.55,1.,across));      // The edge turns away and mirrors the room.
-  g=mix(g,vec3(.02,.10,.42),.55*G(inner,1.1)+.35*G(outer,1.));
-  g+=.5*G(across-.3,.07)*(.6+.4*sin(p.y*.004+p.x*.004));
-  c=mix(c,g,wall);
- }
- // The tabletop, with the shadow of the glass and the light it focuses.
- float out_=S(-aa,aa,outer);
- if(out_>0.){
-  float y=(p.y-foot)/max(1.,glass.w),ground=S(foot-60.,foot,p.y);
-  vec3 t=mix(vec3(.87,.925,.985),vec3(.95,.975,1.),ground*S(0.,1.,y));
-  t-=vec3(.34,.22,.06)*exp(-max(0.,outer)/(glass.w*.3))*ground;
-  float f=y-.45-.10*sin(p.x*.006+time*.3)-.04*sin(p.x*.017-time*.5);
-  t+=vec3(.0,.30,.45)*G(f,.13)*ground*.6+vec3(.3)*G(f-.03,.035)*ground;
-  c=mix(c,t,out_);
- }
- // The rim: its far edge, then its near one.
- if(p.y<40.){
-  float inside=S(m,m+w,p.x)*S(view.x-m,view.x-m-w,p.x);
-  c=mix(c,vec3(.86,.92,.985),S(lip+aa,lip-aa,p.y));
-  c=mix(c,vec3(.24,.36,.62),.5*G(p.y-lip,.9)*S(m,m+w,p.x)*S(view.x-m,view.x-m-w,p.x));
-  c=mix(c,vec3(1.),.8*G(p.y-lip-3.5,2.)*inside);
+ // The bed, where the last light plays.
+ float bed=page-min(150.,view.y*.2)-26.*sin(p.x*.0042+1.)-9.*sin(p.x*.0131);
+ if(mark.z>1.&&p.y>bed-60.){
+  float y=p.y-bed;
+  vec3 sand=mix(vec3(.05,.15,.42),vec3(.012,.035,.16),S(0.,150.,y));
+  sand+=vec3(.10,.38,.55)*threads(vec2(p.x/150.,y/46.),time*.4)*.5*exp(-max(0.,y)/90.);
+  sand+=vec3(.006,.018,.04)*sin(y*.32+sin(p.x*.012)*5.+p.x*.01);
+  c=mix(c,sand,S(-14.,10.,y));
  }
  float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
  frag=vec4(clamp(c+(grain-.5)*.01,0.,1.),1.);
@@ -197,7 +195,7 @@ texture(1, gl.LINEAR_MIPMAP_LINEAR)
 const level = document.querySelector('.level'), word = document.querySelector('.mark')
 const text = document.querySelector('.lead') ?? document.querySelector('h1')
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
-let width, height, page, line, room, glass, inked = 0
+let width, height, page, line, room, spring, inked = 0
 let quality = 1.5, slow = 0, last = 0, time = 2, raf = 0, scrolled = scrollY
 let fill = calm.matches ? 0 : 1
 
@@ -208,8 +206,6 @@ function measure() {
   line = level.offsetTop
   room = text.offsetTop - line
   gl.uniform1f(at('text'), text.offsetTop - 12)
-  const style = getComputedStyle(document.documentElement), px = name => parseFloat(style.getPropertyValue(name))
-  glass = [px('--edge'), px('--wall'), px('--base'), px('--foot')]
   const ratio = Math.min(quality, devicePixelRatio)
   canvas.width = Math.round(width * ratio)
   canvas.height = Math.round(height * ratio)
@@ -217,7 +213,18 @@ function measure() {
   gl.uniform2f(at('view'), width, height)
   gl.uniform1f(at('ratio'), canvas.height / height)
   gl.uniform1f(at('page'), page)
-  gl.uniform4f(at('glass'), ...glass)
+  const place = e => { const b = e.getBoundingClientRect(); return [b.left, b.top + scrollY, b.width, b.height] }
+  const orbs = [...document.querySelectorAll('[data-orb]')].map(e => { const [x, y, w, h] = place(e); return [x + w / 2, y + h / 2, w / 2, Number(e.dataset.orb)] })
+  if (orbs.length) gl.uniform4fv(at('orbs'), orbs.flat())
+  const field = document.querySelector('.field'), source = document.querySelector('[data-spring]')
+  spring = source && place(source)
+  if (field) {
+    const [x, y, w, h] = place(field), [dx, dy, dw] = place(field.firstElementChild), tall = h > w
+    const cells = tall ? [DOWN, ACROSS] : [ACROSS, DOWN]
+    gl.uniform4f(at('field'), x, y, w, h)
+    gl.uniform2f(at('cells'), ...cells)
+    gl.uniform2f(at('lit'), Math.floor((dx + dw / 2 - x) / w * cells[0]), Math.floor((dy + dw / 2 - y) / h * cells[1]))
+  }
   if (!word) return
   const box = word.getBoundingClientRect()
   gl.uniform4f(at('mark'), box.left, box.top + scrollY, box.width, box.height)
@@ -242,14 +249,14 @@ function drawLetters(wide) {
   gl.activeTexture(gl.TEXTURE0)
 }
 
-// The surface is a row of columns that pull on their neighbors, so waves travel and bounce off the walls.
+// The surface is a row of columns that pull on their neighbors, so waves travel and bounce off the sides.
 const lift = new Float32Array(COLUMNS), speed = new Float32Array(COLUMNS), heights = new Float32Array(COLUMNS * 2)
 function push(x, force, reach) {
   if (!width) return   // A page that loads hidden is not measured yet, and one NaN here would stay in the water for good.
   const center = x / width * COLUMNS
   for (let i = 0; i < COLUMNS; i++) speed[i] += force * Math.exp(-(((i - center) / reach) ** 2))
 }
-// Moving the whole glass makes all of it slosh.
+// Scrolling makes all of it slosh.
 function slosh(force) {
   for (let i = 0; i < COLUMNS; i++) speed[i] += force * Math.cos(Math.PI * (i + .5) / COLUMNS)
 }
@@ -294,8 +301,9 @@ function rise(elapsed) {
       if (b.y < scrollY - 60) b.r = 0
       if (!b.r) b.wait = Math.random() * 6
     } else if ((b.wait -= elapsed) < 0) {
-      const inside = glass[0] + glass[1] * 2, from = Math.min(scrollY + height + 20, page - glass[2] - glass[3] - 12)
-      release(b, inside + Math.random() * (width - 2 * inside), from, 1.5 + Math.random() ** 3 * 9)
+      // Some leak out of the line with the mistake.
+      if (i < 9 && spring && spring[1] > scrollY && spring[1] < scrollY + height) release(b, spring[0] + Math.random() * 12, spring[1] + 14, 2 + Math.random() * 5)
+      else release(b, Math.random() * width, Math.min(scrollY + height + 20, page - 90), 1.5 + Math.random() ** 3 * 9)
     }
     spots.set([b.x, b.y, b.r], i * 3)
   })
@@ -376,6 +384,8 @@ addEventListener('pointerdown', e => {
   const spare = bubbles.filter(b => !b.r).slice(0, 5)
   for (const b of spare) release(b, x + (Math.random() - .5) * 50, y + Math.random() * 40, 2 + Math.random() * 7)
 }, { passive: true })
+// Other parts of the page can touch the water too.
+addEventListener('ring', e => calm.matches || ring(e.detail.x, e.detail.y, e.detail.strength))
 addEventListener('scroll', () => calm.matches && draw(), { passive: true })
 document.addEventListener('visibilitychange', start)
 calm.addEventListener('change', start)

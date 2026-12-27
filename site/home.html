@@ -4,23 +4,78 @@
 <p>Agua is pure and compiled, and its compiler is written in Agua. Install it with <a href="https://mise.jdx.dev">mise</a>:</p>
 <pre tabindex="0">mise use -g github:agua-lang/agua</pre>
 </div>
-<section>
-<h2>Promises are proved</h2>
-<p>A function’s signature says what it needs, how it can fail and what it promises. <code>agua prove</code> shows that the promise holds for every input. Where a proof is out of reach, <code>agua test</code> hunts for an input that breaks it.</p>
+
+<section class="promise">
+<h2>A broken promise floats&nbsp;up</h2>
+<p class="say">This function promises to take exactly <code>amount</code> and to leave no account below zero. One line lets a little too much through. Nobody wrote a test for it.</p>
+<pre class="contract" tabindex="0"><b>struct</b> Account { owner: Str, balance: Int }
+  <b>where</b> balance &gt;= 0
+
+<b>fn</b> withdraw(account: Account, amount: Int) -&gt; Account
+  <b>fails</b> BankError
+  <b>requires</b> amount &gt; 0
+  <b>ensures</b> result.balance == account.balance - amount
+{
+  <mark>if amount &gt; account.balance + 1 {<i data-spring></i></mark>
+    fail Overdrawn(amount - account.balance)
+  }
+  Account {
+    ..account,
+    balance: account.balance - amount,
+  }
+}</pre>
+<div class="orb found" data-orb="0"><p>agua test finds</p>
+<pre>withdraw(
+  Account { owner: "", balance: 0 },
+  1)</pre>
+<p><code>Account</code> broke<br><code>where balance &gt;= 0</code></p></div>
+<p class="after">Take out the <code>+ 1</code>, and <code>agua prove</code> shows that no input can break it any more.</p>
 </section>
-<section>
-<h2>Edits flow into the running program</h2>
-<p>Change the code and the program carries on with its state, even when a type changes. An edit with a mistake is never loaded.</p>
+
+<section class="stream">
+<div class="pin">
+<h2>Edit it while it&nbsp;runs</h2>
+<p class="say">A real <code>agua dev</code> session. The program counts liters, and three edits drop in. It never starts again, not even when its type changes.</p>
+<ol class="current">
+<li>1 liters</li><li>2 liters</li><li>3 liters</li><li>4 liters</li><li>5 liters</li>
+<li class="edit"><pre>"${tank.liters} <b>L of water</b>"</pre><samp>loaded  show</samp></li>
+<li>6 L of water</li><li>7 L of water</li><li>8 L of water</li><li>9 L of water</li>
+<li class="edit"><pre>struct Tank {
+  liters: Int,
+  <b>notes: List&lt;Str&gt;</b>
+}</pre><samp>loaded  Tank, main</samp></li>
+<li>10 L of water</li><li>11 L of water</li><li>12 L of water</li><li>13 L of water</li>
+<li class="edit refused"><pre>"${tank.liters} L of <b>${name}</b>"</pre><samp>refused  the old code keeps running<br>there is no `name` here</samp></li>
+<li>14 L of water</li><li>15 L of water</li><li>16 L of water</li><li>17 L of water</li><li>18 L of water</li>
+</ol>
+</div>
 </section>
-<section>
-<h2>Builds you don’t wait for</h2>
-<p>Agua writes machine code itself, compiles in parallel and recompiles only what changed. It builds its own compiler in about 50 ms on a <span class="whole">16-core</span> Linux machine.</p>
+
+<section class="ripple">
+<div class="say"><h2>One drop, one&nbsp;ripple</h2>
+<p>These are the 738 functions of Agua’s own compiler. Change the inside of one and only that one is compiled again. The other 737 come out of the cache.</p></div>
+<p class="time"><strong>24&nbsp;ms</strong> from the edit to a new compiler</p>
+<div class="field" role="img" aria-label="738 dots, one for each function. One is lit."><i></i></div>
+<p class="note">With nothing cached it takes 62 ms, and 2 ms when nothing changed. Medians on 16 <span class="whole">x86-64</span> cores.</p>
 </section>
-<section>
-<h2>Programs are a few drops</h2>
-<p>Printing a line takes 4.5 KB, less than the same program written with Zig’s standard library.</p>
+
+<section class="sizes">
+<h2>As small as a&nbsp;drop</h2>
+<pre class="hello" tabindex="0"><b>fn</b> main() <b>needs</b> Console {
+  Console.print("hello, world")
+}</pre>
+<div class="orb zig" data-orb="0"><p><strong>160,288 bytes</strong><br>the same program in Zig, with its standard library</p></div>
+<div class="own"><div class="orb drop" data-orb="1"></div><p><strong>4,486 bytes</strong><br>the whole executable in Agua</p></div>
+<p class="note">Areas are to scale. Linux x86-64, Zig 0.17.1 with <code>ReleaseSmall</code>, stripped and <span class="whole">single-threaded</span>. A Zig program that skips the standard library is smaller still, at 1.7 KB.</p>
 </section>
-<section>
-<h2>One language, many shores</h2>
-<p>Agua runs on Linux and macOS, and this site is Agua running as WebAssembly on Cloudflare. Windows and phones are coming.</p>
+
+<section class="shores">
+<h2>How far the water reaches</h2>
+<dl>
+<div style="--full:100%"><dt>Linux</dt><dd><span class="whole">x86-64</span> and ARM64</dd></div>
+<div style="--full:100%"><dt>macOS</dt><dd>Apple silicon</dd></div>
+<div style="--full:72%"><dt>WebAssembly</dt><dd>It serves this page. <code>agua test</code> and <code>agua dev</code> don’t run there yet.</dd></div>
+<div style="--full:42%"><dt>Windows</dt><dd>Agua writes the executables, but we have only run them under Wine.</dd></div>
+<div style="--full:0%"><dt>Phones</dt><dd>Still dry.</dd></div>
+</dl>
 </section>
