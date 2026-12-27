@@ -89,7 +89,8 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua version` | Prints which release this is, or `dev` |
 
 `FILE` is one `.agua` file, or a folder whose `.agua` files make up one program, with a module in each folder inside it. Native builds use all cores and keep what
-they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to nothing to turn this off.
+they compiled in `~/.cache/agua`. `agua test` and `agua prove` keep results there too, and only repeat what an edit can
+change. Set `AGUA_CACHE` to another folder, or to nothing to turn this off.
 
 The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua
 takes from [Alien](https://github.com/alienlang/alien) and [Blood](https://github.com/anomalyco/blood), and why. The [roadmap](docs/roadmap.md)

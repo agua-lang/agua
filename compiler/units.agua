@@ -167,8 +167,8 @@ fn item_mark(base: Mark, outlines: List<Outline>, i: Int) -> Mark {
   mark_of(reach(outlines, outlines[i].all, Reached { seen: map(), marks: own }).marks)
 }
 
-// The mark of a piece that something asked for.
-fn key_mark(base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, key: Key) -> Mark {
+// The mark of a piece that something asked for. `from` is the item it comes from if that has no name, as a test.
+fn key_mark(base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, key: Key, from: Option<Int>) -> Mark {
   let own = empty_bytes().put_mark(base).push_bytes(1, 1).put_key(key)
   let named = match key {
     FuncKeyOf(name, targs) => for t in targs with out = [name] { type_names(t, out) }
@@ -179,10 +179,9 @@ fn key_mark(base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, ke
     _ => []
   }
   let start = Reached { seen: map(), marks: own }
-  let done = for name in named with r = start {
-    for i in owners.lookup(name).or([]) with r = r {
-      reach(outlines, outlines[i].all, Reached { ..r, marks: r.marks.put_mark(outlines[i].whole) })
-    }
+  let items = for name in named with items = listed(from) { items ++ owners.lookup(name).or([]) }
+  let done = for i in items with r = start {
+    reach(outlines, outlines[i].all, Reached { ..r, marks: r.marks.put_mark(outlines[i].whole) })
   }
   mark_of(done.marks)
 }
@@ -472,6 +471,26 @@ fn read_mark() -> Mark needs Reading {
 // What a build made from the files that `key` stands for. An unchanged program needs nothing else.
 struct Finished { embedded: Map<Str, Mark>, program: Bytes }
 
+// For how many inputs each case held in the last run. A digest of the rest, then a mark and a number for each.
+fn put_held(held: Map<Mark, Int>) -> Bytes {
+  let rest = for mark in held.keys() with b = empty_bytes() { b.put_mark(mark).push_bytes(must(held.lookup(mark)), 8) }
+  empty_bytes().push_bytes(rest.digest(3), 8).push_all(rest)
+}
+
+fn read_held(data: Bytes) -> Map<Mark, Int> {
+  let size = data.byte_count()
+  if size < 8 || (size - 8) % 24 != 0 || data.copy_bytes(8, size).digest(3) != data.number_at(0, 8) {
+    map()
+  } else {
+    provide Reader(data, 8) {
+      for _ in 0..(size - 8) / 24 with held = map() {
+        let mark = read_mark()
+        held.put(mark, Reading.number(8))
+      }
+    }
+  }
+}
+
 // A digest of the rest, the key, the embedded files with their marks, and the program.
 fn put_finished(key: Mark, embedded: Map<Str, Str>, program: Bytes) -> Bytes {
   let names = embedded.keys()
@@ -538,7 +557,7 @@ fn asked_name(key: Key) -> Str {
 // Compiles a piece that something asked for.
 fn asked(w: Whole, key: Key) -> Bytes {
   let item = match key {
-    CaseKey(i, _) => w.cases.or([]).get(i)
+    CaseKey(i, _) => Some(w.cases.or([])[i].item)
     _ => w.items.lookup(asked_name(key))
   }
   let typed = match item {
@@ -550,9 +569,10 @@ fn asked(w: Whole, key: Key) -> Bytes {
 
 // The program, which is empty if it has mistakes or no `main`. `kept` is for the next build, unless the cache will do.
 // `loaded` is what later images of a live program build on.
-struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache>, loaded: Option<Loaded> }
+// `marks` has one for each case of a program that tests.
+struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache>, loaded: Option<Loaded>, marks: List<Mark> }
 
-fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None, loaded: None } }
+fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None, loaded: None, marks: [] } }
 
 struct Wheres { names: Names, wrong: Map<Int, Diag> }
 
@@ -610,10 +630,13 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
   }
 }
 
+// What a program that tests needs to know: how many inputs to try, and what held before.
+struct Testing { runs: Str, held: Map<Mark, Int> }
+
 // `compiler` stands for the compiler itself, since any change to it can change every unit. With `testing`, the program
-// searches for counterexamples instead of running `main`; nothing of that is ever in a cache.
+// searches for counterexamples instead of running `main`.
 fn build_program(
-  items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache, live: Option<Wanted>, testing: Bool,
+  items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache, live: Option<Wanted>, testing: Option<Testing>,
 ) -> Built {
   match declare_all(items, source) {
     Broken(d) => not_built(unread_first(items, source, [d]))
@@ -625,8 +648,9 @@ struct Results { units: List<Kept>, wrong: Map<Int, Diag> }
 
 fn build_declared(
   items: List<Item>, declared: Names, source: Source, target: Str, compiler: Mark, cache: Cache,
-  live: Option<Wanted>, testing: Bool,
+  live: Option<Wanted>, tests: Option<Testing>,
 ) -> Built {
+  let testing = tests != None
   let wheres = check_wheres(items, declared, source)
   let names = wheres.names
   let n = for item in items with n = 0 { if extent(item).start < source.user { n + 1 } else { n } }
@@ -635,7 +659,7 @@ fn build_declared(
     b.put_text(name).put_text(must(source.embedded.lookup(name)))
   }
   let files = mark_of(embedded)
-  let given = empty_bytes().put_mark(compiler).put_text(target).push_bytes(if live == None { 0 } else { 1 }, 1)
+  let given = empty_bytes().put_mark(compiler).put_text(target).push_bytes(if live != None { 1 } else if testing { 2 } else { 0 }, 1)
   let paths = for f in source.files with b = given.put_mark(files) { b.put_text(f.path) }
   let wanted = match live {
     Some(l) => put_wanted(paths, l)
@@ -689,7 +713,7 @@ fn build_declared(
     not_built(unread_first(items, source, wrong))
   } else {
     let before = for i in 0..n with out = [] { out.push(Before { whole: texts[i].whole, provides: provides[i] }) }
-    let edited = if alike && live == None { same_order(cache, texts, results.units) } else { None }
+    let edited = if alike && live == None && !testing { same_order(cache, texts, results.units) } else { None }
     let numbers = numbers_of(items, n)
     let renewing = match live {
       Some(l) => if l.live.heads == shape { live } else { Some(Wanted { ..l, live: renewed(l.live, shape, must(marking), names) }) }
@@ -703,35 +727,47 @@ fn build_declared(
       Some(units) => {
         let program = link(placed_again(w, cache, units), cache.targets, target)
         let kept = if plan.todo == [] { None } else { Some(Cache { ..cache, items: before, kept: units }) }
-        Built { program, diags: [], kept, loaded: None }
+        Built { program, diags: [], kept, loaded: None, marks: [] }
       }
       None => {
-        let all = gather_all(w, plan, results.units, numbers, ask)
+        let roots = if testing { case_roots(w) } else { [EntryKey] ++ ask.roots }
+        let first = gather_all(w, plan, results.units, numbers, ask.services, roots)
+        // What each case runs has to be known before the program that runs them can be put together.
+        let judged = for t in listed(tests) with all = [] { all ++ judge(w, first, items, numbers, t, given) }
+        let cases = for j in judged with cases = [] { cases.push(j.case) }
+        let all = if testing {
+          gather_all(Whole { ..w, cases: Some(cases) }, Plan { ..plan, todo: [] }, first.units, numbers, ask.services, [EntryKey])
+        } else {
+          first
+        }
         let image = match live {
           Some(l) => live_image(must(renewing), all, ask, target, must(marking), numbers, names, seen_in(source, items, texts))
           None => Image { program: link(all.placed, all.targets, target), loaded: None }
         }
         let program = image.program
         let loaded = image.loaded
-        if all.fresh || !alike {
-          let used = used_units(all)
-          let order = put_order(all, used)
+        let marks = for j in judged with marks = [] { marks.push(j.mark) }
+        if first.fresh || all.fresh || !alike {
+          let used = used_units(if testing { Gathered { ..all, placed: first.placed ++ all.placed } } else { all })
+          let order = if testing { empty_bytes() } else { put_order(all, used) }
           let kept = Cache { compiler, heads, base, items: before, kept: units_of(all, used), order, targets: all.targets }
-          Built { program, diags: [], kept: Some(kept), loaded }
+          Built { program, diags: [], kept: Some(kept), loaded, marks }
         } else {
-          Built { program, diags: [], kept: None, loaded }
+          Built { program, diags: [], kept: None, loaded, marks }
         }
       }
     }
   }
 }
 
-fn gather_all(w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>, ask: Ask) -> Gathered {
+fn gather_all(
+  w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>, services: Map<Str, Int>, roots: List<Key>,
+) -> Gathered {
   let pieces = for i in 0..units.len() with all = map() { with_pieces(all, units[i].unit, i) }
   let start = Gathered {
     ids: map(), names: [], placed: [], targets: empty_bytes(), units, pieces, fresh: plan.todo != [],
   }
-  let asked = for key in [EntryKey] ++ ask.roots with g = start {
+  let asked = for key in roots with g = start {
     let name = empty_bytes().put_key(key)
     let digest = key_digest(name)
     if g.ids.has(digest) {
@@ -740,7 +776,7 @@ fn gather_all(w: Whole, plan: Plan, units: List<Kept>, numbers: Map<Str, Int>, a
       Gathered { ..g, ids: g.ids.put(digest, g.names.len()), names: g.names.push(NameAt { data: name, at: 0, digest }) }
     }
   }
-  gather(Asking { w, services: ask.services, numbers, marking: plan.marking, spare: plan.spare }, asked, 0)
+  gather(Asking { w, services, numbers, marking: plan.marking, spare: plan.spare }, asked, 0)
 }
 
 // What to build besides everything `main` needs, and where the globals hold each service.
@@ -786,12 +822,13 @@ fn careful_plan(items: List<Item>, m: Marking, n: Int, cache: Cache) -> Plan {
   }
 }
 
-// The item that declares each function and layer.
+// The item that declares each function, layer and struct.
 fn numbers_of(items: List<Item>, n: Int) -> Map<Str, Int> {
   for i in 0..n with out = map() {
     match items[i] {
       FuncItem(f) => out.put(f.name, i)
       LayerItem(name, _, _, _) => out.put(name.name, i)
+      StructItem(name, _, _, _) => out.put(name.name, i)
       _ => out
     }
   }
@@ -831,7 +868,7 @@ fn gather(a: Asking, g: Gathered, from: Int) -> Gathered {
     }
     let units = parallel for key in round.keys { asked(a.w, key) }
     let coded = for i in 0..units.len() with r = (Round { ..round, fresh: round.fresh || units != [] }) {
-      let origin = a.numbers.lookup(asked_name(round.keys[i])).or(-1)
+      let origin = item_of(a, round.keys[i]).or(-1)
       with_unit(r, Kept { mark: round.marks[i], origin, own: false, unit: whole_unit(units[i]) })
     }
     let known = if coded.constants == [] {
@@ -850,21 +887,35 @@ fn with_unit(r: Round, k: Kept) -> Round {
 }
 
 fn missing(a: Asking, r: Round, key: Key) -> Round {
-  if key == PathsKey {
-    // It has the lines where files start, so it is never kept.
+  if key == PathsKey || key == TestsKey {
+    // These have lines, so they are never kept.
     let unit = whole_unit(put_unit([Made { key, piece: data_piece(a.w, key) }]))
     with_unit(r, Kept { mark: no_mark(), origin: -2, own: false, unit })
   } else if !is_code(key) {
     Round { ..r, constants: r.constants.push(Made { key, piece: data_piece(a.w, key) }), fresh: true }
   } else {
     let mark = match a.marking {
-      Some(m) => key_mark(m.base, m.outlines, m.owners, key)
+      Some(m) => key_mark(m.base, m.outlines, m.owners, key, case_item(a, key))
       None => no_mark()
     }
     match a.spare.lookup(mark) {
-      Some(k) => with_unit(r, Kept { ..k, origin: a.numbers.lookup(asked_name(key)).or(-1), own: false })
+      Some(k) => with_unit(r, Kept { ..k, origin: item_of(a, key).or(-1), own: false })
       None => Round { ..r, keys: r.keys.push(key), marks: r.marks.push(mark) }
     }
+  }
+}
+
+fn case_item(a: Asking, key: Key) -> Option<Int> {
+  match key {
+    CaseKey(i, _) => Some(a.w.cases.or([])[i].at)
+    _ => None
+  }
+}
+
+fn item_of(a: Asking, key: Key) -> Option<Int> {
+  match case_item(a, key) {
+    Some(i) => Some(i)
+    None => a.numbers.lookup(asked_name(key))
   }
 }
 
@@ -929,6 +980,80 @@ struct Counted { numbers: List<Int>, next: Int }
 
 fn units_of(g: Gathered, numbers: List<Int>) -> List<Kept> {
   for i in 0..numbers.len() with out = [] { if numbers[i] < 0 { out } else { out.push(g.units[i]) } }
+}
+
+// ---- What a case depends on ----
+//
+// A case searches with the same inputs each time, so it holds again if nothing it can reach has changed: the code it runs,
+// the types that its inputs are made from, and the numbers and texts in the items that code comes from. The mark of a case
+// covers exactly that. Where the code is in the source does not count, since only a failure shows it.
+
+struct Judged { case: Case, mark: Mark }
+
+fn roots_of(c: Case, i: Int) -> List<Key> {
+  let start = if asks_first(c) { [CaseKey(i, false), CaseKey(i, true)] } else { [CaseKey(i, false)] }
+  for t in c.types with roots = start { roots.push(TypeKey(t)) }
+}
+
+fn case_roots(w: Whole) -> List<Key> {
+  let cases = w.cases.or([])
+  for i in 0..cases.len() with roots = [] { roots ++ roots_of(cases[i], i) }
+}
+
+// The pieces that a case was found to reach so far, their marks, and the items they come from.
+struct Walked { seen: Map<Int, Bool>, marks: Bytes, items: Map<Int, Bool> }
+
+// What the walk needs of each piece: its mark, which has the names it refers to, those pieces, and its item or -1.
+struct Step { mark: Mark, next: List<Int>, item: Int }
+
+fn step_of(g: Gathered, p: Placed, key: Key, numbers: Map<Str, Int>) -> Step {
+  let u = g.units[p.at.unit].unit
+  let entry = u.pieces + 20 * p.at.piece
+  let body = u.bodies + u.data.number_at(entry + 12, 4)
+  let n = u.data.number_at(entry + 4, 4)
+  let named = for t in 0..n with b = empty_bytes().push_bytes(n, 4).push_bytes(p.count, 4) {
+    b.push_bytes(u.data.number_at(u.start + 12 + 12 * u.data.number_at(body + 4 * t, 4), 8), 8)
+  }
+  // The piece with the paths has lines, which only a failure shows.
+  let next = for t in 0..n with next = [] {
+    let id = g.targets.number_at(p.at.targets + 8 * t, 8)
+    if id < 0 || g.names[id].data.byte_at(g.names[id].at) == 13 { next } else { next.push(id) }
+  }
+  let from = match key {
+    WhereKey(TyNamed(name, _)) => name
+    _ => asked_name(key)
+  }
+  Step { mark: mark_of(named.push_all(p.data.copy_bytes(p.refs, p.code + p.size))), next, item: numbers.lookup(from).or(-1) }
+}
+
+fn walk(steps: List<Step>, id: Int, w: Walked) -> Walked {
+  if w.seen.has(id) {
+    w
+  } else {
+    let s = steps[id]
+    let items = if s.item < 0 { w.items } else { w.items.put(s.item, true) }
+    let here = Walked { seen: w.seen.put(id, true), marks: w.marks.put_mark(s.mark), items }
+    for next in s.next with w = here { walk(steps, next, w) }
+  }
+}
+
+// Finds out what each case tries, and whether it is known to hold.
+fn judge(w: Whole, g: Gathered, items: List<Item>, numbers: Map<Str, Int>, t: Testing, given: Bytes) -> List<Judged> {
+  let cases = w.cases.or([])
+  let steps = for i in 0..g.placed.len() with steps = [] { steps.push(step_of(g, g.placed[i], key_of(g.names[i]), numbers)) }
+  parallel for i in 0..cases.len() {
+    let c = cases[i]
+    let start = Walked { seen: map(), marks: given.put_text(t.runs).push_bytes(c.types.len(), 4), items: map().put(c.at, true) }
+    let done = for key in roots_of(c, i) with done = start {
+      walk(steps, must(g.ids.lookup(key_digest(empty_bytes().put_key(key)))), done)
+    }
+    let found = for i in done.items.keys() with all = (Literals { ints: map(), texts: map() }) { with_literals(all, w.source, items[i]) }
+    let ints = found.ints.keys()
+    let texts = found.texts.keys()
+    let counted = for n in ints with b = done.marks.push_bytes(ints.len(), 4) { b.push_bytes(n, 8) }
+    let mark = mark_of(for s in texts with b = counted { b.put_text(s) })
+    Judged { case: Case { ..c, ints, texts, held: t.held.lookup(mark) }, mark }
+  }
 }
 
 // ---- The order of the last build ----
@@ -1035,6 +1160,14 @@ test "a cache survives being written and read, unless it is damaged" {
   assert read_cache(data, Mark { a: 7, b: 9 }) == no_cache()
   assert read_cache(data.set_bytes(data.byte_count() - 1, 0, 1), c.compiler) == no_cache()
   assert read_cache(empty_bytes().push_text("short"), c.compiler) == no_cache()
+}
+
+test "what held survives being written and read, unless it is damaged" {
+  let held = map().put(Mark { a: 1, b: -2 }, 500).put(no_mark(), 1)
+  let data = put_held(held)
+  assert read_held(data) == held && read_held(put_held(map())) == map()
+  assert read_held(data.set_bytes(data.byte_count() - 1, 1, 1)) == map()
+  assert read_held(empty_bytes()) == map() && read_held(empty_bytes().push_text("damaged!!")) == map()
 }
 
 test "a finished program is found by its key, unless it is damaged" {

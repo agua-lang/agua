@@ -79,6 +79,8 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 - Anything new that a unit's code depends on belongs in its mark in `compiler/units.agua`, and in `heads` or `base` there if
   it can change without the item's own text. When a build looks stale,
   compare it with one made with `AGUA_CACHE=`, which turns the cache off.
+- `agua test` and `agua prove` reuse results. What a search depends on belongs in the mark that `judge` in `compiler/units.agua` makes,
+  and what a proof depends on in `relied_on` in `compiler/prove.agua`.
 - Holding a second reference to a value makes its next edit copy it. Look there first when the compiler gets slow.
 - Start commit titles with `feat:`, `fix:`, `perf:`, `docs:`, `test:`, `ci:`, `refactor:` or `chore:`. Never flag a
   change as breaking, neither with `!` nor with `BREAKING CHANGE`: Agua is below 1.0, where anything may change.

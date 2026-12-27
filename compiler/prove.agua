@@ -1287,22 +1287,24 @@ fn prove_test(whole: Program, text: Str, t: TTest) -> Verdict {
   }
 }
 
-enum Claim { ClaimFunction(Str, TFunc), ClaimTest(TTest) }
+enum Promise { FunctionPromise(Str, TFunc), TestPromise(TTest) }
+// `at` is the number of the item.
+struct Claim { promise: Promise, at: Int }
 
 // Every function of the program itself that promises something, and every test that takes inputs, in the order of the text.
 fn claims(items: List<Item>, whole: Program, source: Source) -> List<Claim> {
   let tests = for t in whole.tests with tests = map() { tests.put(t.span.start, t) }
-  for item in items with out = [] {
-    match item {
+  for i in 0..items.len() with out = [] {
+    match items[i] {
       FuncItem(f) => {
         match whole.funcs.lookup(f.name) {
-          Some(typed) => if is_own(source, f.span.start) && (typed.post != [] || has_promise(typed.body, whole)) { out.push(ClaimFunction(f.name, typed)) } else { out }
+          Some(typed) => if is_own(source, f.span.start) && (typed.post != [] || has_promise(typed.body, whole)) { out.push(Claim { promise: FunctionPromise(f.name, typed), at: i }) } else { out }
           None => out
         }
       }
       TestItem(n, _, _) => {
         match tests.lookup(n.span.start) {
-          Some(t) => if t.params == [] || !is_own(source, n.span.start) { out } else { out.push(ClaimTest(t)) }
+          Some(t) => if t.params == [] || !is_own(source, n.span.start) { out } else { out.push(Claim { promise: TestPromise(t), at: i }) }
           None => out
         }
       }
@@ -1311,14 +1313,158 @@ fn claims(items: List<Item>, whole: Program, source: Source) -> List<Claim> {
   }
 }
 
-fn prove_all(items: List<Item>, whole: Program, source: Source) -> List<Verdict> {
-  let all = claims(items, whole, source)
-  parallel for c in all {
-    match c {
-      ClaimFunction(name, f) => prove_function(whole, source.text, name, f)
-      ClaimTest(t) => prove_test(whole, source.text, t)
+// ---- What a verdict relies on ----
+//
+// A verdict stays the same as long as the text of the claim does, and that of everything its code names, directly or through
+// something else. The names come from the typed tree, so a variable that is called like a function does not count.
+
+fn in_type(t: Ty, out: Map<Str, Bool>) -> Map<Str, Bool> { for name in type_names(t, []) with out = out { out.put(name, true) } }
+
+fn in_code(e: TExpr, vars: List<Option<Ty>>, out: Map<Str, Bool>) -> Map<Str, Bool> {
+  let typed = in_type(resolve(vars, e.ty), out)
+  let here = match e.kind {
+    KCall(name, targs, _) => for t in targs with out = typed.put(name, true) { in_type(resolve(vars, t), out) }
+    KOp(name, _, _) => typed.put(name, true)
+    KProvide(name, _, _) => typed.put(name, true)
+    KLayerState(name, _) => typed.put(name, true)
+    _ => typed
+  }
+  for c in children(e) with out = here { in_code(c, vars, out) }
+}
+
+fn in_sig(sig: Sig, out: Map<Str, Bool>) -> Map<Str, Bool> {
+  let used = for name in sig.uses with out = out { out.put(name, true) }
+  for t in types_of(sig.params).push(sig.ret) ++ listed(sig.failure) with out = used { in_type(t, out) }
+}
+
+// The names in an item. Those in the operations of a layer do not matter, since the prover does not follow them.
+fn named_by(item: Item, whole: Program) -> List<Str> {
+  let names = match item {
+    FuncItem(f) => {
+      let typed = must(whole.funcs.lookup(f.name))
+      for e in typed.pre ++ typed.post ++ [typed.body] with out = in_sig(typed.sig, map()) { in_code(e, typed.vars, out) }
+    }
+    StructItem(n, _, _, _) => in_declaration(must(whole.types.lookup(n.name)))
+    EnumItem(n, _, _) => in_declaration(must(whole.types.lookup(n.name)))
+    ServiceItem(n, _) => for op in must(whole.services.lookup(n.name)) with out = map() { in_sig(op.sig, out) }
+    LayerItem(n, _, _, _) => {
+      let l = must(whole.layers.lookup(n.name))
+      for t in types_of(l.state) with out = map().put(l.implements, true) { in_type(t, out) }
+    }
+    TestItem(n, _, _) => {
+      for t in whole.tests with out = map() {
+        if t.span.start != n.span.start { out } else { for i in t.params with out = in_code(t.body, t.vars, out) { in_type(i.ty, out) } }
+      }
     }
   }
+  names.keys()
+}
+
+fn in_declaration(decl: TypeDecl) -> Map<Str, Bool> {
+  let fields = for v in decl.variants with out = map() { for t in v.fields with out = out { in_type(t, out) } }
+  for i in listed(decl.invariant) with out = fields { in_code(i.cond, i.vars, out) }
+}
+
+// `named` and `texts` are the names in each item and the mark of its text.
+struct Reliance { owners: Map<Str, List<Int>>, named: List<List<Str>>, texts: List<TextMarks> }
+
+fn relied_on(all: Reliance, i: Int, so_far: Reached) -> Reached {
+  if so_far.seen.has(i) {
+    so_far
+  } else {
+    let start = so_far.marks.put_mark(all.texts[i].whole).push_bytes(all.named[i].len(), 4)
+    for name in all.named[i] with r = (Reached { seen: so_far.seen.put(i, true), marks: start }) {
+      let named = Reached { ..r, marks: r.marks.put_text(name) }
+      for next in all.owners.lookup(name).or([]) with r = named { relied_on(all, next, r) }
+    }
+  }
+}
+
+// The verdicts, and those to keep for the next time. In these, places count from the start of the claim's item.
+struct Proofs { verdicts: List<Verdict>, kept: Map<Mark, Verdict> }
+
+fn moved_by(v: Verdict, by: Int) -> Verdict {
+  Verdict { ..v, doubts: for d in v.doubts with out = [] { out.push(Doubt { ..d, at: span(d.at.start + by, d.at.end + by) }) } }
+}
+
+// Proves what is not in `known`, which has what an earlier run kept.
+fn prove_all(items: List<Item>, whole: Program, source: Source, compiler: Mark, known: Map<Mark, Verdict>) -> Proofs {
+  let n = for item in items with n = 0 { if extent(item).start < source.user { n + 1 } else { n } }
+  let named = parallel for i in 0..n { named_by(items[i], whole) }
+  let texts = parallel for i in 0..n { text_marks(source, items[i]) }
+  let all = Reliance { owners: owners_of(items, n), named, texts }
+  let start = for path in source.embedded.keys() with b = empty_bytes().put_mark(compiler) {
+    b.put_text(path).put_text(must(source.embedded.lookup(path)))
+  }
+  let base = empty_bytes().put_mark(mark_of(start))
+  let claimed = claims(items, whole, source)
+  let marks = parallel for c in claimed { mark_of(relied_on(all, c.at, Reached { seen: map(), marks: base }).marks) }
+  let todo = for i in 0..claimed.len() with todo = [] { if known.has(marks[i]) { todo } else { todo.push(i) } }
+  let proved = parallel for i in todo {
+    match claimed[i].promise {
+      FunctionPromise(name, f) => prove_function(whole, source.text, name, f)
+      TestPromise(t) => prove_test(whole, source.text, t)
+    }
+  }
+  let new = for k in 0..todo.len() with new = map() { new.put(todo[k], proved[k]) }
+  let verdicts = for i in 0..claimed.len() with verdicts = [] {
+    verdicts.push(match known.lookup(marks[i]) {
+      Some(v) => moved_by(v, extent(items[claimed[i].at]).start)
+      None => must(new.lookup(i))
+    })
+  }
+  let kept = for i in 0..claimed.len() with kept = map() {
+    let at = extent(items[claimed[i].at])
+    let inside = for d in verdicts[i].doubts with inside = true { inside && d.at.start >= at.start && d.at.end <= at.end }
+    if inside { kept.put(marks[i], moved_by(verdicts[i], 0 - at.start)) } else { kept }
+  }
+  Proofs { verdicts, kept }
+}
+
+// A digest of the rest, how many verdicts there are, and for each its mark, name, problem and doubts.
+fn put_verdicts(all: Map<Mark, Verdict>) -> Bytes {
+  let marks = all.keys()
+  let rest = for mark in marks with b = empty_bytes().push_bytes(marks.len(), 4) {
+    let v = must(all.lookup(mark))
+    for d in v.doubts with b = b.put_mark(mark).put_text(v.name).put_text(v.problem).push_bytes(v.doubts.len(), 4) {
+      let start = b.put_text(d.text).push_bytes(d.at.start, 4).push_bytes(d.at.end, 4).push_bytes(if d.promised { 1 } else { 0 }, 1)
+      for t in d.trail with b = start.push_bytes(d.trail.len(), 4) { b.put_text(t) }
+    }
+  }
+  empty_bytes().push_bytes(rest.digest(3), 8).push_all(rest)
+}
+
+fn read_verdicts(data: Bytes) -> Map<Mark, Verdict> {
+  let size = data.byte_count()
+  if size < 12 || data.copy_bytes(8, size).digest(3) != data.number_at(0, 8) {
+    map()
+  } else {
+    provide Reader(data, 8) {
+      for _ in 0..Reading.number(4) with all = map() {
+        let mark = read_mark()
+        let name = Reading.text()
+        let problem = Reading.text()
+        let doubts = for _ in 0..Reading.number(4) with doubts = [] {
+          let text = Reading.text()
+          let start = Reading.number(4)
+          let at = span(start, Reading.number(4))
+          let promised = Reading.number(1) == 1
+          doubts.push(Doubt { text, at, promised, trail: for _ in 0..Reading.number(4) with trail = [] { trail.push(Reading.text()) } })
+        }
+        all.put(mark, Verdict { name, doubts, problem })
+      }
+    }
+  }
+}
+
+test "verdicts survive being written and read, unless they are damaged" {
+  let doubt = Doubt { text: "é", at: span(3, 70000), promised: true, trail: ["a", ""] }
+  let v = Verdict { name: "f", doubts: [doubt, Doubt { ..doubt, promised: false, trail: [] }], problem: "" }
+  let all = map().put(Mark { a: 1, b: -2 }, v).put(no_mark(), Verdict { name: "g", doubts: [], problem: "p" })
+  let data = put_verdicts(all)
+  assert read_verdicts(data) == all && read_verdicts(put_verdicts(map())) == map()
+  assert read_verdicts(data.set_bytes(data.byte_count() - 1, 1, 1)) == map()
+  assert read_verdicts(empty_bytes()) == map()
 }
 
 fn show_verdict(v: Verdict, source: Source) -> Str {

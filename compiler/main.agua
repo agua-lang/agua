@@ -267,7 +267,13 @@ fn prove(path: Str) -> Int needs Console, Files, Process fails Str {
   let items = parse_all(source)?
   let checked = check(items, source)
   reject(checked.diags, source)?
-  let verdicts = prove_all(items, checked.program, source)
+  let compiler = this_compiler()
+  let slot = if compiler.b == 0 { "" } else { cache_file(path, "prove").or("") }
+  let old = if slot == "" { empty_bytes() } else { Files.read_bytes("${slot}.proved") catch { _ => empty_bytes() } }
+  let known = read_verdicts(old)
+  let done = prove_all(items, checked.program, source, compiler, known)
+  if slot != "" && done.kept != known { Files.replace("${slot}.proved", put_verdicts(done.kept)) catch { _ => () } }
+  let verdicts = done.verdicts
   for v in verdicts { Console.print(show_verdict(v, source)) }
   let shown = for v in verdicts with n = 0 { if is_shown(v) { n + 1 } else { n } }
   Console.print("${shown} of ${verdicts.len()} proved")
@@ -303,12 +309,17 @@ fn cache_folder() -> Option<Str> needs Process {
   if folder == "" { None } else { Some(folder) }
 }
 
+// The compiler's own bytes say which compiler this is.
+fn this_compiler() -> Mark needs Files, Process {
+  let itself = Files.read_bytes(Process.program()) catch { _ => empty_bytes() }
+  Mark { a: itself.digest(1), b: itself.byte_count() }
+}
+
 // A program that is `locked` only takes gotas that are the ones in its lock file. Those from the registry always have to be.
 fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process fails Str {
   let files = if target == "worker" { with_server(path, read_program(path)?)? } else { read_program(path)? }
-  // The compiler's own bytes say which compiler this is. Without them, or a place to keep it, there is no cache.
-  let itself = Files.read_bytes(Process.program()) catch { _ => empty_bytes() }
-  let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
+  // Without knowing the compiler, or a place to keep it, there is no cache.
+  let compiler = this_compiler()
   let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
   let has_gotas = for f in files with found = false { found || f.gota != None }
   let start = empty_bytes().put_mark(compiler).put_text(target)
@@ -328,7 +339,7 @@ fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Proces
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
       let processor = if target == "worker" { "wasm" } else { target }
-      let built = build_program(items, source, processor, compiler, read_cache(old, compiler), None, false)
+      let built = build_program(items, source, processor, compiler, read_cache(old, compiler), None, None)
       reject(built.diags, source)?
       if built.program == empty_bytes() { fail "${path} has no `fn main()`" }
       if slot != "" {
@@ -428,15 +439,42 @@ fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str
   Files.write_program(out, to_program(file, target, true)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
+// Runs the tests, except for those that held before and cannot turn out differently now. What a failure looks like is never
+// kept, so it is always seen again.
 fn search(file: Str, runs: Str) -> Int needs Files, Process fails Str {
   let source = load(file, true)?
-  let built = build_program(parse_all(source)?, source, Process.platform(), no_mark(), no_cache(), None, true)
+  let compiler = this_compiler()
+  let slot = if compiler.b == 0 { "" } else { cache_file(file, "${Process.platform()} test").or("") }
+  let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
+  let before = if slot == "" { empty_bytes() } else { Files.read_bytes("${slot}.held") catch { _ => empty_bytes() } }
+  let held = read_held(before)
+  let built = build_program(parse_all(source)?, source, Process.platform(), compiler, read_cache(old, compiler), None, Some(Testing { runs, held }))
   reject(built.diags, source)?
-  run_program(built.program, [runs])?
+  let folder = Process.temp_dir()
+  let report = "${folder}/report"
+  let status = run_in(folder, built.program, [runs, report])?
+  // One number for each case: for how many inputs it held, or -1.
+  let counts = (Files.read(report) catch { _ => "" }).split("\n")
+  Files.remove(report) catch { _ => () }
+  Files.remove(folder) catch { _ => () }
+  if slot != "" {
+    match built.kept {
+      Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
+      None => ()
+    }
+    let now = for i in 0..built.marks.len() with now = map() {
+      let count = counts.get(i).or("").parse_int().or(-1)
+      if count > 0 { now.put(built.marks[i], count) } else { now }
+    }
+    if now != held { Files.replace("${slot}.held", put_held(now)) catch { _ => () } }
+  }
+  status
 }
 
-fn run_program(program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str {
-  let folder = Process.temp_dir()
+fn run_program(program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str { run_in(Process.temp_dir(), program, args)? }
+
+// Removes the folder too, unless the program left something in it.
+fn run_in(folder: Str, program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str {
   let exe = "${folder}/program"
   let problem = written(exe, program) catch { e => explain(e) }
   let status = if problem == "" { Process.run([exe] ++ args) } else { 0 }

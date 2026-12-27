@@ -75,7 +75,7 @@ fn compiled(
   let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more, gota: None }) }, true)
   check_lock(without_slash(file), source, false)?
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
-  let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)
+  let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), None)
   reject(built.diags, source)?
   match built.loaded {
     Some(loaded) => if loaded.live.cells > most_cells() {

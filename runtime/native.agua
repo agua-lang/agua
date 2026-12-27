@@ -1875,7 +1875,7 @@ fn rt_live_next_edit(seen: Int) -> Int {
 //
 // What the search keeps, in words: 0 a place in the stack, 1 whether the code to test is running, 2 the message of the last
 // failure, 3 its place, 4 why the last try ended early: 1 a failure, 2 too many steps, 5 the last random number, 6 the
-// case, 7 how many of its inputs exist, 8 and 9 the program's numbers and texts, 10 and 11 how many of both the input already
+// case, 7 how many of its inputs exist, 8 and 9 the numbers and texts of its code, 10 and 11 how many of both the input already
 // has, 12 the tape, 13 how many tries shrinking has left, 14 the stack limit, 15 the address of `rt_attempt`, 16.. and 48..
 // numbers and texts in the input, 80.. the inputs. Using those again makes lookups hit and duplicates appear.
 
@@ -1883,50 +1883,57 @@ fn rt_run_tests(tests: Int, attempt: Int) -> Int {
   let s = rt_alloc(1152)
   for i in 0..144 { rt_store(s + i * 8, 0) }
   rt_store(rt_global(127), s)
-  let texts = tests + 8 + rt_load(tests) * 8
-  let cases = texts + 8 + rt_load(texts) * 8
   rt_store(s + 16, rt_text(0, 0))
   rt_store(s + 24, rt_text(0, 0))
-  rt_store(s + 64, tests)
-  rt_store(s + 72, texts)
   rt_store(s + 112, rt_load(rt_global(0)))
   rt_store(s + 120, attempt)
   let runs = rt_load(rt_load(rt_global(1)) + 16)
   let limit = 0 - rt_parse(runs, rt_c_size(runs, 0), 0)
-  let n = rt_load(cases)
+  let n = rt_load(tests)
   if n == 0 {
     host_Console_print(rt_ptr("nothing to test: write a `test`, or give a function a `requires` or `ensures`"))
     1
   } else {
-    let failed = rt_run_cases(cases + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0)
+    let failed = rt_run_cases(tests + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0, rt_text(0, 0))
     let passed = rt_say(rt_show_int(rt_say(rt_text(0, 0), rt_ptr("\n")), n - failed), rt_ptr(" passed, "))
     host_Console_print(rt_say(rt_show_int(passed, failed), rt_ptr(" failed")))
     if failed == 0 { 0 } else { 1 }
   }
 }
-fn rt_run_cases(c: Int, n: Int, limit: Int, tape: Int, spare: Int, failed: Int) -> Int {
+// The report gets a line for each case: for how many inputs it held, or -1.
+fn rt_run_cases(c: Int, n: Int, limit: Int, tape: Int, spare: Int, failed: Int, report: Int) -> Int {
   if n == 0 {
+    let path = rt_load(rt_load(rt_global(1)) + 24)
+    let _ = rt_save(rt_text(path, rt_c_size(path, 0)), report, 384)
     failed
   } else {
-    let passed = rt_run_case(c, if rt_load(c + 24) == 0 { 1 } else { limit }, tape, spare)
+    let ints = c + 48 + rt_load(c + 24) * 8
+    let texts = ints + 8 + rt_load(ints) * 8
+    let s = rt_load(rt_global(127))
+    rt_store(s + 64, ints)
+    rt_store(s + 72, texts)
+    let most = if rt_load(c + 24) == 0 { 1 } else { limit }
+    let passed = if rt_load(c + 40) == 0 {
+      rt_say_held(c, rt_load(c + 32), most)
+    } else {
+      rt_store(s + 40, 0 - 7046029254386353131)
+      rt_search_case(c, most, tape, spare, 0, 0, 0)
+    }
     rt_flush()
-    rt_run_cases(c + 48 + rt_load(c + 24) * 8, n - 1, limit, tape, spare, if passed { failed } else { failed + 1 })
+    let more = rt_say(rt_show_int(report, passed), rt_ptr("\n"))
+    rt_run_cases(texts + 8 + rt_load(texts) * 8, n - 1, limit, tape, spare, if passed < 0 { failed + 1 } else { failed }, more)
   }
 }
 
-fn rt_run_case(c: Int, limit: Int, tape: Int, spare: Int) -> Bool {
-  rt_store(rt_load(rt_global(127)) + 40, 0 - 7046029254386353131)
-  rt_search_case(c, limit, tape, spare, 0, 0, 0)
-}
 // Gives up on a `requires` that almost nothing meets, and on a function that keeps running out of steps.
-fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries: Int, steps: Int) -> Bool {
+fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries: Int, steps: Int) -> Int {
   if passed < limit && tries < limit * 20 && steps < 400000000 {
     rt_store(tape + 16, 0)
     let out = rt_try(c, tape)
     if out == 1 {
       if rt_load(c + 24) > 0 { rt_shrink(c, tape, spare) }
       rt_report(c)
-      false
+      -1
     } else {
       let took = rt_most_steps(c) - rt_load(rt_global(126))
       rt_search_case(c, limit, tape, spare, if out == 0 { passed + 1 } else { passed }, tries + 1, steps + took)
@@ -1934,17 +1941,20 @@ fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries:
   } else if passed == 0 {
     let all = rt_ptr("none of the inputs tried could be checked: they broke `requires`, returned a failure or ran too long")
     rt_say_failed(c, if rt_load(c + 24) == 0 { rt_ptr("ran too long") } else { all }, rt_place(rt_load(c + 8)))
-    false
+    -1
   } else {
-    let named = rt_say(rt_say(rt_text(0, 0), rt_ptr("ok    ")), rt_load(c))
-    if rt_load(c + 24) == 0 {
-      host_Console_print(named)
-    } else {
-      let held = rt_say(rt_show_int(rt_say(named, rt_ptr(": held for ")), passed), rt_ptr(" inputs"))
-      host_Console_print(if passed < limit { rt_say(held, rt_ptr(" (few inputs got that far)")) } else { held })
-    }
-    true
+    rt_say_held(c, passed, limit)
   }
+}
+fn rt_say_held(c: Int, passed: Int, limit: Int) -> Int {
+  let named = rt_say(rt_say(rt_text(0, 0), rt_ptr("ok    ")), rt_load(c))
+  if rt_load(c + 24) == 0 {
+    host_Console_print(named)
+  } else {
+    let held = rt_say(rt_show_int(rt_say(named, rt_ptr(": held for ")), passed), rt_ptr(" inputs"))
+    host_Console_print(if passed < limit { rt_say(held, rt_ptr(" (few inputs got that far)")) } else { held })
+  }
+  passed
 }
 fn rt_most_steps(c: Int) -> Int { if rt_load(c + 24) == 0 { 2000000000 } else { 2000000 } }
 

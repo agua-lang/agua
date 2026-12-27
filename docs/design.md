@@ -47,8 +47,8 @@ that shows it.
 
 An input is built from a tape of random choices. To shrink a failure, the search deletes and lowers choices on the tape
 and rebuilds the input, so one shrinker handles every type. It prefers small values, repeats values within an input so
-lookups succeed, and tries numbers and texts that appear in the program, which reaches branches such as
-`if amount == 4242`. It uses a fixed seed, so results repeat.
+lookups succeed, and tries numbers and texts from the code that the tested function can reach, which finds branches such as
+`if amount == 4242`. It uses a fixed seed, so results repeat. An edit elsewhere does not change what is tried.
 
 A run counts only if it reaches the `ensures`. Inputs that break `requires` or end in a failure do not count, and a
 contract no input could reach is reported as failing.
@@ -76,6 +76,20 @@ Units found in the cache are neither checked nor compiled. The rest are compiled
 all of them together, so a cached build writes the same bytes as one from scratch. There is one cache file for each
 program and target, and one with the finished program, in `~/.cache/agua` or the folder in `AGUA_CACHE`. `AGUA_CACHE=`
 turns the cache off.
+
+## How results are cached
+
+`agua test` and `agua prove` print the same with the cache as without it. They only leave out work that cannot turn out
+differently.
+
+- **A test or contract that held** is not searched again while the machine code it can reach stays the same, with the types
+  of its inputs and the numbers and texts it tries. A changed comment or a moved function changes none of that. A failure
+  is never kept, so its counterexample always comes from a new run.
+- **A verdict of `agua prove`** counts as long as the text of the function stays the same, and that of every function, type
+  and service it relies on. Unlike for units, the names come from the checked program, so a variable that is called like a
+  function does not count.
+
+The marks of units do not work here. They only cover what other items declare, while a result also depends on their bodies.
 
 ## How `parallel for` runs
 

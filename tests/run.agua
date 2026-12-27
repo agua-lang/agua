@@ -424,7 +424,8 @@ fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
 
 struct Edit { from: Str, to: Str }
 
-// After every edit, a build that uses what earlier builds left must give the same program as one that starts over.
+// After every edit, a build that uses what earlier builds left must give the same program as one that starts over, and
+// `agua test` and `agua prove` must say the same.
 fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
   let edits = [
     Edit { from: "", to: "" },
@@ -437,6 +438,10 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
     Edit { from: "short by", to: "lacks" },
     Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
     Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
+    // Only a function that `transfer` calls is wrong, and the search needs a number that is only there.
+    Edit { from: "balance: account.balance + amount }", to: "balance: account.balance + (if amount == 4242 { 0 } else { amount }) }" },
+    Edit { from: "== 4242", to: "== 4243" },
+    Edit { from: "(if amount == 4243 { 0 } else { amount })", to: "amount" },
   ]
   let file = "${under.folder}/program.agua"
   let mine = "${under.folder}/with-cache"
@@ -451,12 +456,19 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
     let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
     let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
       && Process.run(["cmp", "-s", mine, fresh]) == 0
-    Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
+    let name = "the cache keeps up with: ${e.to.split("\n").join(" ")}"
+    let checked = for verb in ["test", "prove"] with failed = 0 {
+      let ran = agua(under, [verb, file])?
+      failed + verdict("agua ${verb}: ${name}", ran.status < 2 && ran == agua(without, ["AGUA_CACHE=", under.agua, verb, file])?, ran)
+    }
+    Edited { text, failed: s.failed + checked + verdict(name, ok, built) }
   }
   let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
   let built = agua(under, ["build", file, "-o", mine])?
   let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
-  done.failed + verdict("a damaged cache is ignored", ok, built)
+  let tested = agua(under, ["test", file])?
+  let sound = tested == agua(without, ["AGUA_CACHE=", under.agua, "test", file])?
+  done.failed + verdict("a damaged cache is ignored", ok && sound, built)
 }
 struct Edited { text: Str, failed: Int }
 

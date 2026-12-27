@@ -109,8 +109,9 @@ On one machine this works. Each function, layer and test is checked and compiled
 local cache. An edit compiles again only what it touched, and callers only when a signature changed. The
 [design notes](design.md#how-builds-are-cached) say what a cached unit depends on. Still to build:
 
-- **Cached checks:** `agua check` takes 12 ms for the compiler and does not use the cache yet. A contract's result can be
-  cached too, since the search is deterministic.
+- **Cached checks:** `agua test` and `agua prove` [reuse results](design.md#how-results-are-cached), but `agua check` does not
+  use the cache yet, and neither does the checking that `agua prove` starts with. That is most of the time a proof still
+  takes when nothing changed.
 - **Remote cache:** machines share units by key, so a branch another machine built only needs linking. Keys need a
   cryptographic hash first, because today's digest does not resist someone who looks for collisions.
 - **Remote execution:** a function compiles faster than a network round trip, so only batches of units and searches by

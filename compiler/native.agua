@@ -9,7 +9,7 @@
 // while it runs. `cases` is what to test, if the program is one that tests.
 struct Whole {
   target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool>,
-  cases: Option<List<Item>>,
+  cases: Option<List<Case>>,
 }
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
@@ -407,26 +407,45 @@ fn write_where(w: Whole, t: Ty) needs Machine {
 
 // ---- Tests ----
 
+// Something to test: the item, its number, and the types of its inputs. `ints` and `texts` are numbers and texts in the code
+// that it runs, which random ones would rarely hit. `held` is for how many inputs it held when this same code last ran.
+struct Case { item: Item, at: Int, types: List<Ty>, ints: List<Int>, texts: List<Str>, held: Option<Int> }
+
 // What the search can check: functions that promise something, then tests. A function without effects or type parameters
 // can be called with any input, at any time.
-fn cases_of(items: List<Item>, names: Names, source: Source) -> List<Item> {
-  let functions = for item in items with out = [] {
-    match item {
+fn cases_of(items: List<Item>, names: Names, source: Source) -> List<Case> {
+  let functions = for i in 0..items.len() with out = [] {
+    match items[i] {
       FuncItem(f) => {
         let sig = must(names.sigs.lookup(f.name))
-        let guarded = for t in types_of(sig.params).push(sig.ret) with found = false { found || has_where(names, t) }
+        let types = types_of(sig.params)
+        let guarded = for t in types.push(sig.ret) with found = false { found || has_where(names, t) }
         let promises = f.pre != [] || f.post != [] || guarded
         let alone = sig.uses == [] && sig.tparams == [] && is_own(source, f.span.start)
-        if promises && alone { out.push(item) } else { out }
+        if promises && alone { out.push(new_case(items[i], i, types)) } else { out }
       }
       _ => out
     }
   }
-  for item in items with out = functions {
-    match item {
-      TestItem(n, _, _) => if is_own(source, n.span.start) { out.push(item) } else { out }
+  for i in 0..items.len() with out = functions {
+    match items[i] {
+      TestItem(n, inputs, _) => {
+        // A mistake in these types is reported when the test itself is checked.
+        let typed = typed_names(names_at(names, source, items[i]), inputs, [], n.span) catch { _ => [] }
+        if is_own(source, n.span.start) { out.push(new_case(items[i], i, types_of(typed))) } else { out }
+      }
       _ => out
     }
+  }
+}
+
+fn new_case(item: Item, at: Int, types: List<Ty>) -> Case { Case { item, at, types, ints: [], texts: [], held: None } }
+
+// The check of its `requires`, if it has one.
+fn asks_first(c: Case) -> Bool {
+  match c.item {
+    FuncItem(f) => f.pre != []
+    _ => false
   }
 }
 
@@ -527,10 +546,11 @@ fn write_test_case(w: Whole, t: TTest) needs Machine {
 
 struct Literals { ints: Map<Int, Bool>, texts: Map<Str, Bool> }
 
-// The numbers and texts in the program, which random ones would rarely hit.
-fn literals_of(source: Source) -> Literals {
-  let tokens = lex(source.text.slice(0, source.user), 0) catch { _ => [] }
-  for t in tokens with all = (Literals { ints: map(), texts: map() }) {
+// Adds the numbers and texts in the code of an item.
+fn with_literals(all: Literals, source: Source, item: Item) -> Literals {
+  let at = extent(item)
+  let tokens = lex(source.text.slice(at.start, at.end), 0) catch { _ => [] }
+  for t in tokens with all = all {
     match t.tok {
       TokInt(n) => Literals { ..all, ints: all.ints.put(n, true) }
       TokStr(parts) => for p in parts with all = all {
@@ -544,33 +564,27 @@ fn literals_of(source: Source) -> Literals {
   }
 }
 
-// In words: how many numbers there are and the numbers, the same for texts, then the cases. Each of those has its name, its
-// place, whether it is a contract, how many inputs it takes, the check of its `requires` or 0, the code that runs it, and
-// the types of its inputs.
+// In words: how many cases there are, then the cases. Each of those has its name, its place, whether it is a contract, how
+// many inputs it takes, the check of its `requires` or 0, the code that runs it, the types of its inputs, how many numbers
+// to try and the numbers, and the same for texts. One that is known to hold has no code and no types, and for how many
+// inputs it held is where the check would be.
 fn tests_piece(w: Whole) -> Piece {
-  let all = literals_of(w.source)
-  let ints = all.ints.keys()
-  let texts = all.texts.keys()
   let cases = w.cases.or([])
-  let numbered = for n in ints with p = word(no_data(), ints.len()) { word(p, n) }
-  let worded = for s in texts with p = word(numbered, texts.len()) { pointer(p, TextKey(s), 0) }
-  for i in 0..cases.len() with p = word(worded, cases.len()) {
-    match cases[i] {
-      FuncItem(f) => {
-        let head = case_head(w, p, f.name, f.span.start, true, f.params.len())
-        let asked = if f.pre == [] { word(head, 0) } else { pointer(head, CaseKey(i, true), 0) }
-        let types = types_of(must(w.names.sigs.lookup(f.name)).params)
-        for t in types with p = pointer(asked, CaseKey(i, false), 0) { pointer(p, TypeKey(t), 0) }
-      }
-      TestItem(n, inputs, _) => {
-        let head = word(case_head(w, p, n.name, n.span.start, false, inputs.len()), 0)
-        let types = match check_alone(w.names, w.source, cases[i]) {
-          TypedTest(t) => for input in t.params with out = [] { out.push(input.ty) }
-          _ => []
-        }
-        for t in types with p = pointer(head, CaseKey(i, false), 0) { pointer(p, TypeKey(t), 0) }
-      }
+  for i in 0..cases.len() with p = word(no_data(), cases.len()) {
+    let c = cases[i]
+    let head = match c.item {
+      FuncItem(f) => case_head(w, p, f.name, f.span.start, true, c.types.len())
+      TestItem(n, _, _) => case_head(w, p, n.name, n.span.start, false, c.types.len())
       _ => trap("only functions and tests can be tested")
+    }
+    match c.held {
+      Some(inputs) => for _ in 0..c.types.len() + 2 with p = word(word(head, inputs), 0) { word(p, 0) }
+      None => {
+        let asked = if asks_first(c) { pointer(head, CaseKey(i, true), 0) } else { word(head, 0) }
+        let typed = for t in c.types with p = pointer(asked, CaseKey(i, false), 0) { pointer(p, TypeKey(t), 0) }
+        let numbered = for n in c.ints with p = word(typed, c.ints.len()) { word(p, n) }
+        for s in c.texts with p = word(numbered, c.texts.len()) { pointer(p, TextKey(s), 0) }
+      }
     }
   }
 }
@@ -852,7 +866,7 @@ fn origin_of(w: Whole, key: Key) -> Int {
     FuncKeyOf(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     PreKey(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     LayerOpKey(name, _) => line_at(w.source.lines, item_start(w, name))
-    CaseKey(i, _) => line_at(w.source.lines, extent(w.cases.or([])[i]).start)
+    CaseKey(i, _) => line_at(w.source.lines, extent(w.cases.or([])[i].item).start)
     WhereKey(TyNamed(name, _)) => {
       line_at(w.source.lines, must(must(w.names.types.lookup(name)).invariant).cond.span.start)
     }
