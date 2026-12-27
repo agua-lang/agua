@@ -743,7 +743,7 @@ fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
       Machine.finished()
     }
   } else {
-    provide X64(empty_bytes(), [], [], [], 0, Start) {
+    provide X64(w.live, empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
     }
@@ -863,11 +863,11 @@ fn with_piece(b: Bytes, x: Placed, targets: Bytes, own: Int, places: List<Int>) 
     let to = target + shift_right(how, 8) - 1099511627776
     let at = start + offset
     if width == 0 {
-      out.set_bytes(at, target - own - offset - 4, 4)
+      out.set_bytes(at, to - own - offset - 4, 4)
     } else if width > 0 {
       out.set_bytes(at, to, width)
     } else {
-      a_fill(out, at, width, target - own - offset, to)
+      a_fill(out, at, width, to - own - offset, to)
     }
   }
 }

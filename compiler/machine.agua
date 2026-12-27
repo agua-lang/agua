@@ -29,8 +29,8 @@ enum Key {
   TestsKey, // everything the search for counterexamples starts from
 }
 
-// `width` is 0 for a jump, which counts from its own end, or the size of the address in bytes. ARM64 splits addresses
-// over instructions, in the ways that `a_fill` numbers below zero.
+// `width` is 0 for a distance of 4 bytes, which counts from its own end, or the size of the address in bytes. ARM64 splits
+// both over instructions, in the ways that `a_fill` numbers below zero.
 struct Ref { at: Int, to: Key, add: Int, width: Int }
 struct Piece { bytes: Bytes, refs: List<Ref> }
 
@@ -195,8 +195,9 @@ fn x_apply(code: Bytes, op: Op, by: Operand) -> Bytes {
   }
 }
 
-// `fixes` holds the places of jumps and the labels they go to, one word each.
-layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
+// `fixes` holds the places of jumps and the labels they go to, one word each. With `moves`, the code works at any address,
+// which makes it longer.
+layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
   fn new_label() -> Int {
     become labels = labels.push(-1)
     labels.len() - 1
@@ -239,9 +240,16 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
   fn number(reg: Int, n: Int) { become code = x_number(code, x_reg(reg), n) }
   fn address(reg: Int, of: Key, add: Int) {
     let r = x_reg(reg)
-    if r > 7 { become code = code.push_bytes(65, 1) }
-    become code = code.push_bytes(184 + r % 8, 1).push_bytes(0, 4)
-    become refs = refs.push(Ref { at: code.byte_count() - 4, to: of, add, width: 4 })
+    // A place is a number.
+    let far = moves && of != PlaceKey
+    if far {
+      // lea r, [rip + ..]
+      become code = code.push_bytes(x_rex(r, 0), 1).push_bytes(141, 1).push_bytes(5 + r % 8 * 8, 1).push_bytes(0, 4)
+    } else {
+      if r > 7 { become code = code.push_bytes(65, 1) }
+      become code = code.push_bytes(184 + r % 8, 1).push_bytes(0, 4)
+    }
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: of, add, width: if far { 0 } else { 4 } })
   }
   fn copy(to: Int, from: Int) { become code = x_regs(code, 139, 1, x_reg(to), x_reg(from)) }
   fn load_slot(reg: Int, slot: Int) {
@@ -513,17 +521,23 @@ fn a_system(n: Int) -> Int {
     268 => 53
     318 => 278
     8 => 62 // lseek
+    10 => 226 // mprotect
     271 => 73
     _ => trap("system call ${n} has no number on ARM64")
   }
 }
 
-// Completes an instruction: -1 is a jump, -2 a pair that loads an address, -3 an access to a global and -4 a jump with a
-// condition.
+// Completes an instruction: -1 is a jump, -2 a pair that loads an address, -3 an access to a global, -4 a jump with a
+// condition and -5 a pair that loads a number.
 fn a_fill(code: Bytes, at: Int, width: Int, distance: Int, target: Int) -> Bytes {
   if width == -1 {
     a_merge(code, at, bit_and(distance / 4, 67108863))
   } else if width == -2 {
+    // How many pages away it is, then where in its page.
+    let pages = shift_right(target, 12) - shift_right(target - distance, 12)
+    let high = bit_and(pages, 3) * 536870912 + bit_and(shift_right(pages, 2), 524287) * 32
+    a_merge(a_merge(code, at, high), at + 4, bit_and(target, 4095) * 1024)
+  } else if width == -5 {
     a_merge(a_merge(code, at, bit_and(target, 65535) * 32), at + 4, bit_and(shift_right(target, 16), 65535) * 32)
   } else if width == -3 {
     a_merge(code, at, target / 8 * 1024)
@@ -590,8 +604,14 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
 
   fn number(reg: Int, n: Int) { become code = a_number(code, reg, n) }
   fn address(reg: Int, of: Key, add: Int) {
-    become refs = refs.push(Ref { at: code.byte_count(), to: of, add, width: -2 })
-    become code = a_word(a_word(code, 3531603968 + reg), 4070572032 + reg)
+    // A place is a number: movz reg, ..; movk reg, .., lsl 16. For the rest: adrp reg, ..; add reg, reg, ..
+    let is_number = of == PlaceKey
+    become refs = refs.push(Ref { at: code.byte_count(), to: of, add, width: if is_number { -5 } else { -2 } })
+    become code = if is_number {
+      a_word(a_word(code, 3531603968 + reg), 4070572032 + reg)
+    } else {
+      a_word(a_word(code, 2415919104 + reg), 2432696320 + reg * 33)
+    }
   }
   fn copy(to: Int, from: Int) { become code = a_regs(code, 2852126720, to, 31, from) }
   fn load_slot(reg: Int, slot: Int) {

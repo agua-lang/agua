@@ -968,7 +968,7 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   if Gen.whole().live && !Gen.is_raw() && n <= 8 {
     // Every pass looks for new code, and goes through the function's entry, which may lead there.
     let none = Machine.new_label()
-    Machine.number(0, live_page())
+    Machine.load_global(0, 126)
     Machine.load_at(0, 0, 0)
     Machine.apply(OpCompare, Num(0), None)
     Machine.jump_if(if_equal(), none)

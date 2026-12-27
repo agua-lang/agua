@@ -1,30 +1,27 @@
 // Images of a program that runs while it is edited. See docs/reloading.md.
 //
 // Each edit gives a complete image of the program, next to the older ones in memory. Images only share the globals, which
-// hold the layers in place, and the entries of functions.
-
-// The word that tells the program to look for new images.
-fn live_page() -> Int { 1073676288 }
+// hold the layers in place and the cells that lead to the newest functions.
 
 // ---- What an image builds on ----
 
-// An entry is a jump through an address in a cell. The cells come right after the globals, so that code itself never has
-// to change. `slot` is where the cell is.
-struct Entry { at: Int, slot: Int, key: Bytes }
+// An entry is a cell with the address of the newest code. The cells come right after the globals. Code calls a jump through
+// the cell, and every image has its own jumps. So images do not know where others are, and never have to change.
+struct Entry { cell: Int, key: Bytes }
 
-// `entries` has every entry so far, by the identity of its function, and `cells` says how many there are. `services` has the
-// identities of services, in the order of their places in the globals. `tables` says where images have the operations of
-// each layer, by its identity. `next` is where the next image goes.
+// `entries` has every entry so far, by the identity of its function, and `cells` says how many cells are taken. `services` has the
+// identities of services, in the order of their places in the globals. `tables` has the cells that say where images have
+// the operations of each layer, by its identity.
 //
 // The rest is only right while `heads`, a mark of all declarations, stays the same: `ids` has the identity of each function
 // by the digest of its key, `current` the functions that have one of the entries, and `places` where the services are.
 struct Live {
-  entries: Map<Int, Entry>, cells: Int, services: List<Int>, tables: Map<Int, List<Int>>, next: Int,
+  entries: Map<Int, Entry>, cells: Int, services: List<Int>, tables: Map<Int, List<Int>>,
   heads: Mark, ids: Map<Int, Int>, current: List<Key>, places: Map<Str, Int>,
 }
 
 fn not_live() -> Live {
-  Live { entries: map(), cells: 0, services: [], tables: map(), next: 0, heads: no_mark(), ids: map(), current: [], places: map() }
+  Live { entries: map(), cells: 0, services: [], tables: map(), heads: no_mark(), ids: map(), current: [], places: map() }
 }
 
 // `moved` leads old entries to functions that convert what they get. `run` is a function to run as soon as the image loads.
@@ -393,6 +390,9 @@ fn words_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
 
 struct Entering { live: Live, reached: List<Int>, added: Bytes, changes: Bytes }
 
+// Where a cell is, counted from the globals.
+fn cell_at(cell: Int) -> Int { globals_size() + 8 * cell }
+
 // How many entries there is room for. Memory that no cell uses costs nothing.
 fn most_cells() -> Int { 524288 }
 
@@ -410,8 +410,9 @@ fn put_jump(b: Bytes, target: Str, offset: Int) -> Bytes {
 fn live_image(
   l: Wanted, all: Gathered, ask: Ask, target: Str, m: Marking, numbers: Map<Str, Int>, names: Names, seen: Known,
 ) -> Image {
-  let first = l.live.next == 0
-  let base = if first { image_start() } else { l.live.next }
+  // The first image is a program at a fixed address. The others count from their own start.
+  let first = l.live.cells == 0
+  let base = if first { image_start() } else { 0 }
   // The first image says where its changes are and how many, as the others do in their longer start.
   let start = base + (if first { elf_size() + 16 } else { 80 })
   let at = places_from(all.placed, start)
@@ -425,8 +426,10 @@ fn live_image(
       match key_of(name) {
         LayerOpsKey(title) => {
           let id = name_identity(m, title)
-          let tables = s.live.tables.put(id, s.live.tables.lookup(id).or([]).push(at[i]))
-          Entering { ..s, live: Live { ..s.live, tables } }
+          let cell = s.live.cells
+          let tables = s.live.tables.put(id, s.live.tables.lookup(id).or([]).push(cell))
+          let changes = s.changes.push_bytes(cell_at(cell), 8).push_bytes(at[i] - base, 8)
+          Entering { ..s, live: Live { ..s.live, tables, cells: cell + 1 }, changes }
         }
         _ => s
       }
@@ -441,29 +444,27 @@ fn live_image(
           Some(id) => id
           None => identity(m, key)
         }
-        match s.live.entries.lookup(id) {
-          Some(e) => {
-            Entering { ..s, reached: s.reached.set(i, e.at), changes: s.changes.push_bytes(e.slot, 8).push_bytes(at[i], 8) }
-          }
-          None => {
-            let here = entries_at + s.added.byte_count()
-            let offset = globals_size() + 8 * s.live.cells
-            let slot = globals_start() + offset
-            let entry = Entry { at: here, slot, key: empty_bytes().put_key(key) }
-            let added = s.added.put_jump(target, offset)
-            let live = Live {
-              ..s.live, entries: s.live.entries.put(id, entry), cells: s.live.cells + 1, ids: s.live.ids.put(name.digest, id), current: s.live.current.push(key),
-            }
-            Entering { live, reached: s.reached.set(i, here), added, changes: s.changes.push_bytes(slot, 8).push_bytes(at[i], 8) }
-          }
+        let known = s.live.entries.lookup(id)
+        let cell = match known {
+          Some(e) => e.cell
+          None => s.live.cells
         }
+        let live = if known != None {
+          s.live
+        } else {
+          let entries = s.live.entries.put(id, Entry { cell, key: empty_bytes().put_key(key) })
+          Live { ..s.live, entries, cells: cell + 1, ids: s.live.ids.put(name.digest, id), current: s.live.current.push(key) }
+        }
+        let reached = s.reached.set(i, entries_at + s.added.byte_count())
+        let changes = s.changes.push_bytes(cell_at(cell), 8).push_bytes(at[i] - base, 8)
+        Entering { live, reached, added: s.added.put_jump(target, cell_at(cell)), changes }
       }
     }
   }
   let place = fn_places(all, at)
   let changes = for x in l.moved with b = entered.changes {
     match l.live.entries.lookup(x.identity) {
-      Some(e) => b.push_bytes(e.slot, 8).push_bytes(must(place.lookup(x.to)), 8)
+      Some(e) => b.push_bytes(cell_at(e.cell), 8).push_bytes(must(place.lookup(x.to)) - base, 8)
       None => b
     }
   }
@@ -472,10 +473,10 @@ fn live_image(
   let live = entered.live
   let changes_at = entries_at + entered.added.byte_count()
   if first {
-    let head = empty_bytes().push_bytes(changes_at, 8).push_bytes(changes.byte_count() / 16, 8)
+    let head = empty_bytes().push_bytes(changes_at - base, 8).push_bytes(changes.byte_count() / 16, 8)
     let size = globals_size() + 8 * most_cells()
     let program = elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
-    Image { program, loaded: Some(Loaded { live: Live { ..live, next: 33554432 }, marking: m, names, seen }) }
+    Image { program, loaded: Some(Loaded { live: live, marking: m, names, seen }) }
   } else {
     let slots = match l.run {
       Some(f) => for s in must(names.sigs.lookup(f)).uses with b = empty_bytes() { b.push_bytes(must(ask.services.lookup(s)) + 128, 8) }
@@ -486,21 +487,34 @@ fn live_image(
       let state = place_of_name(all, at, TypeKey(TyNamed(x.state, [])))
       let to = must(place.lookup(x.to))
       for old in l.live.tables.lookup(x.identity).or([]) with b = b {
-        b.push_bytes(old, 8).push_bytes(new, 8).push_bytes(state, 8).push_bytes(to, 8).push_bytes(x.had, 8).push_bytes(x.has, 8)
+        b.push_bytes(cell_at(old), 8).push_bytes(new, 8).push_bytes(state, 8).push_bytes(to, 8).push_bytes(x.had, 8).push_bytes(x.has, 8)
       }
     }
     let layers_at = changes_at + changes.byte_count() + slots.byte_count()
-    let size = layers_at + layers.byte_count() - base
+    let own = own_addresses(all, at)
+    let own_at = layers_at + layers.byte_count()
     let run = match l.run {
       Some(f) => must(place.lookup(f))
       None => 0
     }
-    let head = empty_bytes().push_bytes(base, 8).push_bytes(size, 8).push_bytes(changes_at, 8).push_bytes(changes.byte_count() / 16, 8)
+    let head = empty_bytes().push_bytes(own_at + own.byte_count(), 8).push_bytes(changes_at, 8).push_bytes(changes.byte_count() / 16, 8)
     let more = head.push_bytes(run, 8).push_bytes(changes_at + changes.byte_count(), 8).push_bytes(slots.byte_count() / 8, 8)
-    let last = more.push_bytes(layers_at, 8).push_bytes(layers.byte_count() / 48, 8).push_bytes(0, 8)
-    let program = last.push_all(halves.data).push_all(code).push_all(changes).push_all(slots).push_all(layers)
-    let next = (base + size + 65535) / 65536 * 65536
-    Image { program, loaded: Some(Loaded { live: Live { ..live, next }, marking: m, names, seen }) }
+    let last = more.push_bytes(layers_at, 8).push_bytes(layers.byte_count() / 48, 8)
+      .push_bytes(own_at, 8).push_bytes(own.byte_count() / 8, 8)
+    let program = last.push_all(halves.data).push_all(code).push_all(changes).push_all(slots).push_all(layers).push_all(own)
+    Image { program, loaded: Some(Loaded { live, marking: m, names, seen }) }
+  }
+}
+
+// Where constants hold addresses in their own image, which count from its start until the image is loaded.
+fn own_addresses(all: Gathered, at: List<Int>) -> Bytes {
+  for i in 0..at.len() with out = empty_bytes() {
+    let x = all.placed[i]
+    if x.at.is_code {
+      out
+    } else {
+      for r in 0..x.count with out = out { out.push_bytes(at[i] + x.data.number_at(x.refs + 16 * r, 4), 8) }
+    }
   }
 }
 

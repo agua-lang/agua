@@ -70,10 +70,6 @@ struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cac
 fn compiled(
   files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
 ) -> Compiled needs Files fails Str {
-  // Jumps reach 128 MiB on ARM64, and the globals follow the code on x86-64.
-  if wanted.live.next > (if target == "linux-arm64" { 125829120 } else { 1006632960 }) {
-    fail "there is no room for more code; start `agua dev` again"
-  }
   let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", text: more }) }, true)
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)

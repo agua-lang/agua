@@ -10,7 +10,7 @@
 //
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 and 124 scratch,
-// 125 set in a process that helps with a `parallel for`, 126 steps that a test may still take, 127 see "Loading new code"
+// 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input.
 
 // These are single instructions, which the code generator writes in place.
@@ -1563,19 +1563,21 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
 // then sets the first word of a page that it shares with the program. The program looks at that word at each pass of a
 // function that calls itself, and while it waits for input.
 //
-// An image starts with these words: its address, its size, where its changes to entries are and how many, the address of an
-// expression to evaluate or 0, where the services are that it needs and how many, and where the layers are that got another
-// state and how many. A change is an address and the word to put there.
+// An image works at any address, and everything in it counts from its start. It starts with these words: its size, where its
+// changes to entries are and how many, an expression to evaluate or 0, where the services are that it needs and how many,
+// where the layers are that got another state and how many, and where the places are that need the image's address added, and
+// how many. A change is a place in the globals, and what in the image it should point to.
+//
+// Global 126 has the address of the shared page, and 127 of what a live program keeps.
 //
 // What a live program keeps, in words: 0 how many images it loaded, 1 the folder, 2 whether it is evaluating, 3 a place in
 // the stack, 4 the number of the image with the expression.
 
-fn rt_live_page() -> Int { 1073676288 }
-// Where the first image says where its changes are, right after the headers of the file.
-fn rt_live_first() -> Int { 4194536 }
+// The first image is the program itself, and says where its changes are right after the headers of the file.
+fn rt_live_first() -> Int { 4194304 }
 
 fn rt_live_start() {
-  rt_change(rt_load(rt_live_first()), rt_load(rt_live_first() + 8))
+  rt_change(rt_live_first(), rt_live_first() + 232)
   let folder = rt_variable(rt_environment(), rt_ptr("AGUA_LIVE="))
   let s = rt_alloc(48)
   rt_store(s, 0)
@@ -1587,21 +1589,27 @@ fn rt_live_start() {
   let path = rt_live_path(s, rt_ptr("pending"))
   let f = rt_open(path, 2, 0)
   rt_rel(path)
-  let _ = rt_syscall(9, rt_live_page(), 4096, 3, if f < 0 { 50 } else { 17 }, f, 0)
+  let page = rt_syscall(9, 0, 4096, 3, if f < 0 { 34 } else { 1 }, f, 0)
+  if page < 0 { rt_die(rt_ptr("cannot watch for new code")) }
+  rt_store(rt_global(126), page)
 }
 fn rt_live_path(s: Int, name: Int) -> Int {
   let folder = rt_load(s + 8)
   rt_say(rt_say(rt_text(folder + 32, rt_load(folder + 16)), rt_ptr("/")), name)
 }
 
-fn rt_change(changes: Int, n: Int) {
-  for i in 0..n { rt_store(rt_load(changes + i * 16), rt_load(changes + i * 16 + 8)) }
+// Makes the changes of the image at `at`. Two words say where they are and how many.
+fn rt_change(at: Int, words: Int) {
+  let changes = at + rt_load(words)
+  for i in 0..rt_load(words + 8) {
+    rt_store(rt_global(0) + rt_load(changes + i * 16), at + rt_load(changes + i * 16 + 8))
+  }
 }
 
 fn rt_reload() {
   let s = rt_load(rt_global(127))
   if rt_load(s + 16) == 0 && rt_load(rt_global(125)) == 0 {
-    rt_store(rt_live_page(), 0)
+    rt_store(rt_load(rt_global(126)), 0)
     rt_load_images(s)
   }
 }
@@ -1614,19 +1622,25 @@ fn rt_load_images(s: Int) {
   rt_rel(path)
   if f >= 0 {
     let head = rt_alloc(64)
-    let _ = rt_syscall(0, f, head, 16, 0, 0, 0)
-    let at = rt_load(head)
-    let mapped = rt_syscall(9, at, rt_load(head + 8), 5, 18, f, 0)
+    let _ = rt_syscall(0, f, head, 8, 0, 0, 0)
+    let size = rt_load(head)
+    let at = rt_syscall(9, 0, size, 3, 2, f, 0)
     rt_give_back(head, 64)
     rt_close(f)
-    if mapped != at { rt_die(rt_ptr("cannot load the new code")) }
-    rt_store(s, n)
-    rt_change(rt_load(at + 16), rt_load(at + 24))
-    for i in 0..rt_load(at + 64) {
-      let move = rt_load(at + 56) + i * 48
-      for k in 0..896 { rt_move_layers(rt_global(128) + k * 8, move) }
+    if at < 0 { rt_die(rt_ptr("cannot load the new code")) }
+    for i in 0..rt_load(at + 72) {
+      let place = at + rt_load(at + rt_load(at + 64) + i * 8)
+      rt_store(place, at + rt_load(place))
     }
-    if rt_load(at + 32) != 0 { rt_evaluate(s, at, n) }
+    // From here on the image can run, and nothing can write to it.
+    if rt_syscall(10, at, size, 5, 0, 0, 0) < 0 { rt_die(rt_ptr("cannot run the new code")) }
+    rt_store(s, n)
+    rt_change(at, at + 8)
+    for i in 0..rt_load(at + 56) {
+      let move = at + rt_load(at + 48) + i * 48
+      for k in 0..896 { rt_move_layers(rt_global(128) + k * 8, at, move) }
+    }
+    if rt_load(at + 24) != 0 { rt_evaluate(s, at, n) }
     rt_load_images(s)
   }
 }
@@ -1634,14 +1648,14 @@ fn rt_load_images(s: Int) {
 // Puts new layers in place of old ones, from the word at `cell` outwards. The old one stays as it is for the block that
 // provides it. A layer in place is its operations, the layer outside it, then its state.
 //
-// A move, in words: 0 the old operations, 1 the new ones, 2 the type of a struct with the old state, 3 a function from that
+// A move of the image at `at`, in words: 0 where the globals point to the old operations, 1 the new ones, 2 the type of a struct with the old state, 3 a function from that
 // to a struct with the new state, and the sizes of both.
-fn rt_move_layers(cell: Int, move: Int) {
+fn rt_move_layers(cell: Int, at: Int, move: Int) {
   let old = rt_load(cell)
-  // The runtime's own operations are in an image, and nothing is outside them.
-  if old > rt_global(0) {
-    if rt_load(old) == rt_load(move) {
-      let t = rt_load(move + 16)
+  // The runtime's own operations come right after the word that points to them, and nothing is outside them.
+  if old != 0 && rt_load(old) != old + 8 {
+    if rt_load(old) == rt_load(rt_global(0) + rt_load(move)) {
+      let t = at + rt_load(move + 16)
       let n = rt_load(move + 32)
       let types = rt_load(t + 48)
       let state = rt_data(n, t, 0)
@@ -1649,23 +1663,23 @@ fn rt_move_layers(cell: Int, move: Int) {
         let x = rt_load(old + 16 + i * 8)
         rt_store(state + 24 + i * 8, if rt_boxed(rt_load(types + i * 8)) { rt_keep(x) } else { x })
       }
-      let next = rt_call_at(rt_load(move + 24), state)
+      let next = rt_call_at(at + rt_load(move + 24), state)
       let count = rt_load(move + 40)
       let new = rt_alloc(16 + count * 8)
-      rt_store(new, rt_load(move + 8))
+      rt_store(new, at + rt_load(move + 8))
       rt_store(new + 8, rt_load(old + 8))
       rt_copy(new + 16, next + 24, count * 8)
       rt_store(cell, new)
     }
-    rt_move_layers(rt_load(cell) + 8, move)
+    rt_move_layers(rt_load(cell) + 8, at, move)
   }
 }
 
 // Runs an expression, which gives a text. A mistake in it only ends the expression.
 fn rt_evaluate(s: Int, at: Int, n: Int) {
   rt_store(s + 32, n)
-  let ready = for i in 0..rt_load(at + 48) with ready = true {
-    ready && rt_load(rt_global(0) + rt_load(rt_load(at + 40) + i * 8) * 8) != 0
+  let ready = for i in 0..rt_load(at + 40) with ready = true {
+    ready && rt_load(rt_global(0) + rt_load(at + rt_load(at + 32) + i * 8) * 8) != 0
   }
   if !ready {
     rt_answer(s, rt_ptr("!"), rt_ptr("error: the program is not providing a service that this needs right now"))
@@ -1675,7 +1689,7 @@ fn rt_evaluate(s: Int, at: Int, n: Int) {
     rt_copy(services, rt_global(128), 7168)
     let limit = rt_load(rt_global(0))
     rt_store(s + 16, 1)
-    let text = rt_call_guarded(rt_load(at + 32), s + 24)
+    let text = rt_call_guarded(at + rt_load(at + 24), s + 24)
     rt_store(s + 16, 0)
     rt_store(rt_global(0), limit)
     rt_copy(rt_global(128), services, 7168)
@@ -1720,7 +1734,7 @@ fn rt_wait_for_input() {
   let ready = rt_syscall(271, wait, 1, wait + 8, 0, 8, 0)
   rt_give_back(wait, 32)
   // After the wait, so a line sent once an edit is loaded always meets the new code.
-  if rt_load(rt_live_page()) != 0 { rt_reload() }
+  if rt_load(rt_load(rt_global(126))) != 0 { rt_reload() }
   if ready == 0 || ready == -4 { rt_wait_for_input() }
 }
 
