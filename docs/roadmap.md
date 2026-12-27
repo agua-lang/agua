@@ -121,9 +121,10 @@ local cache. An edit compiles again only what it touched, and callers only when 
 - **Phones, when shipping:** native ARM64 code. Apple does not let ordinary apps generate machine code while they run, so
   iOS needs code compiled ahead of time.
 
-## 6. Packages
+## 6. Gotas
 
-One central registry, so that there is one place to look and one way to publish. Its server is Agua compiled to
+A package of Agua is a *gota*, Spanish for drop. One central registry, so that there is one place to look and one way to
+publish. Its server is Agua compiled to
 WebAssembly on Cloudflare Workers, with package files in R2 and the index in D1. It therefore needs the WebAssembly
 backend first, and is the first real server written in Agua.
 
