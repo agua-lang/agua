@@ -2,7 +2,7 @@
 
 `agua dev FILE` keeps a program running and loads each edit into it. `agua eval FILE EXPRESSION` prints a value from inside
 it. The aim is the feedback of Clojure, without the ways in which a Clojure program and its source drift apart. It works on
-Linux so far.
+Linux so far, and [macOS and Windows](#macos-and-windows) come next.
 
 ```
 $ agua dev shop.agua
@@ -91,7 +91,44 @@ About 5 ms of that is the wait until `agua dev` looks at the files again, which 
   or with an `ensures`, and in a caller that waits for a loop to end.
 - **Conversions of generic types**, and conversions that the author writes.
 - **Old images stay in memory** until the program ends.
-- **macOS**, which needs a native backend first.
+- **macOS and Windows**, as the next part says.
+
+## macOS and Windows
+
+`agua dev` and `agua eval` should do the same on Linux, macOS and Windows. How entries, identities and conversions work does
+not depend on the system. What does is how a program gets new code into memory, and how `agua dev` starts and watches it:
+
+| | Linux today | macOS | Windows |
+|---|---|---|---|
+| Memory for new code | Maps the image's file, writable and executable at once | Never both at once on Apple silicon: write first, then make it executable | The same, with `VirtualAlloc` and `VirtualProtect` |
+| Before new code runs | Nothing | Clear the instruction cache | Clear the instruction cache |
+| Where code is | At addresses that the linker picks, below 4 GB | The system picks, above 4 GB | The system picks on ARM64, and can on x86-64 |
+| Word that announces an image | A page in a shared file | The same | A named file mapping |
+| Waiting for input or an image | `ppoll` | `poll` | Waits differently for a console and for a pipe |
+| Starting and watching the program | `sh`, `kill`, `sleep`, `rm` | The same commands | None of these exist |
+
+So most of the work is to stop relying on what only Linux allows. That can be done and tested on Linux first:
+
+1. **Keep addresses apart from code.** The address that an entry jumps through is right after the jump, so that page is both
+   writable and executable. Move those addresses to pages of their own. Then no page is ever both.
+2. **Let code run at any address.** Code and constants contain full addresses now. Code has to count from where it is, and
+   whoever loads an image has to fill in the addresses in its constants. The native backend for macOS needs this too.
+3. **Start and watch programs without a shell.** `Process` gets operations to start a program without waiting for it, to ask
+   whether it still runs and to pause, and `Files` one to remove a folder.
+4. **macOS**, together with its native backend.
+5. **Windows**, together with its native backend.
+
+A new backend is only done when `agua dev` works on it. The reloading checks in `tests/run.agua` then run on every system
+that we release for. The checks themselves start programs through a shell too, so on Windows they need step 3 as well.
+
+This is only about development. Released programs have no entries and never load code, so a program that Apple has to
+approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the
+[roadmap](roadmap.md#5-the-web-and-phones) says.
+
+We have not tried any of this on macOS or Windows yet. The table comes from what
+[Apple](https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon) and
+[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) document and from how
+Agua works today, so each backend starts with a small program that loads one function.
 
 ## What we decided against
 
