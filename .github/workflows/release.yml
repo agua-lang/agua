@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,9 +89,11 @@ jobs:
     name: Build for macOS
     needs: check
     if: needs.check.outputs.release == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 10
     env:
+      # clang reads this. Without it, the program would only run on the version that built it, or a newer one.
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,6 +106,7 @@ jobs:
           mkdir dist out
           build/agua build compiler --optimize -o out/agua
           test "$(out/agua version)" = "$VERSION"
+          vtool -show-build out/agua | grep -q "minos 15.0"
           tar -czf "dist/agua-$VERSION-macos-arm64.tar.gz" -C out agua -C "$PWD" LICENSE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
