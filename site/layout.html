@@ -4,29 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Agua is a programming language for coding agents: pure, compiled and written in itself.">
-<meta name="theme-color" content="#d3e2f6">
+<meta name="theme-color" content="#ffffff">
 <title>{title}</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/font.css">
+<link rel="stylesheet" href="/font.css?{version}">
 <link rel="stylesheet" href="/style.css?{version}">
-<script src="/water.js?{version}" defer></script>
-<script src="/page.js?{version}" defer></script>
+<script src="/pool.js?{version}" defer></script>
 </head>
 <body>
-<canvas aria-hidden="true"></canvas>
-<svg width="0" height="0" aria-hidden="true"><symbol id="agua" viewBox="0 0 440 141" fill-rule="evenodd">
-<path d="M5 16Q20 0 54 0Q101 0 101 42V100H65V89Q55 102 32 102Q0 102 0 73C0 37 43 47 64 32C64 20 39 18 18 35ZM64 52C58 58 36 56 36 70C36 84 64 81 64 61Z"/>
-<path d="M180 2H217V95Q217 141 161 141Q129 141 113 127L127 106Q137 116 159 116Q180 116 180 96V85Q170 97 150 97Q109 97 109 49Q109 0 151 0Q170 0 180 14ZM180 32Q146 19 146 49T180 65ZM226 2H264V63C264 80 292 76 292 60V2H330V100H293V87Q282 102 259 102Q226 102 226 68Z"/>
-<path data-x="338" transform="translate(338)" d="M5 16Q20 0 54 0Q101 0 101 42V100H65V89Q55 102 32 102Q0 102 0 73C0 37 43 47 64 32C64 20 39 18 18 35ZM64 52C58 58 36 56 36 70C36 84 64 81 64 61Z"/>
-</symbol></svg>
-<i class="level"></i>
-<header>
+{wordmark}
+<header class="top">
 <a class="brand" href="/" aria-label="Agua, home"><svg viewBox="0 0 440 141" aria-hidden="true"><use href="#agua"/></svg></a>
-<nav><a href="/gotas">Gotas</a><a href="https://github.com/agua-lang/agua">Source</a></nav>
+<nav><a href="/gotas">Gotas</a><a href="https://github.com/agua-lang/agua/blob/main/docs/language.md">Guide</a><a href="https://github.com/agua-lang/agua">Source</a></nav>
 </header>
 <main>
 {body}
 </main>
-<footer><p>This page is served by a program written in Agua.</p><p>Agua is an experiment, so expect everything to change.</p></footer>
+<footer class="foot"><div class="deck"><p>A program written in Agua serves this page.</p><p>Agua is an experiment, so expect everything to change.</p></div></footer>
 </body>
 </html>

@@ -14,12 +14,12 @@ fn page(status: Int, title: Str, s: Option<Session>, body: Str) -> Response requ
 // `head` is for those who show links to the page.
 fn page_with(status: Int, title: Str, head: Str, s: Option<Session>, body: Str) -> Response requires status >= 200 && status <= 599 {
   let you = match s {
-    Some(session) => "<a href=\"/gotas/you\">${escaped(session.login)}</a><form method=\"post\" action=\"/gotas/sign-out\"><button class=\"plain\">Sign out</button></form>"
+    Some(session) => "<a class=\"who\" href=\"/gotas/you\">${escaped(session.login)}</a>"
     None => "<a href=\"/gotas/sign-in\">Sign in</a>"
   }
   let looks = bytes_of(embed "style.css").digest(1)
   // The body goes in last, so that nothing in it is taken for a place to fill in.
-  let html = (embed "layout.html").split("{title}").join("${escaped(title)}</title>${head}").split("{version}").join("${looks}").split("{you}").join(you).split("{body}").join(body)
+  let html = (embed "layout.html").split("{title}").join("${escaped(title)}</title>${head}").split("{site}").join("${site::version()}").split("{version}").join("${looks}").split("{wordmark}").join(site::wordmark()).split("{you}").join(you).split("{body}").join(body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }], body: html }
 }
 
@@ -32,23 +32,26 @@ fn button(label: Str, look: Str, all: List<Str>) -> Str {
 fn home(s: Option<Session>, q: Str) -> Response needs worker::Database fails Refusal {
   let sql = "SELECT o.name, g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version, MAX(r.changed) FROM gotas g JOIN organizations o ON o.id = g.organization JOIN releases r ON r.gota = g.id AND r.state = 'public' WHERE instr(o.name || '/' || g.name, ?) > 0 GROUP BY g.id ORDER BY MAX(r.changed) DESC LIMIT 60"
   let found = rows(sql, [worker::Text(lower(q))])?
-  let drops = for r in found with drops = "" { drops ++ drop(as_text(r[0]), as_text(r[1]), as_text(r[2])) }
+  let drops = for r in found with drops = "" { drops ++ drop(as_text(r[0]), as_text(r[1]), as_text(r[2]), as_int(r[3])) }
   let none = if q == "" { "<p class=\"none\">Nobody has published a gota yet. Yours could be the first.</p>" } else { "<p class=\"none\">No gota has <b>${escaped(q)}</b> in its name.</p>" }
   let search = "<form class=\"search\" action=\"/gotas\" role=\"search\"><input name=\"q\" value=\"${escaped(q)}\" placeholder=\"Find a gota\" aria-label=\"Find a gota\"><button>Find</button></form>"
-  let intro = "<h1>Gotas</h1>\n<p class=\"intro\">Packages of Agua. A pipeline can only offer a release, and a person makes it public with a passkey.</p>"
-  page(200, "Gotas", s, "${intro}\n${search}\n${if found == [] { none } else { "<ul class=\"drops\">${drops}</ul>" }}")
+  let help = "<p class=\"soft\"><a href=\"https://github.com/agua-lang/agua/blob/main/docs/registry.md\">How to publish one</a></p>"
+  let intro = "<div class=\"lead\"><h1>Gotas</h1>\n<div><p>Packages of Agua. A pipeline can only offer a release, and a person makes it public with a passkey.</p>\n${search}\n${help}</div></div>"
+  let title = if q == "" { "Latest releases" } else { "Found by name" }
+  page(200, "Gotas", s, "${intro}\n<h2>${title}</h2>\n${if found == [] { none } else { "<table class=\"rows gotas\">${drops}</table>" }}")
 }
 
-fn drop(org: Str, name: Str, version: Str) -> Str {
-  "<li><a href=\"/@${escaped(org)}/${escaped(name)}\"><b>${escaped(name)}</b><span>${escaped(org)}</span><small>${escaped(version)}</small></a></li>\n"
+fn drop(org: Str, name: Str, version: Str, changed: Int) -> Str requires changed >= 0 && changed < 200000000000 {
+  let link = "/@${escaped(org)}/${escaped(name)}"
+  "<tr><th scope=\"row\"><a href=\"${link}\"><span>${escaped(org)}/</span>${escaped(name)}</a></th><td>${escaped(version)}</td><td>${day(changed)}</td></tr>\n"
 }
 
 fn org_page(s: Option<Session>, org: Str) -> Response needs worker::Database fails Refusal {
   let known = rows("SELECT id FROM organizations WHERE name = ?", [worker::Text(org)])?
   if known == [] { fail Refused(404, "There is no organization called ${org}.") }
-  let sql = "SELECT g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version FROM gotas g WHERE g.organization = ? AND version IS NOT NULL ORDER BY g.name"
-  let drops = for r in rows(sql, [known[0][0]])? with drops = "" { drops ++ drop(org, as_text(r[0]), as_text(r[1])) }
-  let shown = "<h1>${escaped(org)}</h1>\n${if drops == "" { "<p class=\"none\">Nothing published yet.</p>" } else { "<ul class=\"drops\">${drops}</ul>" }}"
+  let sql = "SELECT g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version, (SELECT MAX(changed) FROM releases r WHERE r.gota = g.id AND r.state = 'public') FROM gotas g WHERE g.organization = ? AND version IS NOT NULL ORDER BY g.name"
+  let drops = for r in rows(sql, [known[0][0]])? with drops = "" { drops ++ drop(org, as_text(r[0]), as_text(r[1]), as_int(r[2])) }
+  let shown = "<h1>${escaped(org)}</h1>\n${if drops == "" { "<p class=\"none\">Nothing published yet.</p>" } else { "<table class=\"rows gotas\">${drops}</table>" }}"
   page(200, org, s, if is_member(s, org)? { "${shown}\n${for_members(as_int(known[0][0]), org)?}" } else { shown })
 }
 
@@ -67,9 +70,9 @@ fn for_members(id: Int, org: Str) -> Str needs worker::Database fails Refusal {
   let add = "<form class=\"fields\" method=\"post\" action=\"/gotas/confirm\">${hidden("action", "add-member")}${hidden("org", org)}<label>Name<input name=\"person\" maxlength=\"60\" required></label><button>Add</button></form>"
   let trust = (embed "trust.html").split("{org}").join(escaped(org))
   [
-    "<h2>Waiting for you</h2>", offers, "<h2>Pipelines</h2>", if gotas == "" { "" } else { "<div class=\"wide\"><table>${gotas}</table></div>" }, trust,
+    "<h2>Waiting for you</h2>", offers, "<h2>Pipelines</h2>", if gotas == "" { "" } else { "<table class=\"rows\">${gotas}</table>" }, trust,
     "<h2>Members</h2>\n<p>Each of them can publish, and add or remove others. They need an account here first.</p>",
-    "<div class=\"wide\"><table>${members}</table></div>", add,
+    "<table class=\"rows\">${members}</table>", add,
   ].join("\n")
 }
 
@@ -77,9 +80,9 @@ fn offers_in(where_sql: Str, id: Int) -> Str needs worker::Database fails Refusa
   let sql = "SELECT o.name, g.name, r.version, r.changed FROM releases r JOIN gotas g ON g.id = r.gota JOIN organizations o ON o.id = g.organization WHERE ${where_sql} AND r.state = 'offered' ORDER BY r.changed DESC"
   let offers = for r in rows(sql, [worker::Number(id)])? with out = "" {
     let gota = "${escaped(as_text(r[0]))}/${escaped(as_text(r[1]))}"
-    "${out}<li><a href=\"/gotas/offer/${gota}/${escaped(as_text(r[2]))}\"><b>${gota} ${escaped(as_text(r[2]))}</b> offered ${day(as_int(r[3]))}</a></li>\n"
+    "${out}<tr><th scope=\"row\"><a href=\"/gotas/offer/${gota}/${escaped(as_text(r[2]))}\">${gota} ${escaped(as_text(r[2]))}</a></th><td>offered ${day(as_int(r[3]))}</td></tr>\n"
   }
-  if offers == "" { "<p class=\"none\">No release waits for you.</p>" } else { "<ul class=\"offers\">${offers}</ul>" }
+  if offers == "" { "<p class=\"none\">No release waits for you.</p>" } else { "<table class=\"rows gotas\">${offers}</table>" }
 }
 
 fn commit_link(g: Gota, r: Release) -> Str {
@@ -124,10 +127,15 @@ fn gota_page(s: Option<Session>, w: Which) -> Response needs worker::Database, w
   }
   let own = if is_member(s, w.org)? { ending(w, all, ["public"], "Withdraw", "Nobody can add it any more. Programs that use it already still build.") } else { "" }
   let tools = if is_keeper(s)? { own ++ ending(w, all, ["public", "withdrawn"], "Block", "For a version that does harm. Nobody can download it again, and this cannot be undone.") } else { own }
-  let from = "<p class=\"intro\">Offered by <b>${escaped(g.workflow)}</b> of <b>${escaped(g.repository)}</b> on ${shown_provider(g.provider)}.</p>"
-  let count = "<p class=\"count\"><b>${counted_downloads(weekly(g)?)}</b> in the last 7 days</p>"
+  let from = "<p class=\"soft\">Offered by <b>${escaped(g.workflow)}</b> of <b>${escaped(g.repository)}</b> on ${shown_provider(g.provider)}.</p>"
+  let count = "<p><b>${counted_downloads(weekly(g)?)}</b> in the last 7 days</p>"
   let head = preview(w, last_public(all).or(all[0]).version)
-  page_with(200, full(w), head, s, "<h1><a href=\"/@${escaped(w.org)}\">${escaped(w.org)}</a>/${escaped(w.name)}</h1>\n${from}\n${count}\n<div class=\"wide\"><table>${table}</table></div>\n${files}\n${tools}")
+  let add = match last_public(all) {
+    Some(_) => "<div class=\"install\"><code>agua add ${escaped(full(w))} .</code><button hidden>Copy</button></div>\n"
+    None => ""
+  }
+  let title = "<h1><a href=\"/@${escaped(w.org)}\">${escaped(w.org)}/</a><wbr>${escaped(w.name)}</h1>"
+  page_with(200, full(w), head, s, "<div class=\"lead\">${title}\n<div>${add}${count}\n${from}</div></div>\n<h2>Versions</h2>\n<table class=\"rows\">${table}</table>\n${files}\n${tools}")
 }
 
 // A form that ends a version which is in one of the states.
@@ -146,16 +154,18 @@ fn shown_files(parts: List<Part>) -> Str {
 
 // ---- For whoever signed in ----
 
+fn sign_out_button() -> Str { "<form method=\"post\" action=\"/gotas/sign-out\"><button class=\"quiet small\">Sign out</button></form>" }
+
 fn you(s: Session) -> Response needs worker::Database, Clock fails Refusal {
   match s.account {
     None => {
-      let why = "<p class=\"intro\">GitHub says that you are <b>${escaped(s.login)}</b>. Everything you change here is confirmed with a passkey, so nobody can publish in your name with a stolen password or token.</p>"
-      page(200, "Welcome", Some(s), "<h1>Welcome</h1>\n${why}\n${button("Create my account", "", [hidden("action", "join")])}")
+      let why = "<p>GitHub says that you are <b>${escaped(s.login)}</b>. Everything you change here is confirmed with a passkey, so nobody can publish in your name with a stolen password or token.</p>"
+      page(200, "Welcome", Some(s), "<h1>Welcome</h1>\n${why}\n${button("Create my account", "", [hidden("action", "join")])}\n${sign_out_button()}")
     }
     Some(a) => {
       let offers = offers_in("g.organization IN (SELECT organization FROM members WHERE account = ?)", a.id)?
-      let list = for org in organizations_of(a)? with out = "" { "${out}<li><a href=\"/@${escaped(org)}\"><b>${escaped(org)}</b></a></li>\n" }
-      let organizations = if list == "" { "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>" } else { "<ul class=\"offers\">${list}</ul>" }
+      let list = for org in organizations_of(a)? with out = "" { "${out}<tr><th scope=\"row\"><a href=\"/@${escaped(org)}\">${escaped(org)}</a></th></tr>\n" }
+      let organizations = if list == "" { "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>" } else { "<table class=\"rows\">${list}</table>" }
       let options = for n in s.names with out = "" {
         let here = rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(n.github)])? != []
         if here { out } else { "${out}<option>${escaped(n.login)}</option>" }
@@ -165,7 +175,7 @@ fn you(s: Session) -> Response needs worker::Database, Clock fails Refusal {
       }
       let count = passkeys_of(a)?.len()
       let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey you cannot publish." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}\n${recovery(a)?}"
-      page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n<h2>Waiting for you</h2>\n${offers}\n<h2>Your organizations</h2>\n${organizations}\n${create}\n${keys}")
+      page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n${sign_out_button()}\n<h2>Waiting for you</h2>\n${offers}\n<h2>Your organizations</h2>\n${organizations}\n${create}\n${keys}")
     }
   }
 }
@@ -202,7 +212,7 @@ fn offer_page(s: Session, w: Which, version: Str) -> Response needs worker::Data
     Some(old) => "What changed since ${old.version}"
     None => "Everything in it"
   }
-  let from = "<p class=\"intro\"><a href=\"${escaped(r.run)}\">This run</a> of <b>${escaped(g.workflow)}</b> in <b>${escaped(g.repository)}</b> offered it on ${day(r.changed)}, from commit ${commit_link(g, r)}. Did you expect it?</p>"
+  let from = "<p><a href=\"${escaped(r.run)}\">This run</a> of <b>${escaped(g.workflow)}</b> in <b>${escaped(g.repository)}</b> offered it on ${day(r.changed)}, from commit ${commit_link(g, r)}. Did you expect it?</p>"
   let buttons = "<div class=\"choice\">${button("Publish", "", [hidden("action", "publish"), same])}${button("Discard", "quiet", [hidden("action", "discard"), same])}</div>"
   let body = [
     "<h1>${escaped(full(w))} ${escaped(version)}</h1>", from, "<p><code class=\"hash\">sha256-${r.hash}</code></p>", "<h2>${since}</h2>",
@@ -243,5 +253,5 @@ fn ceremony(s: Session, action: Action, asked: Str) -> Response needs worker::Da
   let data = "data-host=\"${escaped(host())}\" data-known=\"${known.join(" ")}\" data-user=\"${if making { user } else { "" }}\" data-name=\"${escaped(owner)}\""
   let inputs = for name in ["client", "device", "signature", "passkey"] with out = hidden("intent", intent) { out ++ hidden(name, "") }
   let form = "<form id=\"passkey\" method=\"post\" action=\"/gotas/done\" ${data}>${inputs}<button>${if making { "Make a passkey" } else { "Confirm with a passkey" }}</button><p class=\"warned\" role=\"alert\"></p></form>"
-  page(200, "Confirm", Some(s), "<h1>Confirm</h1>\n<p class=\"intro\">${escaped(sentence(action, owner))}.</p>\n${form}\n<script src=\"/gotas/passkey.js\"></script>")
+  page(200, "Confirm", Some(s), "<h1>Confirm</h1>\n<p>${escaped(sentence(action, owner))}.</p>\n${form}\n<script src=\"/gotas/passkey.js\"></script>")
 }

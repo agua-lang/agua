@@ -87,7 +87,7 @@ fn for_programs(r: Request, parts: List<Str>) -> Bool {
 }
 
 fn refused(r: Request, parts: List<Str>, status: Int, why: Str) -> Response requires status >= 200 && status <= 599 {
-  if for_programs(r, parts) { plain(status, "${why}\n") } else { page(status, "Not done", None, "<h1>${if status == 404 { "Not found" } else { "Not done" }}</h1>\n<p>${escaped(why)}</p>") }
+  if for_programs(r, parts) { plain(status, "${why}\n") } else { page(status, "Not done", None, "<h1>${if status == 404 { "Not found" } else { "Not done" }}</h1>\n<p>${escaped(why)}</p>${if status == 401 { "\n<p><a class=\"button\" href=\"/gotas/sign-in\">Sign in with GitHub</a></p>" } else { "" }}") }
 }
 
 // Nothing here runs a script or loads a file from elsewhere, and no other page can show this one inside of it.

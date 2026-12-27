@@ -3,17 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#d3e2f6">
+<meta name="theme-color" content="#ffffff">
 <title>{title}
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/font.css">
+<link rel="stylesheet" href="/font.css?{site}">
+<link rel="stylesheet" href="/style.css?{site}">
 <link rel="stylesheet" href="/gotas/style.css?{version}">
+<script src="/pool.js?{site}" defer></script>
 </head>
 <body>
-<header><a class="brand" href="/gotas">Gotas</a><nav><a href="/">Agua</a><a href="/gotas/log">Log</a>{you}</nav></header>
-<main>
+{wordmark}
+<header class="top">
+<a class="brand" href="/" aria-label="Agua, home"><svg viewBox="0 0 440 141" aria-hidden="true"><use href="#agua"/></svg></a>
+<nav><a href="/gotas">Gotas</a><a href="https://github.com/agua-lang/agua/blob/main/docs/language.md">Guide</a>{you}</nav>
+</header>
+<main class="deck">
 {body}
 </main>
-<footer><p>This registry is a program written in <a href="https://agua-lang.org">Agua</a>.</p></footer>
+<footer class="foot"><div class="deck"><p>This registry is a program written in Agua.</p><p><a href="/gotas/log">Log of everything that became public</a></p></div></footer>
 </body>
 </html>

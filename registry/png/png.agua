@@ -30,6 +30,9 @@ pub fn plain_row(image: Image, red: Int, green: Int, blue: Int) -> Image
   put_zeros(put_byte(put_byte(put_byte(put_byte(image, 1), red), green), blue), 3 * image.width - 3)
 }
 
+// Adds the row before once more. The filter `Up`: each byte minus the one above it.
+pub fn same_row(image: Image) -> Image { put_zeros(put_byte(image, 2), 3 * image.width) }
+
 fn is_byte(n: Int) -> Bool { n >= 0 && n < 256 }
 
 struct Zeros { image: Image, count: Int }

@@ -380,7 +380,7 @@ export async function play(serve, mails, sql, agua) {
     if (!answer.headers.get('content-type')?.startsWith('text/html')) continue
     for (const [, link] of (await answer.text()).matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
   }
-  for (const path of ['/', '/water.js', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
+  for (const path of ['/', '/pool.js', '/style.css', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
   for (const path of ['/you', '/log', '/files/ada/web/1.1.0', '/gotas/@ada/web', '/nothing']) assert.equal((await load(path)).status, 404, path)
 
   // Every entry of the log vouches for the one before.

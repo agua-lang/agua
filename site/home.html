@@ -1,14 +1,20 @@
-<h1><svg class="mark" viewBox="0 0 440 141" role="img" aria-label="Agua"><use href="#agua"/></svg></h1>
-<div class="lead">
-<p class="big">A programming language for coding agents.</p>
-<p>Agua is pure and compiled, and its compiler is written in Agua. Install it with <a href="https://mise.jdx.dev">mise</a>:</p>
-<pre tabindex="0">mise use -g github:agua-lang/agua</pre>
-</div>
+<div class="pool"><svg viewBox="0 0 440 141" aria-hidden="true"><use href="#agua"/></svg><canvas data-mosaic="{mosaic}" role="img" aria-label="The word agua, laid in blue tiles on the floor of a swimming pool"></canvas></div>
 
-<section class="promise">
-<h2>A broken promise floats&nbsp;up</h2>
-<p class="say">This function promises to take exactly <code>amount</code> and to leave no account below zero. One line lets a little too much through. Nobody wrote a test for it.</p>
-<pre class="contract" tabindex="0"><b>struct</b> Account { owner: Str, balance: Int }
+<section class="lead deck">
+<h1>A programming language for coding agents</h1>
+<p>In Agua, the first lines of a function say what it may touch, how it can fail and what it promises. The compiler holds the code to all three, so an agent finds its mistakes before you do.</p>
+<div>
+<div class="install"><code>mise use -g github:agua-lang/agua</code><button hidden>Copy</button></div>
+<p class="soft">Installs with <a href="https://mise.jdx.dev">mise</a> on Linux and Apple silicon.</p>
+</div>
+</section>
+
+<section class="band shallow">
+<div class="deck">
+<h2>It looks for the input that breaks your code</h2>
+<div class="pair" data-try>
+<div>
+<pre class="panel" tabindex="0"><b>struct</b> Account { owner: Str, balance: Int }
   <b>where</b> balance &gt;= 0
 
 <b>fn</b> withdraw(account: Account, amount: Int) -&gt; Account
@@ -16,7 +22,7 @@
   <b>requires</b> amount &gt; 0
   <b>ensures</b> result.balance == account.balance - amount
 {
-  <mark>if amount &gt; account.balance + 1 {<i data-spring></i></mark>
+  if amount &gt; account.balance <mark>+ 1</mark> {
     fail Overdrawn(amount - account.balance)
   }
   Account {
@@ -24,58 +30,83 @@
     balance: account.balance - amount,
   }
 }</pre>
-<div class="orb found" data-orb="0"><p>agua test finds</p>
-<pre>withdraw(
-  Account { owner: "", balance: 0 },
-  1)</pre>
-<p><code>Account</code> broke<br><code>where balance &gt;= 0</code></p></div>
-<p class="after">Take out the <code>+ 1</code>, and <code>agua prove</code> shows that no input can break it any more.</p>
+</div>
+<div class="run">
+<p>This function promises to take exactly <code>amount</code>, and an account can never be below zero. One part of it lets a coin too much through. Nobody wrote a test for that.</p>
+<div class="wrong"><p>With the <code>+ 1</code>, <code>agua test</code> finds the smallest input that breaks it:</p>
+<pre class="term"><span><i>$ agua test bank.agua</i>
+<b class="bad">FAIL  withdraw</b>
+  counterexample: withdraw(Account { owner: "", balance: 0 }, 1)
+  `Account` broke `where balance &gt;= 0`</span></pre></div>
+<div class="right"><p>Without it, <code>agua prove</code> shows that no input can:</p>
+<pre class="term"><span><i>$ agua test bank.agua</i>
+<b>ok</b>    withdraw: held for 500 inputs
+<i>$ agua prove bank.agua</i>
+<b>proved</b>      withdraw</span></pre></div>
+</div>
+</div>
+</div>
 </section>
 
-<section class="stream">
-<div class="pin">
-<h2>Edit it while it&nbsp;runs</h2>
-<p class="say">A real <code>agua dev</code> session. The program counts liters, and three edits drop in. It never starts again, not even when its type changes.</p>
-<ol class="current">
-<li>1 liters</li><li>2 liters</li><li>3 liters</li><li>4 liters</li><li>5 liters</li>
-<li class="edit"><pre>"${tank.liters} <b>L of water</b>"</pre><samp>loaded  show</samp></li>
-<li>6 L of water</li><li>7 L of water</li><li>8 L of water</li><li>9 L of water</li>
-<li class="edit"><pre>struct Tank {
+<section class="band deep">
+<div class="deck">
+<div class="said">
+<h2>Edit a program while it runs</h2>
+<p>A real session of <code>agua dev</code>. The program counts liters and never starts again, not even when one of its types changes. An edit with a mistake in it is not loaded.</p>
+</div>
+<ol class="live">
+<li><div><span class="asked">$ agua dev tank.agua</span><span>1 liters</span><span>2 liters</span><span>3 liters</span><span>4 liters</span><span>5 liters</span></div></li>
+<li class="edit loaded"><pre>"${tank.liters} <ins>L of water</ins>"</pre><i></i><div><span><b>loaded     show</b></span><span>6 L of water</span><span>7 L of water</span><span>8 L of water</span><span>9 L of water</span></div></li>
+<li class="edit loaded"><pre>struct Tank {
   liters: Int,
-  <b>notes: List&lt;Str&gt;</b>
-}</pre><samp>loaded  Tank, main</samp></li>
-<li>10 L of water</li><li>11 L of water</li><li>12 L of water</li><li>13 L of water</li>
-<li class="edit refused"><pre>"${tank.liters} L of <b>${name}</b>"</pre><samp>refused  the old code keeps running<br>there is no `name` here</samp></li>
-<li>14 L of water</li><li>15 L of water</li><li>16 L of water</li><li>17 L of water</li><li>18 L of water</li>
+  <ins>notes: List&lt;Str&gt;</ins>
+}</pre><i></i><div><span><b>loaded     Tank, main</b></span><span>10 L of water</span><span>11 L of water</span><span>12 L of water</span><span>13 L of water</span></div></li>
+<li class="edit refused"><pre>"${tank.liters} L of <ins>${name}</ins>"</pre><i></i><div><span><b>refused    the old code keeps running</b></span><span>there is no `name` here</span><span>14 L of water</span><span>15 L of water</span><span>16 L of water</span><span>17 L of water</span></div></li>
 </ol>
 </div>
 </section>
 
-<section class="ripple">
-<div class="say"><h2>One drop, one&nbsp;ripple</h2>
-<p>These are the 738 functions of Agua’s own compiler. Change the inside of one and only that one is compiled again. The other 737 come out of the cache.</p></div>
-<p class="time"><strong>24&nbsp;ms</strong> from the edit to a new compiler</p>
-<div class="field" role="img" aria-label="738 dots, one for each function. One is lit."><i></i></div>
-<p class="note">With nothing cached it takes 62 ms, and 2 ms when nothing changed. Medians on 16 <span class="whole">x86-64</span> cores.</p>
+<section class="story">
+<div class="deck">
+<h2>Change one function, compile one function</h2>
+<p>Each tile is one of the 816 functions of Agua’s own compiler. We edited every one of them and built the compiler again. The other 815 come out of the cache.</p>
+</div>
+<div class="wall" data-functions="/functions.txt?{version}"><canvas class="tiles" width="68" height="12"></canvas><i></i></div>
+<div class="under deck">
+<p class="told"><code>is_word</code> in <span>lexer.agua</span>: <strong>28 ms</strong> from the edit to a new compiler</p>
+<p class="soft">Half of them take 27 ms or less, and the slowest takes 36. With nothing cached it is 92 ms, and with nothing changed 3 ms. Medians on 16 <span class="whole">x86-64</span> cores.</p>
+</div>
 </section>
 
-<section class="sizes">
-<h2>As small as a&nbsp;drop</h2>
-<pre class="hello" tabindex="0"><b>fn</b> main() <b>needs</b> Console {
-  Console.print("hello, world")
-}</pre>
-<div class="orb zig" data-orb="0"><p><strong>160,288 bytes</strong><br>the same program in Zig, with its standard library</p></div>
-<div class="own"><div class="orb drop" data-orb="1"></div><p><strong>4,486 bytes</strong><br>the whole executable in Agua</p></div>
-<p class="note">Areas are to scale. Linux x86-64, Zig 0.17.1 with <code>ReleaseSmall</code>, stripped and <span class="whole">single-threaded</span>. A Zig program that skips the standard library is smaller still, at 1.7 KB.</p>
+<section class="story deck scale">
+<div>
+<h2>A program contains only what it uses</h2>
+<p>Agua writes the executable itself, without a C compiler or a linker. These are two programs that print “hello, world”. Each tile is about 1,100 bytes.</p>
+<p class="soft">Linux <span class="whole">x86-64</span>. Zig 0.17.1 with <code>ReleaseSmall</code>, stripped and <span class="whole">single-threaded</span>. A Zig program that skips the standard library is smaller still, at 1.7 KB.</p>
+</div>
+<div class="squares">
+<div><i style="--n: 12; --glaze: var(--aqua)"></i><strong>160,288 bytes</strong>Zig, with its standard library</div>
+<div><i style="--n: 2; --glaze: var(--cobalt)"></i><strong>4,486 bytes</strong>Agua</div>
+</div>
 </section>
 
-<section class="shores">
-<h2>How far the water reaches</h2>
-<dl>
-<div style="--full:100%"><dt>Linux</dt><dd><span class="whole">x86-64</span> and ARM64</dd></div>
-<div style="--full:100%"><dt>macOS</dt><dd>Apple silicon</dd></div>
-<div style="--full:72%"><dt>WebAssembly</dt><dd>It serves this page. <code>agua test</code> and <code>agua dev</code> don’t run there yet.</dd></div>
-<div style="--full:42%"><dt>Windows</dt><dd>Agua writes the executables, but we have only run them under Wine.</dd></div>
-<div style="--full:0%"><dt>Phones</dt><dd>Still dry.</dd></div>
-</dl>
+<section class="story deck">
+<h2>Where it runs</h2>
+<table class="rows">
+<tr><th scope="row">Linux</th><td><span class="whole">x86-64</span> and ARM64</td><td>Works</td></tr>
+<tr><th scope="row">macOS</th><td>Apple silicon</td><td>Works</td></tr>
+<tr><th scope="row">WebAssembly</th><td>It serves this page. <code>agua test</code> and <code>agua dev</code> do not run there.</td><td>In part</td></tr>
+<tr><th scope="row">Windows</th><td>Agua writes the executables, but we have only run them under Wine.</td><td>In part</td></tr>
+<tr><th scope="row">iOS and Android</th><td></td><td>Not yet</td></tr>
+</table>
+</section>
+
+<section class="tiled close">
+<div class="deck">
+<div class="slab">
+<h2>Packages are called gotas</h2>
+<p>That is Spanish for drops. A gota says which services it needs, such as files or the network, and your program decides whether it gets them.</p>
+<p><a class="button" href="/gotas">Find a gota</a></p>
+</div>
+</div>
 </section>
