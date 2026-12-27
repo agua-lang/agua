@@ -126,6 +126,40 @@ const operations = {
     await bound(env, 'EMAIL').send({ from, to, subject, text: plain, ...html })
     return int(0)
   },
+  async random(r) {
+    const all = new Uint8Array(r.size())
+    // One call gives 65536 bytes at most.
+    for (let at = 0; at < all.length; at += 65536) crypto.getRandomValues(all.subarray(at, at + 65536))
+    return all
+  },
+  async sha256(r) {
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', r.rest()))
+  },
+  async verify(r) {
+    const [format, key, algorithm] = keyed(r.text(), r.data(), r.data())
+    const signature = r.data()
+    // For the others this is wrong like any other signature, but here it would throw.
+    if (algorithm.name === 'Ed25519' && signature.length !== 64) return int(0)
+    const imported = await crypto.subtle.importKey(format, key, algorithm, false, ['verify'])
+    return int(await crypto.subtle.verify(algorithm, imported, signature, r.rest()) ? 1 : 0)
+  },
+}
+
+const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+
+// How Web Crypto takes a public key: its format, the key itself, and what signs with it.
+function keyed(kind, a, b) {
+  const sized = (bytes, n) => { if (bytes.length !== n) throw new Error(`a part of this key has ${bytes.length} bytes and not ${n}`) }
+  if (kind === 'rsa') {
+    const start = a.findIndex(byte => byte !== 0)
+    const bits = start < 0 ? 0 : (a.length - start) * 8 - Math.clz32(a[start]) + 24
+    if (bits < 2048) throw new Error(`an RSA key of ${bits} bits is not safe; it needs 2048`)
+    return ['jwk', { kty: 'RSA', n: base64url(a.subarray(start)), e: base64url(b) }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }]
+  }
+  sized(a, 32)
+  if (kind === 'ed25519') return ['raw', a, { name: 'Ed25519' }]
+  sized(b, 32)
+  return ['raw', joined([Uint8Array.of(4), a, b]), { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' }]
 }
 
 async function ask(request, env) {

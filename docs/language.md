@@ -263,6 +263,7 @@ answer while other requests go on:
 | `worker::Bucket` | `read(key) -> Option<Bytes>`, `write(key, data)`, `create(key, data) -> Bool`, `remove(key)`, `list(prefix, after) -> List<Str>` | `BUCKET`, an R2 bucket |
 | `worker::Http` | `send(call) -> Response` | |
 | `worker::Email` | `send(message)` | `EMAIL`, Cloudflare's Email Service |
+| `worker::Crypto` | `random(count) -> Bytes`, `sha256(data) -> Bytes`, `verify(key, data, signature) -> Bool` | |
 
 ```rust
 fn title(id: Int) -> Option<worker::Value> needs worker::Database fails worker::Problem {
@@ -271,13 +272,21 @@ fn title(id: Int) -> Option<worker::Value> needs worker::Database fails worker::
 }
 ```
 
-- All of them `fails worker::Problem`, which is `Conflict(message)` when a rule of the database refuses a change, such as
-  `UNIQUE`, and `Failed(message)` otherwise.
+- All of them have `fails worker::Problem`, except `random` and `sha256`. The problem is `Conflict(message)` when a rule of
+  the database refuses a change, such as `UNIQUE`, and `Failed(message)` otherwise.
 - A `worker::Value` is `Null`, `Number(Int)`, `Text(Str)` or `Data(Bytes)`. D1 cannot pass whole numbers beyond 2^53, and Agua
   has no fractions, so a query with one of those fails instead of rounding.
 - `Database.change` makes all of its changes or none. `Bucket.create` writes only if the key is new, and says whether it did.
 - `Bucket.list` returns some of the keys after `after`. Ask again with the last one until the list is empty.
 - `Http.send` does not follow redirects.
+- `Crypto.random` gives bytes that nobody can guess, for tokens and sessions. `digest` is no replacement for `sha256`.
+- `Crypto.verify` takes a `worker::Rsa(modulus, exponent)`, `worker::P256(x, y)` or `worker::Ed25519(x)`, which are the keys of
+  `RS256`, `ES256` and `EdDSA`. A wrong signature is `false`. What cannot be a key is `Failed`, and so is an RSA key below
+  2048 bits. `verify` checks a signature and nothing else, so who a token is for and when it ends is up to you.
+
+`worker::to_base64url` and `worker::from_base64url` turn bytes into the text that tokens, passkeys and their keys use, and back.
+Passkeys send signatures of `P256` in another form, which `worker::from_der` turns into the one for `verify`. They need no
+service, and the last two return `None` for anything that is not in that form.
 
 The first `--worker` build writes the names into `wrangler.jsonc`. Later ones leave that file alone and say what it lacks.
 Native programs do not have these services. A test uses a `layer` of its own, as for any other service, and

@@ -1,6 +1,6 @@
 // A Worker that uses every service of the module `worker`. tests/web.mjs plays Cloudflare's part.
 
-fn respond(request: Request) -> Response needs worker::Database, worker::Bucket, worker::Http, worker::Email {
+fn respond(request: Request) -> Response needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Crypto {
   let body = answer(request) catch {
     worker::Conflict(m) => "conflict: ${m}"
     worker::Failed(m) => "failed: ${m}"
@@ -8,7 +8,7 @@ fn respond(request: Request) -> Response needs worker::Database, worker::Bucket,
   Response { status: 200, headers: [], body }
 }
 
-fn answer(r: Request) -> Str needs worker::Database, worker::Bucket, worker::Http, worker::Email fails worker::Problem {
+fn answer(r: Request) -> Str needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Crypto fails worker::Problem {
   if r.path == "/query" {
     let bytes = empty_bytes().push_bytes(65280, 2)
     let values = [worker::Text("ñ\n"), worker::Number(-9007199254740991), worker::Null, worker::Data(bytes)]
@@ -36,6 +36,26 @@ fn answer(r: Request) -> Str needs worker::Database, worker::Bucket, worker::Htt
   } else if r.path == "/email" {
     worker::Email.send(worker::Message { from: "a@b.c", to: "d@e.f", subject: "s", text: "t", html: None })?
     "sent"
+  } else if r.path == "/crypto" {
+    let data = empty_bytes().push_text("agua")
+    let rsa = worker::Rsa(bytes("vz4B1IeWUAFH11RonHVmvR1TXYWthvjE_8Hv0ViqUSwkIWGe-1q2GZyqCCQ6Mtn7hIZ-JqYXq38Jjvxx17RVxelldPZzTZQy6bohCVV2QyBg0w8rrO1pwTuBgtSJvVAuk_TDXyo1AFuiaUCRFxTpT_5QMDRsK0JeG_pD6KWjBlkOzn69J4UirB2Lh5rvQ-7GtdtaL3E0bYLc1X56ovLG-ciqMsHKxJD-zPby7qNY307Q8sde_YVafvRgAsdGWvy54T2lpERjm_cM2z_O0W_oR1SAfLTP5qoaKGWs_FiBvfLS2-n_CGTA5Tn7-tAsxvT4UqpUobWKEs0p1UrlLzAksw"), bytes("AQAB"))
+    let p256 = worker::P256(bytes("nSQS-TLd5x5vLwY-YBGF-sRcQm06SzsJ_zzAlRrl9Os"), bytes("CGvLfI9pZqahEl6AtQ_yPfGC98RjTrtnKszb6ZENxH4"))
+    let ed25519 = worker::Ed25519(bytes("1oUKyksWG_BAIox4MI9G08jdavnTAPQ1saP3uhblUM4"))
+    let der = bytes("MEYCIQD9kZ3Wcg7e7LMJnV2q4WgI9TGW9A_RYfnwfdcFfysqjQIhAKz4SjOA-JuxKDuZLp0pxNKi0hlvzLmhiRk_A446_NtL")
+    let right = [
+      worker::Crypto.verify(rsa, data, bytes("rem4a0jK1JHmRloRVJOnNOyyMMPZERiaNaC4H8AZ0Nz5_pZdZgM02Qifs45p8qW4pjTfzHd2FDrIn8tWvmzJbEdUdIaGFE3zmYtXNThems9R9oOYdF13dvA4p-qRytxzUIeOYujh3fCnLcv5fMr8saJOPhgXgB0ZjrXKrxV-R0b3STRSTKgzTA_M7qu5ZzdQsfnVy1IgjiFobXtb2KwoaeUT0KvlxoZ3_XamE16KCaQp4pirAAMEZ_DQbNDa7UCj1SChDASHfBgbg9bpA02DqM7XhAyaOyffnyld5e8xmMQoKhP0qwkaiauAd4LZMuWLjp0ucHfRLbMYXrlfQ1NXZQ"))?,
+      worker::Crypto.verify(p256, data, worker::from_der(der).or(empty_bytes()))?,
+      worker::Crypto.verify(ed25519, data, bytes("Qx3JyL7ir1o3l-eqKDldNcU4Yn37vTYK2_ttSCms8VVFtcOzPCiVuhmoTdV6K_NvHHa5dI4GjiHLrL8CJ0ozDQ"))?,
+    ]
+    let wrong = for key in [rsa, p256, ed25519] with all = [] {
+      all.push(worker::Crypto.verify(key, data, der)?).push(worker::Crypto.verify(key, data, empty_bytes())?)
+    }
+    let a = worker::Crypto.random(70000)
+    let fresh = a.byte_count() == 70000 && a != worker::Crypto.random(70000) && worker::Crypto.random(0) == empty_bytes()
+    "${right} ${wrong} ${fresh} ${worker::to_base64url(worker::Crypto.sha256(empty_bytes().push_text("abc")))}"
+  } else if r.path == "/weak" {
+    let short = for _ in 0..128 with b = empty_bytes() { b.push_bytes(255, 1) }
+    "${worker::Crypto.verify(worker::Rsa(short, bytes("AQAB")), short, short)?}"
   } else if r.path == "/echo" {
     "${worker::Database.query(r.query, [])?[0][0]}"
   } else {
@@ -61,3 +81,49 @@ fn first(sql: Str) -> List<worker::Value> needs worker::Database {
 test "a layer stands in for the database" {
   provide Table([]) { assert first("sql") == [worker::Number(1)] && Table.asked == ["sql"] }
 }
+
+fn bytes(text: Str) -> Bytes { worker::from_base64url(text).or(empty_bytes()) }
+
+fn of(all: List<Int>) -> Bytes { for n in all with b = empty_bytes() { b.push_bytes(n, 1) } }
+
+test "base64url" {
+  assert worker::to_base64url(empty_bytes().push_text("foobar")) == "Zm9vYmFy"
+  assert worker::to_base64url(of([251, 255])) == "-_8" && worker::to_base64url(of([255])) == "_w"
+  assert worker::from_base64url("") == Some(empty_bytes()) && worker::from_base64url("-_8") == Some(of([251, 255]))
+  // One letter too many, `=`, the letters of plain base64, and bits that stand for nothing.
+  for wrong in ["Z", "Zg==", "+/8", "Zh", "Zm9 "] { assert worker::from_base64url(wrong) == None }
+}
+
+test "base64url gives back what it got" (all: List<Int>) {
+  let data = of(for n in all with small = [] { small.push(bit_and(n, 255)) })
+  assert worker::from_base64url(worker::to_base64url(data)) == Some(data)
+}
+
+// The numbers `r` and `s`, each as DER writes it.
+fn der(r: List<Int>, s: List<Int>) -> Bytes { of([48, r.len() + s.len() + 4, 2, r.len()] ++ r ++ [2, s.len()] ++ s) }
+
+test "signatures in DER" {
+  let raw = numbers(der([1, 2], [0, 200]))
+  assert raw.byte_count() == 64 && raw.copy_bytes(30, 32) == of([1, 2]) && raw.copy_bytes(62, 64) == of([0, 200])
+  let full = for _ in 0..32 with all = [0] { all.push(255) }
+  assert numbers(der(full, full)) == of(for i in 0..64 with all = [] { all.push(255) })
+  let long = for _ in 0..33 with all = [] { all.push(1) }
+  // Below zero, more zeros than needed, nothing, and too long.
+  for wrong in [der([200], [1]), der([0, 1], [1]), der([1], [0, 0]), der([], [1, 1, 1]), der(long, [1])] {
+    assert worker::from_der(wrong) == None
+  }
+  let good = der([1], [1])
+  assert worker::from_der(good.push_bytes(0, 1)) == None && worker::from_der(good.copy_bytes(0, 7)) == None
+  assert worker::from_der(good.set_bytes(3, 9, 1)) == None && worker::from_der(good.set_bytes(6, 2, 1)) == None
+}
+
+test "no bytes break `from_der`" (all: List<Int>) {
+  let start = of([48, all.len()] ++ (for n in all with small = [] { small.push(bit_and(n, 63)) }))
+  let size = match worker::from_der(start) {
+    Some(raw) => raw.byte_count()
+    None => 64
+  }
+  assert size == 64
+}
+
+fn numbers(signature: Bytes) -> Bytes { worker::from_der(signature).or(empty_bytes()) }

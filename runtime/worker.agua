@@ -15,6 +15,10 @@ pub struct Call { method: Str, url: Str, headers: List<Header>, body: Str }
 
 pub struct Message { from: Str, to: Str, subject: Str, text: Str, html: Option<Str> }
 
+// A public key. `Rsa` holds the modulus and the exponent, highest byte first, and signs as RS256 does. `P256` holds x and y,
+// and signs as ES256 does.
+pub enum Key { Rsa(Bytes, Bytes), P256(Bytes, Bytes), Ed25519(Bytes) }
+
 // A D1 database.
 pub service Database {
   // The rows that a statement returns. Each `?` stands for the next value.
@@ -42,6 +46,14 @@ pub service Http {
 // Cloudflare's Email Service.
 pub service Email {
   fn send(message: Message) fails Problem
+}
+
+pub service Crypto {
+  // Bytes that nobody can guess.
+  fn random(count: Int) -> Bytes
+  fn sha256(data: Bytes) -> Bytes
+  // Whether the owner of the key signed the data. It fails if this cannot be a key, or is an RSA key below 2048 bits.
+  fn verify(key: Key, data: Bytes, signature: Bytes) -> Bool fails Problem
 }
 
 layer CloudDatabase for Database {
@@ -110,11 +122,116 @@ layer CloudEmail for Email {
   }
 }
 
+layer CloudCrypto for Crypto {
+  fn random(count: Int) -> Bytes {
+    if count < 0 { trap("`random` needs a count of 0 or more, not ${count}") }
+    certain(asking("random").push_bytes(count, 8))
+  }
+  fn sha256(data: Bytes) -> Bytes { certain(asking("sha256").push_all(data)) }
+  fn verify(key: Key, data: Bytes, signature: Bytes) -> Bool fails Problem {
+    let start = asking("verify")
+    let keyed = match key {
+      Rsa(modulus, exponent) => start.add_text("rsa").add_data(modulus).add_data(exponent)
+      P256(x, y) => start.add_text("p256").add_data(x).add_data(y)
+      Ed25519(x) => start.add_text("ed25519").add_data(x).add_data(empty_bytes())
+    }
+    answered(keyed.add_data(signature).push_all(data))?.next_number().number == 1
+  }
+}
+
+fn certain(request: Bytes) -> Bytes {
+  let r = answered(request) catch { p => trap("${p}") }
+  r.bytes.copy_bytes(r.at, r.bytes.byte_count())
+}
+
+// ---- Forms of bytes ----
+
+// Passkeys send signatures of `P256` in DER, and `verify` takes the two numbers in 32 bytes each. `None` if it is not that.
+pub fn from_der(signature: Bytes) -> Option<Bytes> {
+  let n = signature.byte_count()
+  if n < 8 || n > 72 || signature.byte_at(0) != 48 || signature.byte_at(1) != n - 2 {
+    None
+  } else {
+    match der_number(signature, 2) {
+      Some(r) => {
+        let next = 4 + signature.byte_at(3)
+        match der_number(signature, next) {
+          Some(s) => if next + 2 + signature.byte_at(next + 1) == n { Some(r.push_all(s)) } else { None }
+          None => None
+        }
+      }
+      None => None
+    }
+  }
+}
+
+// The positive number at `at`, in 32 bytes. DER allows one way to write it: with a 0 in front only if it would look negative.
+fn der_number(b: Bytes, at: Int) -> Option<Bytes> {
+  if at < 0 || at + 2 >= b.byte_count() {
+    None
+  } else {
+    let size = b.byte_at(at + 1)
+    let from = at + 2
+    if b.byte_at(at) != 2 || size == 0 || size > 33 || from + size > b.byte_count() || b.byte_at(from) > 127 {
+      None
+    } else {
+      let padded = b.byte_at(from) == 0
+      let wrong = padded && (size == 1 || b.byte_at(from + 1) < 128) || !padded && size == 33
+      let start = if padded { from + 1 } else { from }
+      let zeros = for _ in 0..32 - (from + size - start) with z = empty_bytes() { z.push_bytes(0, 1) }
+      if wrong { None } else { Some(zeros.push_all(b.copy_bytes(start, from + size))) }
+    }
+  }
+}
+
+fn letters() -> Str { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
+
+// Text that is safe in addresses, headers and cookies, as tokens and passkeys use it. It has no `=` at the end.
+pub fn to_base64url(data: Bytes) -> Str {
+  let n = data.byte_count()
+  let all = for i in 0..(n + 2) / 3 with out = empty_bytes() {
+    let at = 3 * i
+    let second = if at + 1 < n { data.byte_at(at + 1) } else { 0 }
+    let third = if at + 2 < n { data.byte_at(at + 2) } else { 0 }
+    let word = data.byte_at(at) * 65536 + second * 256 + third
+    let count = if n - at > 2 { 4 } else { n - at + 1 }
+    for k in 0..count with out = out { out.push_bytes(letters().byte(bit_and(shift_right(word, 18 - 6 * k), 63)), 1) }
+  }
+  all.copy_text(0, all.byte_count())
+}
+
+// `None` for anything that `to_base64url` would not write, so that no two texts stand for the same bytes.
+pub fn from_base64url(text: Str) -> Option<Bytes> {
+  let n = text.size()
+  let known = for i in 0..n with known = n % 4 != 1 { known && letter_value(text.byte(i)) >= 0 }
+  if !known {
+    None
+  } else {
+    let data = for i in 0..(n + 3) / 4 with out = empty_bytes() {
+      let word = for k in 0..4 with word = 0 { word * 64 + (if 4 * i + k < n { letter_value(text.byte(4 * i + k)) } else { 0 }) }
+      let count = if n - 4 * i > 3 { 3 } else { n - 4 * i - 1 }
+      for k in 0..count with out = out { out.push_bytes(bit_and(shift_right(word, 16 - 8 * k), 255), 1) }
+    }
+    if to_base64url(data) == text { Some(data) } else { None }
+  }
+}
+
+fn letter_value(c: Int) -> Int {
+  if c > 64 && c < 91 { c - 65 }
+  else if c > 96 && c < 123 { c - 71 }
+  else if c > 47 && c < 58 { c + 4 }
+  else if c == 45 { 62 }
+  else if c == 95 { 63 }
+  else { -1 }
+}
+
 // ---- Requests and answers ----
 
 fn asking(operation: Str) -> Bytes { empty_bytes().add_text(operation) }
 
 fn add_text(b: Bytes, text: Str) -> Bytes { b.push_bytes(text.size(), 8).push_text(text) }
+
+fn add_data(b: Bytes, data: Bytes) -> Bytes { b.push_bytes(data.byte_count(), 8).push_all(data) }
 
 fn put_values(b: Bytes, values: List<Value>) -> Bytes {
   for v in values with b = b.push_bytes(values.len(), 8) {
@@ -122,7 +239,7 @@ fn put_values(b: Bytes, values: List<Value>) -> Bytes {
       Null => b.push_bytes(0, 8)
       Number(n) => b.push_bytes(1, 8).push_bytes(n, 8)
       Text(s) => b.push_bytes(2, 8).add_text(s)
-      Data(d) => b.push_bytes(3, 8).push_bytes(d.byte_count(), 8).push_all(d)
+      Data(d) => b.push_bytes(3, 8).add_data(d)
     }
   }
 }

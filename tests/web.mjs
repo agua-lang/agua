@@ -54,7 +54,7 @@ if (verb === 'run') {
     console.log(method, at, answer.status, answer.headers.get('x-query'), await answer.text())
   }
   if (verb === 'wait') {
-    for (const at of ['/query', '/half', '/conflict', '/bucket', '/http', '/lost', '/email', '/trap']) await ask('GET', at)
+    for (const at of ['/query', '/half', '/conflict', '/bucket', '/http', '/lost', '/email', '/crypto', '/weak', '/trap']) await ask('GET', at)
     // Two programs that wait at the same time do not get each other's answers.
     const both = await Promise.all(['/echo?one', '/echo?two'].map(at => worker.fetch(new Request('http://agua' + at), env)))
     console.log(await both[0].text(), await both[1].text())
