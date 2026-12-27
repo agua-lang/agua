@@ -15,8 +15,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # What one machine builds for all the others. They check that they build the same, and run what is for them.
+  cross:
+    name: Build for every target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      - run: mkdir cross && build/agua run tests/cross.agua build/agua cross
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cross
+          path: cross
+
   test:
     name: Test on ${{ matrix.runner }}
+    needs: cross
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -41,11 +58,38 @@ jobs:
           xcrun simctl bootstatus "$phone"
       - run: ./build.sh
       - run: build/agua run tests/run.agua build/agua
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cross
+          path: cross
+      - run: mkdir mine && build/agua run tests/cross.agua build/agua mine cross
+
+  # Nothing is built for Windows here: the compiler and the test come from Linux.
+  windows:
+    name: Test on windows-2025
+    needs: cross
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The programs contain the text of some files, so their lines have to end as they do elsewhere.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cross
+          path: cross
+      - run: mkdir mine && cross/cross-windows-x64.exe cross/agua-windows-x64.exe mine cross
+      - run: cross/agua-windows-x64.exe test tests/semantics.agua
 
   check:
     name: Look for something to release
     if: github.repository == 'agua-lang/agua' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

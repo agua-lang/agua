@@ -1,0 +1,15 @@
+// A program that does not exist ends with 127, whether someone waits for it or not. tests/cross.agua runs this everywhere.
+fn ending(id: Int) -> Int needs Clock, Process {
+  match Process.ended(id) {
+    Some(status) => status
+    None => {
+      Clock.pause(1)
+      ending(id)
+    }
+  }
+}
+fn main() needs Clock, Console, Process {
+  let first = Process.start(["nope"])
+  let second = Process.start(["./nope/nope", "a b"])
+  Console.print("${Process.run(["nope"])} ${ending(first)} ${ending(second)} ${ending(first)} ${first == second}")
+}

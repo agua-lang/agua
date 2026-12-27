@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + everywhere(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -220,6 +220,14 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
     failed + verdict("clang agrees on ${path}", ok, mine)
   }
+}
+
+// CI runs the same program again to compare what machines build, as tests/cross.agua says.
+fn everywhere(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/cross"
+  let _ = Process.run(["mkdir", folder])
+  let ran = agua(under, ["run", "tests/cross.agua", under.agua, folder])?
+  verdict("builds for every target without other tools", ran.status == 0, ran)
 }
 
 // A program has to do on a phone what it does here. The simulator runs what Agua makes for it when one has started, and Linux

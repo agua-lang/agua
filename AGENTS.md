@@ -76,6 +76,9 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   `tests/run.agua` runs `tests/phone.agua` in an iPhone simulator if one has started, and as an Android program on ARM64 Linux.
   The compiler built that way must produce the same bytes as the x86-64 one.
+- `tests/cross.agua` checks that a machine builds the same programs for every target as another one, without other tools, and runs
+  those from there. CI does that between Linux, macOS and Windows. Wine is not enough for Windows: it allows calls with a stack
+  that is not aligned to 16 bytes.
 - `compiler/prove.agua` must follow exactly what a running program does. Whatever it does not know has to become an
   unknown value, never a guess. When you change it or the meaning of the language, add a false claim that a wrong version
   would accept to `proofs` in `tests/run.agua`.
