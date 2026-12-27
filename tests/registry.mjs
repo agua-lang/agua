@@ -10,7 +10,10 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 
-export const origin = 'https://gotas.test'
+export const origin = 'https://agua.test'
+const registry = `${origin}/gotas`
+// Where a path of the registry is: the pages of gotas are next to it, and everything else is in it.
+const place = path => path.startsWith('/@') ? origin + path : registry + path.replace(/^\/(?=\?|$)/, '')
 export const settings = { ORIGIN: origin, GITHUB_CLIENT_ID: 'id&1', GITHUB_CLIENT_SECRET: 'secret', KEEPERS: 'agua-lang' }
 
 const sha256 = data => createHash('sha256').update(data).digest()
@@ -55,7 +58,7 @@ class Browser {
   async ask(path, form, headers = {}) {
     const cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ')
     const body = form && new URLSearchParams(form).toString()
-    const answer = await this.serve(new Request(origin + path, { method: form ? 'POST' : 'GET', body, redirect: 'manual', headers: { cookie, ...(form && { origin }), ...headers } }))
+    const answer = await this.serve(new Request(place(path), { method: form ? 'POST' : 'GET', body, redirect: 'manual', headers: { cookie, ...(form && { origin }), ...headers } }))
     for (const line of answer.headers.getSetCookie()) {
       assert.match(line, /^__Host-[a-z]+=[^;]*; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=\d+$/)
       const [name, value] = line.split(';')[0].split(/=(.*)/)
@@ -68,7 +71,7 @@ class Browser {
     const github = new URL(start.to)
     assert.equal(github.origin + github.pathname, 'https://github.com/login/oauth/authorize')
     assert.equal(github.searchParams.get('client_id'), settings.GITHUB_CLIENT_ID)
-    assert.equal(github.searchParams.get('redirect_uri'), `${origin}/signed-in`)
+    assert.equal(github.searchParams.get('redirect_uri'), `${registry}/signed-in`)
     challenges.set(name, github.searchParams.get('code_challenge'))
     return this.ask(`/signed-in?code=${name}&state=${github.searchParams.get('state')}`)
   }
@@ -94,7 +97,7 @@ class Device {
     const client = Buffer.from(JSON.stringify({ type: making ? 'webauthn.create' : 'webauthn.get', challenge: intent, origin, crossOrigin: false, ...lie.client }))
     const flags = lie.flags ?? (making ? 0x45 : 0x05)
     const size = Buffer.from([0, this.id.length])
-    const device = Buffer.concat([sha256(lie.host ?? 'gotas.test'), Buffer.from([flags, 0, 0, 0, 0]), ...(making ? [Buffer.alloc(16), size, this.id, this.cose()] : [])])
+    const device = Buffer.concat([sha256(lie.host ?? 'agua.test'), Buffer.from([flags, 0, 0, 0, 0]), ...(making ? [Buffer.alloc(16), size, this.id, this.cose()] : [])])
     const signature = sign('sha256', Buffer.concat([device, sha256(lie.signed ?? client)]), this.keys.privateKey)
     return { intent: lie.sent ?? intent, client: b64(client), device: b64(device), signature: making ? '' : b64(signature), passkey: making ? '' : b64(this.id) }
   }
@@ -104,7 +107,7 @@ const now = () => Math.floor(Date.now() / 1000)
 
 export function token(provider, change = {}, how = {}) {
   const claims = {
-    iss: issuers[provider], aud: origin, iat: now() - 5, nbf: now() - 10, exp: now() + 300, sha: commit,
+    iss: issuers[provider], aud: registry, iat: now() - 5, nbf: now() - 10, exp: now() + 300, sha: commit,
     ...(provider === 'github'
       ? { event_name: 'push', repository: 'Ada/web', repository_id: '74', run_id: '5', workflow_ref: 'Ada/web/.github/workflows/release.yml@refs/heads/main' }
       : { pipeline_source: 'push', project_path: 'ada/sub/text', project_id: '20', pipeline_id: '6', ci_config_ref_uri: 'gitlab.com/ada/sub/text//.gitlab-ci.yml@refs/heads/main' }),
@@ -126,7 +129,7 @@ export async function play(serve, mails, sql, agua) {
   const [ada, eve, nobody] = [new Browser(serve), new Browser(serve), new Browser(serve)]
   const [phone, laptop, stolen, third] = [new Device(), new Device('rsa'), new Device(), new Device()]
   const offer = async (path, data, bearer) => {
-    const answer = await serve(new Request(`${origin}/offer/${path}`, { method: 'POST', body: data, headers: bearer ? { authorization: `Bearer ${bearer}` } : {} }))
+    const answer = await serve(new Request(`${registry}/offer/${path}`, { method: 'POST', body: data, headers: bearer ? { authorization: `Bearer ${bearer}` } : {} }))
     return { status: answer.status, text: await answer.text() }
   }
   const act = async (who, device, form, lie) => {
@@ -196,7 +199,7 @@ export async function play(serve, mails, sql, agua) {
   is(await offer('ada/web/1.0.0', data), 401)
   const other = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const wrong = [
-    token('github', { aud: 'https://github.com/Ada' }), token('github', { aud: [origin] }), token('github', { exp: now() - 1 }), token('github', { nbf: now() + 900 }),
+    token('github', { aud: 'https://github.com/Ada' }), token('github', { aud: origin }), token('github', { aud: [registry] }), token('github', { exp: now() - 1 }), token('github', { nbf: now() + 900 }),
     token('github', { iat: now() - 7200 }), token('github', { iss: 'https://evil.test' }), token('github', { event_name: 'pull_request_target' }), token('github', { event_name: 'workflow_run' }),
     token('github', {}, { keys: other }), token('github', {}, { head: { kid: 'unknown' } }), token('github', {}, { head: { alg: 'none' }, signature: '' }), token('github', {}, { head: { alg: 'HS256' } }),
     token('github', {}, { text: t => `${t.split('.')[0]}.${b64(JSON.stringify({ ...JSON.parse(Buffer.from(t.split('.')[1], 'base64url')), repository_id: '75' }))}` }),
@@ -214,7 +217,7 @@ export async function play(serve, mails, sql, agua) {
 
   // An offer is seen by its owner alone, and stays what it is.
   if (mails) mails.length = 0
-  is(await offer('ada/web/1.0.0', data, token('github')), 201, `${origin}/offer/ada/web/1.0.0`)
+  is(await offer('ada/web/1.0.0', data, token('github')), 201, `${registry}/offer/ada/web/1.0.0`)
   is(await offer('ada/web/1.0.0', data, token('github')), 200, 'offered already')
   is(await offer('ada/web/1.0.0', pack({ ...files, 'b.agua': '' }), token('github')), 409, 'other files')
   is(await offer('ada/web/1.0.1', data, token('github', { repository_id: '99' })), 403, 'does not trust')
@@ -247,7 +250,7 @@ export async function play(serve, mails, sql, agua) {
 
   // What everyone gets.
   assert.match((await nobody.ask('/versions/ada/web')).text, new RegExp(`^1\\.0\\.0 sha256-${hash} public \\d+\\n$`))
-  const file = await serve(new Request(`${origin}/files/ada/web/1.0.0`))
+  const file = await serve(new Request(`${registry}/files/ada/web/1.0.0`))
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), data)
   assert.ok(!is(await nobody.ask('/@ada/web'), 200, 'since 20').text.includes('<script>'))
   is(await nobody.ask('/?q=WEB'), 200, 'href="/@ada/web"')
@@ -255,10 +258,10 @@ export async function play(serve, mails, sql, agua) {
   is(await offer('ada/web/1.0.0', data, token('github')), 200, 'public already')
 
   // Counted once for each download, and not for a question.
-  is(await serve(new Request(`${origin}/files/ada/web/1.0.0`, { method: 'HEAD' })).then(async a => ({ status: a.status, text: await a.text() })), 200)
+  is(await serve(new Request(`${registry}/files/ada/web/1.0.0`, { method: 'HEAD' })).then(async a => ({ status: a.status, text: await a.text() })), 200)
   const card = is(await nobody.ask('/@ada/web'), 200, '<b>1 download</b>').text
-  assert.ok(card.includes(`<meta property="og:image" content="${origin}/image/ada/web/1.0.0.png">`))
-  const image = Buffer.from(await (await serve(new Request(`${origin}/image/ada/web/1.0.0.png`))).arrayBuffer())
+  assert.ok(card.includes(`<meta property="og:image" content="${registry}/image/ada/web/1.0.0.png">`))
+  const image = Buffer.from(await (await serve(new Request(`${registry}/image/ada/web/1.0.0.png`))).arrayBuffer())
   const chunks = {}
   for (let at = 8; at < image.length;) {
     const [size, body] = [image.readUInt32BE(at), at + 8]
@@ -365,6 +368,21 @@ export async function play(serve, mails, sql, agua) {
   is(await act(eve, old, { action: 'add-passkey' }), 403, 'not one of yours')
   is(await act(eve, fresh, { action: 'discard', org: 'ada', gota: 'text', version: '0.1.3', hash }), 303)
 
+  // The site is at the same address, and every link leads somewhere.
+  const load = async path => serve(new Request(origin + path, { headers: { cookie: [...ada.cookies].map(c => c.join('=')).join('; ') } }))
+  const [seen, links] = [new Set(), ['/']]
+  while (links.length) {
+    const path = links.pop()
+    if (seen.has(path)) continue
+    seen.add(path)
+    const answer = await load(path)
+    assert.ok(answer.status === 200 || path === '/gotas/sign-in', `${path} answers ${answer.status}`)
+    if (!answer.headers.get('content-type')?.startsWith('text/html')) continue
+    for (const [, link] of (await answer.text()).matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
+  }
+  for (const path of ['/', '/water.js', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
+  for (const path of ['/you', '/log', '/files/ada/web/1.1.0', '/gotas/@ada/web', '/nothing']) assert.equal((await load(path)).status, 404, path)
+
   // Every entry of the log vouches for the one before.
   let last = '-'
   const entries = await log()
@@ -407,14 +425,14 @@ async function commands(agua, serve, publish, end) {
     for await (const part of q) body.push(part)
     asked.push(q.url)
     // GitHub gives a job its token this way.
-    if (q.url === `/token?job=1&audience=http://${q.headers.host}`) return a.writeHead(q.headers.authorization === 'Bearer job' ? 200 : 401).end(JSON.stringify({ count: 1, value: token('github') }))
+    if (q.url === `/gotas/token?job=1&audience=http://${q.headers.host}/gotas`) return a.writeHead(q.headers.authorization === 'Bearer job' ? 200 : 401).end(JSON.stringify({ count: 1, value: token('github') }))
     const answer = await serve(new Request(origin + q.url, { method: q.method, headers: q.headers, body: body.length ? Buffer.concat(body) : undefined }))
     let data = Buffer.from(await answer.arrayBuffer())
-    if (q.url.startsWith('/versions/')) data = Buffer.from(data.toString().replace(/(public|withdrawn) (\d+)/g, (_, state, time) => `${state} ${time - age}`))
+    if (q.url.startsWith('/gotas/versions/')) data = Buffer.from(data.toString().replace(/(public|withdrawn) (\d+)/g, (_, state, time) => `${state} ${time - age}`))
     a.writeHead(answer.status).end(lie(data, q.url))
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
-  const env = { ...process.env, AGUA_CACHE: at('cache'), AGUA_TOKEN: '', ACTIONS_ID_TOKEN_REQUEST_URL: '', AGUA_REGISTRY: `http://localhost:${server.address().port}` }
+  const env = { ...process.env, AGUA_CACHE: at('cache'), AGUA_TOKEN: '', ACTIONS_ID_TOKEN_REQUEST_URL: '', AGUA_REGISTRY: `http://localhost:${server.address().port}/gotas` }
   const run = (args, more) => new Promise(done => execFile(agua, args, { cwd: folder, env: { ...env, ...more } }, (e, out, err) => done({ status: e ? e.code : 0, text: out + err })))
   const says = async (args, status, part, more) => {
     const ran = await run(args, more)
@@ -460,7 +478,7 @@ async function commands(agua, serve, publish, end) {
     const again = () => rmSync(at('app/gotas'), { recursive: true })
     again()
     await says(['run', 'app'], 0, 'hi you\n')
-    assert.deepEqual(asked, ['/files/ada/greet/1.0.0'])
+    assert.deepEqual(asked, ['/gotas/files/ada/greet/1.0.0'])
     again()
     lie = data => Buffer.concat([data.subarray(0, -1), Buffer.from('!')])
     await says(['run', 'app'], 2, 'something else')
@@ -493,7 +511,7 @@ async function commands(agua, serve, publish, end) {
     await says(['run', 'app'], 0, 'hello you\n')
 
     // The registry cannot change its mind, and a withdrawn version still builds where it is locked.
-    lie = (data, url) => url.startsWith('/versions/') ? data.toString().replace(hash('hello'), hash('hi')) : data
+    lie = (data, url) => url.startsWith('/gotas/versions/') ? data.toString().replace(hash('hello'), hash('hi')) : data
     await says(['lock', 'app'], 2, 'must never happen')
     lie = x => x
     await end('withdraw', '1.2.0', 'it \u009b2J leaks')
@@ -555,7 +573,7 @@ if (process.argv[2]) {
   globalThis.fetch = (url, options) => outside(new Request(url, options))
   await play(request => worker.fetch(request, env), mails, sql => db.exec(sql), process.argv[3] && resolve(process.argv[3]))
   // Pictures cost more than pages, and the addresses of one customer count together.
-  const from = async (path, address) => (await worker.fetch(new Request(origin + path, { headers: { 'cf-connecting-ip': address } }), env)).status
+  const from = async (path, address) => (await worker.fetch(new Request(place(path), { headers: { 'cf-connecting-ip': address } }), env)).status
   const pictures = []
   for (let i = 0; i <= 60; i++) pictures.push(await from('/image/ada/web/1.1.0.png', `2001:db8:1:2::${i}`))
   assert.deepEqual([pictures.indexOf(429), await from('/versions/ada/web', '2001:db8:1:2:3::'), await from('/versions/ada/web', '2001:db8:1:3::')], [60, 429, 200])

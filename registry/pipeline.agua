@@ -30,7 +30,7 @@ fn read_run(token: Str) -> Run needs worker::Http, worker::Crypto, Clock, Proces
   let key = signing_key(provider, json::text_field(head, "kid").or(""))?
   let right = worker::Crypto.verify(key, bytes_of("${parts[0]}.${parts[1]}"), signature) catch { p => fail Broken("${p}") }
   if !right { fail no_token("its signature is wrong") }
-  check_times(claims, origin(), now())?
+  check_times(claims, address(), now())?
   run_of(provider, claims)?
 }
 

@@ -1,6 +1,7 @@
 # The registry of gotas
 
-[`registry`](../registry) is a server in Agua for Cloudflare Workers. It is not online yet.
+[`registry`](../registry) is a server in Agua for Cloudflare Workers. It is not online yet. It will be a part of
+https://agua-lang.org: one Worker serves [the site](../site) and the registry, which is under `/gotas`.
 
 A pipeline can only **offer** a release. It becomes public when a member of its organization confirms it with a passkey, and
 from then on it never changes. There are no publishing tokens, so none can be stolen.
@@ -85,7 +86,7 @@ offer:
     - if: $CI_COMMIT_TAG
   id_tokens:
     AGUA_TOKEN:
-      aud: https://gotas.agua-lang.org
+      aud: https://agua-lang.org/gotas
   script:
     - agua test . && agua offer . agua-lang/web "$CI_COMMIT_TAG"
 ```
@@ -94,8 +95,8 @@ Neither has run on GitHub or GitLab yet, since the registry is not online.
 
 ## What an offer has to be
 
-`agua offer` sends the package to `POST /offer/ORGANIZATION/NAME/VERSION`, with the token as `Authorization: Bearer TOKEN`. The
-audience of the token is the address of the registry.
+`agua offer` sends the package to `POST /gotas/offer/ORGANIZATION/NAME/VERSION`, with the token as `Authorization: Bearer TOKEN`. The
+audience of the token is the address of the registry, as in `https://agua-lang.org/gotas`.
 
 - **The token** is signed by GitHub or GitLab with RS256, is meant for this registry and has not expired.
 - **The pipeline** is the trusted one: provider, repository and workflow file. From the first offer on, the repository's
@@ -111,12 +112,15 @@ names. `agua lock` hashes exactly these bytes.
 
 | Address | Answer |
 |---|---|
-| `/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public`, `withdrawn` or `blocked`, the time it became public, and why it no longer is |
-| `/files/ORGANIZATION/NAME/VERSION` | The package. Offered and blocked ones are not there |
-| `/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
-| `/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
+| `/gotas/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public`, `withdrawn` or `blocked`, the time it became public, and why it no longer is |
+| `/gotas/files/ORGANIZATION/NAME/VERSION` | The package. Offered and blocked ones are not there |
+| `/gotas/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
+| `/gotas/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
 
 A withdrawn version keeps its file, so that programs with it in `gotas.lock` still build.
+
+People read the pages `/@ORGANIZATION` and `/@ORGANIZATION/NAME`. `AGUA_REGISTRY` points `agua` to another registry, as in
+`http://localhost:8787/gotas`.
 
 A `GET` of a package counts as a download. The page of a gota shows those of today and the six days before.
 
@@ -133,12 +137,15 @@ npx wrangler d1 execute registry --local --file ../../registry/schema.sql
 npx wrangler dev
 ```
 
+The site is a gota of the registry that may use no services, so nothing in it can reach accounts or releases. After a change to
+it, run `agua lock registry`.
+
 It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` and the name of the server.
 
 | Setting | What it is |
 |---|---|
-| `ORIGIN` | The address with `https://` and nothing after the name |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | An OAuth app on GitHub whose callback is `ORIGIN/signed-in` |
+| `ORIGIN` | The address of the site, with `https://` and nothing after the name |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | An OAuth app on GitHub whose callback is `ORIGIN/gotas/signed-in` |
 | `KEEPERS` | The organization in this registry whose members can block versions. Without it nobody can |
 
 ## Opening it
@@ -151,7 +158,7 @@ building as above:
 2. Lock the bucket, so that nobody can delete or replace a file: `npx wrangler r2 bucket lock add registry gotas gotas/ --retention-indefinite`.
 3. Let Cloudflare's Email Service send from the name of the server.
 4. Create the tables with `npx wrangler d1 execute registry --remote --file ../../registry/schema.sql`.
-5. Add the name of the server to `wrangler.jsonc` as a custom domain, and `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` as `vars`.
+5. Take `agua-lang.org` from the Pages project that has it now, add it to `wrangler.jsonc` as a custom domain, and add `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` as `vars`.
 6. Run `npx wrangler secret put GITHUB_CLIENT_SECRET`, then `npx wrangler deploy`.
 7. Sign in and create the organization in `KEEPERS` before you tell anyone about the registry.
 

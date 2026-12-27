@@ -71,7 +71,7 @@ fn offer(r: Request, w: Which, version: Str) -> Response
   let data = bytes_of(r.body)
   let _ = read_package(data)?
   let hash = hex(worker::Crypto.sha256(data))
-  let link = "${origin()}/offer/${full(w)}/${version}"
+  let link = "${address()}/offer/${full(w)}/${version}"
   let before = for old in releases_of(g)? with before = None { if old.version == version { Some(old) } else { before } }
   match before {
     Some(old) => {

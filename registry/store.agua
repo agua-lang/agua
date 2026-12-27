@@ -49,8 +49,10 @@ fn count_use(what: Str, most: Int) needs worker::Database, Clock fails Refusal {
 
 fn now() -> Int needs Clock { Clock.now_ms() / 1000 }
 
-// Where the registry is, such as `https://gotas.example`. Passkeys and tokens only count for this address.
+// The site that the registry is a part of, such as `https://agua.example`. Passkeys only count there.
 fn origin() -> Str needs Process { setting("ORIGIN") }
+// The registry itself. The tokens of pipelines are for this address.
+fn address() -> Str needs Process { "${origin()}/gotas" }
 fn host() -> Str needs Process { host_of(origin()) }
 
 fn setting(name: Str) -> Str needs Process {
@@ -65,7 +67,7 @@ fn host_of(address: Str) -> Str {
   address.slice(start, address.find_text(":", start).or(address.size()))
 }
 
-test "hosts" { assert host_of("https://gotas.example") == "gotas.example" && host_of("http://localhost:8787") == "localhost" }
+test "hosts" { assert host_of("https://agua.example") == "agua.example" && host_of("http://localhost:8787") == "localhost" }
 
 fn bytes_of(text: Str) -> Bytes { empty_bytes().push_text(text) }
 

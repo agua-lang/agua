@@ -3,7 +3,7 @@
 // it has the hash in the lock file.
 
 fn registry() -> Str needs Process fails Str {
-  let address = without_slash(Process.variable("AGUA_REGISTRY").or("https://gotas.agua-lang.org"))
+  let address = without_slash(Process.variable("AGUA_REGISTRY").or("https://agua-lang.org/gotas"))
   if !address.starts_with("https://") && !address.starts_with("http://localhost:") { fail "AGUA_REGISTRY has to start with https://" }
   address
 }

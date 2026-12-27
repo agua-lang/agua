@@ -1,8 +1,37 @@
 // The registry of gotas, a server in Agua. docs/registry.md says how it works and how to run it.
 //
-// Pipelines offer releases, people confirm them with a passkey, and programs read `/versions`, `/files` and `/log`.
+// Pipelines offer releases, people confirm them with a passkey, and programs read `/versions`, `/files` and `/log`. All of this
+// is under `/gotas`, except for the pages of organizations and gotas, such as `/@agua-lang/web`. The rest of the address
+// belongs to Agua's site, a gota that needs no services, so nothing in it can reach what the registry keeps.
 
 fn respond(r: Request) -> Response
+  needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Limiter, worker::Crypto, Console, Clock, Process
+{
+  match own_path(r.path) {
+    Some(path) => registered(Request { ..r, path })
+    None => site::respond(r)
+  }
+}
+
+// The path inside of the registry, if it is one.
+fn own_path(path: Str) -> Option<Str> {
+  if path == "/gotas" {
+    Some("/")
+  } else if path.starts_with("/gotas/") && !path.starts_with("/gotas/@") {
+    Some(path.slice(6, path.size()))
+  } else if path.starts_with("/@") {
+    Some(path)
+  } else {
+    None
+  }
+}
+
+test "what belongs to the registry" {
+  assert own_path("/gotas") == Some("/") && own_path("/gotas/files/a/b/1.0.0") == Some("/files/a/b/1.0.0") && own_path("/@a/b") == Some("/@a/b")
+  for other in ["/", "/style.css", "/gotas2", "/you", "/gotas/@a/b"] { assert own_path(other) == None }
+}
+
+fn registered(r: Request) -> Response
   needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Limiter, worker::Crypto, Console, Clock, Process
 {
   let parts = r.path.split("/")
@@ -88,7 +117,7 @@ fn route(r: Request, parts: List<Str>) -> Response
         "/sign-out" => sign_out(r)?
         "/stop-recovery" => {
           stop_recovery(account_in(session_now(r)?)?)?
-          go_to("/you", [])
+          go_to("/gotas/you", [])
         }
         _ => fail nothing_there()
       }
@@ -116,8 +145,6 @@ fn route(r: Request, parts: List<Str>) -> Response
       "/signed-in" => signed_in(r)?
       "/you" => you(session_now(r)?)?
       "/style.css" => asset("text/css", embed "style.css")
-      "/font.css" => asset("text/css", embed "../site/font.css")
-      "/icon.svg" => asset("image/svg+xml", embed "../site/icon.svg")
       "/passkey.js" => asset("text/javascript", embed "passkey.js")
       _ => fail nothing_there()
     }
@@ -153,26 +180,26 @@ fn done(r: Request) -> Response needs worker::Database, worker::Email, worker::C
   match c.action {
     Join => {
       join_registry(s, made_in(c)?)?
-      go_to("/you", [])
+      go_to("/gotas/you", [])
     }
     AddPasskey => ceremony(s, SavePasskey, "action=save-passkey")?
     SavePasskey => {
       let a = account_in(s)?
       change([add_passkey(s.github, made_in(c)?, now())], "This passkey exists already.")?
       tell(a.email, "A new passkey for ${a.name}", "Someone added a passkey to ${a.name}, confirmed with one that you had before.\n")
-      go_to("/you", [])
+      go_to("/gotas/you", [])
     }
     Recover => {
       begin_recovery(account_in(s)?, made_in(c)?)?
-      go_to("/you", [])
+      go_to("/gotas/you", [])
     }
     FinishRecovery => {
       finish_recovery(s, account_in(s)?)?
-      go_to("/you", [])
+      go_to("/gotas/you", [])
     }
     Found(org) => {
       found(s, org)?
-      go_to("/you", [])
+      go_to("/gotas/you", [])
     }
     AddMember(org, person) => {
       add_member(account_in(s)?, org, person)?

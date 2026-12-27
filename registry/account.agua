@@ -25,7 +25,7 @@ fn sign_in() -> Response needs worker::Crypto, Process {
   let secret = worker::to_base64url(worker::Crypto.random(32))
   let hash = worker::to_base64url(worker::Crypto.sha256(bytes_of(secret)))
   let query = [
-    "client_id=${encoded(setting("GITHUB_CLIENT_ID"))}", "redirect_uri=${encoded("${origin()}/signed-in")}", "scope=user%3Aemail%20read%3Aorg",
+    "client_id=${encoded(setting("GITHUB_CLIENT_ID"))}", "redirect_uri=${encoded("${address()}/signed-in")}", "scope=user%3Aemail%20read%3Aorg",
     "state=${hash}", "code_challenge=${hash}", "code_challenge_method=S256",
   ]
   go_to("https://github.com/login/oauth/authorize?${query.join("&")}", [kept_cookie("start", secret, 600)])
@@ -40,7 +40,7 @@ fn signed_in(r: Request) -> Response needs worker::Database, worker::Http, worke
   if given(query, "code") == "" { fail Refused(403, "GitHub did not confirm who you are.") }
   let form = [
     "client_id=${encoded(setting("GITHUB_CLIENT_ID"))}", "client_secret=${encoded(setting("GITHUB_CLIENT_SECRET"))}",
-    "code=${encoded(given(query, "code"))}", "redirect_uri=${encoded("${origin()}/signed-in")}", "code_verifier=${secret}",
+    "code=${encoded(given(query, "code"))}", "redirect_uri=${encoded("${address()}/signed-in")}", "code_verifier=${secret}",
   ]
   let headers = [Header { name: "accept", value: "application/json" }, Header { name: "content-type", value: "application/x-www-form-urlencoded" }]
   let call = worker::Call { method: "POST", url: "https://github.com/login/oauth/access_token", headers, body: form.join("&") }
@@ -71,7 +71,7 @@ fn signed_in(r: Request) -> Response needs worker::Database, worker::Http, worke
     statement("DELETE FROM uses WHERE day < ?", [worker::Number(now() / 86400)]),
     statement("INSERT INTO sessions (id, github, login, email, names, expires) VALUES (?, ?, ?, ?, ?, ?)", values),
   ], "Please sign in again.")?
-  go_to("/you", [kept_cookie("start", "", 0), kept_cookie("session", secret_session, 8 * hours())])
+  go_to("/gotas/you", [kept_cookie("start", "", 0), kept_cookie("session", secret_session, 8 * hours())])
 }
 
 // The address that GitHub sends to, if its owner confirmed it.
@@ -163,7 +163,7 @@ fn account_in(s: Session) -> Account fails Refusal {
 fn sign_out(r: Request) -> Response needs worker::Database, worker::Crypto, Clock fails Refusal {
   let session = session_now(r)?
   change([statement("DELETE FROM sessions WHERE id = ?", [worker::Data(session.id)])], "Please try again.")?
-  go_to("/", [kept_cookie("session", "", 0)])
+  go_to("/gotas", [kept_cookie("session", "", 0)])
 }
 
 // Other pages cannot send forms in someone's name.
@@ -351,7 +351,7 @@ fn begin_recovery(a: Account, p: Passkey) needs worker::Database, worker::Email,
     statement("INSERT INTO recoveries (account, passkey, kind, a, b, ready) VALUES (?, ?, ?, ?, ?, ?)", [worker::Number(a.id), worker::Data(p.id)] ++ key_values(p.key) ++ [worker::Number(ready)]),
   ], "A new passkey waits already.")?
   let what = "Someone signed in on GitHub as ${a.name} and says that all passkeys of this account are lost. On ${day(ready)} a new one can replace them, and then publish everything that ${a.name} can."
-  let stop = "If you are ${a.name} and did not ask for this, stop it at ${origin()}/you, then look after your GitHub account.\nIf you share an organization with ${a.name}, ask them in person. You can remove them from it until this is clear.\n"
+  let stop = "If you are ${a.name} and did not ask for this, stop it at ${address()}/you, then look after your GitHub account.\nIf you share an organization with ${a.name}, ask them in person. You can remove them from it until this is clear.\n"
   tell_around(a, "Is this ${a.name}?", "${what}\n\n${stop}")?
 }
 

@@ -1,9 +1,9 @@
-// Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker.
-// https://agua-lang.org is the Cloudflare Pages project `agua-lang`, whose `_worker.bundle` holds the two files that writes.
+// Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker of its own. The registry of
+// gotas, in registry/, uses it as a gota, so that one Worker answers for all of https://agua-lang.org.
 
 struct Page { title: Str, body: Str }
 
-fn respond(request: Request) -> Response {
+pub fn respond(request: Request) -> Response {
   if request.method != "GET" && request.method != "HEAD" {
     Response { status: 405, headers: [Header { name: "allow", value: "GET, HEAD" }], body: "" }
   } else if request.path == "/style.css" {
@@ -36,8 +36,6 @@ fn version() -> Int {
 fn page(path: Str) -> Option<Page> {
   if path == "/" {
     Some(Page { title: "Agua", body: embed "home.html" })
-  } else if path == "/gotas" {
-    Some(Page { title: "Gotas", body: embed "gotas.html" })
   } else {
     None
   }
@@ -60,7 +58,6 @@ fn asked(path: Str) -> Request { Request { method: "GET", path, query: "", heade
 
 test "pages" {
   assert respond(asked("/")).status == 200
-  assert respond(asked("/gotas")).status == 200
   assert respond(asked("/water.js")).headers.contains(Header { name: "content-type", value: "text/javascript; charset=utf-8" })
   assert respond(asked("/page.js")).status == 200
   assert respond(asked("/font.css")).status == 200
