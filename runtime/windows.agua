@@ -395,7 +395,8 @@ fn rt_windows_271() -> Int {
 // ---- Processes ----
 //
 // Windows forgets a program that ended, unless someone still has a handle to it. So the ones that this program started are
-// in a list, each with its number, its handle and the next one.
+// in a list, each with its number, its handle and the next one. A program that could not start is there too, without a
+// handle, since elsewhere it is a process that ends with 127.
 
 fn rt_children() -> Int { rt_load(rt_global(1)) - 8 }
 fn rt_child(at: Int, id: Int) -> Int {
@@ -432,23 +433,19 @@ fn rt_windows_launch(command: Int) -> Int {
   rt_store(args + 64, info)
   rt_store(args + 72, info + 104)
   let ok = rt_win(rt_library_long("CreateProcessW", args))
-  let handle = rt_load(info + 104)
-  let id = rt_win(rt_load(info + 120))
+  let child = rt_alloc(24)
+  // Windows only gives out multiples of 4, so nothing else has the number of a program that did not start.
+  let id = if ok == 0 { rt_win(child) + 1 } else { rt_win(rt_load(info + 120)) }
+  rt_store(child, id)
+  rt_store(child + 8, if ok == 0 { 0 } else { rt_load(info + 104) })
+  rt_store(child + 16, rt_load(rt_children()))
+  rt_store(rt_children(), child)
   if ok != 0 { let _ = rt_windows_3(rt_load(info + 112)) }
   rt_give_back(args, 80)
   rt_give_back(info, 128)
   rt_rel(wide)
   rt_rel(line)
-  if ok == 0 {
-    -2
-  } else {
-    let child = rt_alloc(24)
-    rt_store(child, id)
-    rt_store(child + 8, handle)
-    rt_store(child + 16, rt_load(rt_children()))
-    rt_store(rt_children(), child)
-    id
-  }
+  id
 }
 // Adds an argument in the way that `rt_argument` reads it.
 fn rt_quoted(line: Int, arg: Int) -> Int {
@@ -474,6 +471,7 @@ fn rt_quoted_from(line: Int, at: Int) -> Int {
 // How a program ended, as the lowest byte of its status. A crash looks like the signal for it.
 fn rt_ending(handle: Int) -> Int {
   let status = rt_alloc(8)
+  rt_store(status, 127)
   let _ = rt_library("GetExitCodeProcess", handle, status, 0, 0, 0, 0)
   let code = rt_win(rt_load(status))
   rt_give_back(status, 8)
@@ -487,9 +485,9 @@ fn rt_windows_61(id: Int, status: Int) -> Int {
   } else {
     let child = rt_load(at)
     let handle = rt_load(child + 8)
-    let _ = rt_library("WaitForSingleObject", handle, 4294967295, 0, 0, 0, 0)
+    if handle != 0 { let _ = rt_library("WaitForSingleObject", handle, 4294967295, 0, 0, 0, 0) }
     rt_store(status, rt_ending(handle) * 256)
-    let _ = rt_windows_3(handle)
+    if handle != 0 { let _ = rt_windows_3(handle) }
     rt_store(at, rt_load(child + 16))
     rt_give_back(child, 24)
     id
@@ -502,7 +500,7 @@ fn rt_windows_247(_kind: Int, id: Int, info: Int) -> Int {
     -10
   } else {
     let handle = rt_load(rt_load(at) + 8)
-    let ended = rt_win(rt_library("WaitForSingleObject", handle, 0, 0, 0, 0, 0)) == 0
+    let ended = handle == 0 || rt_win(rt_library("WaitForSingleObject", handle, 0, 0, 0, 0, 0)) == 0
     rt_store(info + 16, if ended { id } else { 0 })
     rt_store(info + 8, 1)
     rt_store(info + 24, if ended { rt_ending(handle) } else { 0 })
