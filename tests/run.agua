@@ -238,7 +238,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   ].join("\n")
   Files.write("${under.folder}/server.agua", server)?
   let built = agua(under, ["build", "${under.folder}/server.agua", "--worker", "-o", "${under.folder}/server"])?
-  let ran = if built.status == 0 { agua(node, ["tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
+  let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal"), ran)
 }
