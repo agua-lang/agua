@@ -198,12 +198,12 @@ fn title(page: web::Page) -> Str {
 
 ## Gotas
 
-A gota is a package: a folder of `.agua` files that a program uses as a module. The [registry](registry.md) is not open yet, so gotas come
-from folders on the same machine. The program lists them in `gotas.txt`, next to its `.agua` files:
+A gota is a package: a folder of `.agua` files that a program uses as a module. It comes from the registry or from a folder on
+the same machine. The program lists its gotas in `gotas.txt`, next to its `.agua` files:
 
 ```
-# name, folder, and the services it may use
-web ../web needs Clock, Console
+# name, where it comes from, and the services it may use
+web agua-lang/web 1.2.0 needs Clock, Console
 text ../text
 ```
 
@@ -211,11 +211,29 @@ text ../text
 - That includes the [services of a Worker](#databases-files-email-and-other-servers), such as `needs worker::Database`.
 - A gota sees the other gotas in a `gotas.txt` of its own, which the program has to list too. It sees no module of the
   program, folders inside it are not modules, and it can only `embed` files from its own folder.
-- `agua lock FOLDER` writes the hash of each gota into `gotas.lock`. `agua build` refuses a gota that changed since then or
-  was never locked. The other commands take a gota as it is, so that you can work on it and a program together.
+- `agua lock FOLDER` writes the hash of each gota into `gotas.lock`, which belongs in version control. `agua build` refuses
+  a gota that changed since then or was never locked. The other commands take a gota from a folder as it is, so that you can
+  work on it and a program together.
 - `agua test` and `agua prove` leave out the tests and contracts of gotas. Run them on the folder of the gota.
 
 A program that is one file has no gotas.
+
+### From the registry
+
+The [registry](registry.md) is not online yet. To try one that runs on your machine, set `AGUA_REGISTRY` to its address, such
+as `http://localhost:8787`.
+
+- `agua add agua-lang/web FOLDER` adds a line to `gotas.txt` and locks the gota. It takes the newest version that has been
+  public for three days, since most stolen releases are noticed by then. For a newer one, write its number into `gotas.txt`
+  and run `agua lock FOLDER`.
+- The files are in `gotas/NAME` inside the program, where you can read them. **No command takes them when they are not what
+  `gotas.lock` says.** To change a gota, copy it to a folder of your own and list that one.
+- You can leave `gotas/` out of version control: every command first fetches what is missing, and checks its hash. A build
+  needs no network when nothing is missing.
+- `agua lock` also says when there is a newer version, and when one you use was withdrawn. A withdrawn version still builds
+  where it is locked, but nobody can add it.
+
+Agua uses curl to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
 
 ## Tests
 

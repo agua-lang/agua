@@ -45,9 +45,9 @@ fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process f
   let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
   let slot = cache_file(file, "${target} live").or("")
   let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
-  let files = read_files(file)?
+  let files = read_program(file)?
   let wanted = Wanted { live: not_live(), marking: None, moved: [], layers: [], run: None, extra: -1 }
-  let done = compiled(files, "", target, compiler, read_cache(old, compiler), wanted)?
+  let done = compiled(file, files, "", target, compiler, read_cache(old, compiler), wanted)?
   match done.kept {
     Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
     None => ()
@@ -70,9 +70,10 @@ struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cac
 
 // `more` is text that is not in any file.
 fn compiled(
-  files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
+  file: Str, files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
 ) -> Compiled needs Files fails Str {
   let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more, gota: None }) }, true)
+  check_lock(without_slash(file), source, false)?
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)
   reject(built.diags, source)?
@@ -139,7 +140,7 @@ fn still_behind(loaded: Loaded, c: Conversion, more: List<Behind>) -> List<Behin
 
 fn reload(s: Running) -> Running needs Console, Files fails Str {
   let wanted = Wanted { live: s.loaded.live, marking: Some(s.loaded.marking), moved: [], layers: [], run: None, extra: -1 }
-  let plain = compiled(s.files, "", s.target, s.compiler, s.cache, wanted)?
+  let plain = compiled(s.file, s.files, "", s.target, s.compiler, s.cache, wanted)?
   if plain.loaded.live.heads == s.loaded.live.heads {
     announced(s, plain, send(s, plain)?, for b in s.behind with names = [] { names ++ b.names })
   } else {
@@ -168,7 +169,7 @@ fn converted_reload(s: Running, plain: Compiled, wanted: Wanted) -> Running need
   let done = if text == "" {
     plain
   } else {
-    compiled(s.files, text, s.target, s.compiler, plain.cache, Wanted { ..wanted, moved: c.moved, layers: c.layers })?
+    compiled(s.file, s.files, text, s.target, s.compiler, plain.cache, Wanted { ..wanted, moved: c.moved, layers: c.layers })?
   }
   let after = announced(s, Compiled { ..plain, loaded: Loaded { ..plain.loaded, live: Live { ..done.loaded.live, heads: plain.loaded.live.heads } } }, send(s, done)?, [])
   for name in c.stuck.keys() { Console.print_error("still old  `${name}`: ${c.stuck.lookup(name).or("")}") }
@@ -215,7 +216,7 @@ struct Evaluated { running: Running, text: Str }
 fn evaluated(s: Running, text: Str) -> Evaluated needs Clock, Files, Process fails Str {
   let run = "evaluate_${s.number + 1}"
   let wanted = Wanted { live: s.loaded.live, marking: Some(s.loaded.marking), moved: [], layers: [], run: Some(run), extra: -1 }
-  let done = compiled(s.good, evaluator(run, text, s.loaded.names), s.target, s.compiler, s.cache, wanted)?
+  let done = compiled(s.file, s.good, evaluator(run, text, s.loaded.names), s.target, s.compiler, s.cache, wanted)?
   let sent = send(s, done)?
   Evaluated { running: sent, text: wait_for("${s.folder}/${sent.number}.out", s.id, 1000) }
 }

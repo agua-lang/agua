@@ -1,9 +1,12 @@
 // Plays the registry's visitors: people with passkeys, pipelines with tokens, and those who try to get around both.
-// `node tests/registry.mjs FOLDER` runs the Worker in FOLDER with SQLite as its database.
+// `node tests/registry.mjs FOLDER [AGUA]` runs the Worker in FOLDER with SQLite as its database, and AGUA against it.
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createHash, createSign, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { crc32, inflateSync } from 'node:zlib'
 
@@ -119,7 +122,7 @@ export function pack(files) {
 }
 
 // `serve` answers a request, `mails` are the emails so far, and `sql` asks the database.
-export async function play(serve, mails, sql) {
+export async function play(serve, mails, sql, agua) {
   const [ada, eve, nobody] = [new Browser(serve), new Browser(serve), new Browser(serve)]
   const [phone, laptop, stolen, third] = [new Device(), new Device('rsa'), new Device(), new Device()]
   const offer = async (path, data, bearer) => {
@@ -315,9 +318,130 @@ export async function play(serve, mails, sql) {
     await assert.rejects(async () => sql(bad), /constraint failed/i, bad)
   }
 
+  if (agua) {
+    is(await act(ada, phone, { ...trust, gota: 'greet' }), 303)
+    await commands(agua, serve, async (version, hash) => is(await act(ada, phone, { ...publish, gota: 'greet', version, hash }), 303),
+      async (version, why) => is(await act(ada, phone, { action: 'withdraw', org: 'ada', gota: 'greet', version, why }), 303))
+  }
+
   is(await ada.ask('/sign-out', {}), 303, '/')
   is(await ada.ask('/you'), 401)
   is(await nobody.ask('/nothing'), 404)
+}
+
+// The compiler on the machines of whoever offers a gota and whoever uses it, with a network that can lie.
+async function commands(agua, serve, publish, withdraw) {
+  const folder = mkdtempSync(join(tmpdir(), 'agua-gotas-'))
+  const at = name => join(folder, name)
+  const write = (name, text) => { mkdirSync(resolve(at(name), '..'), { recursive: true }); writeFileSync(at(name), text) }
+  const day = 86400
+  let [age, lie, asked] = [4 * day, x => x, []]
+  const server = createServer(async (q, a) => {
+    const body = []
+    for await (const part of q) body.push(part)
+    asked.push(q.url)
+    // GitHub gives a job its token this way.
+    if (q.url === `/token?job=1&audience=http://${q.headers.host}`) return a.writeHead(q.headers.authorization === 'Bearer job' ? 200 : 401).end(JSON.stringify({ count: 1, value: token('github') }))
+    const answer = await serve(new Request(origin + q.url, { method: q.method, headers: q.headers, body: body.length ? Buffer.concat(body) : undefined }))
+    let data = Buffer.from(await answer.arrayBuffer())
+    if (q.url.startsWith('/versions/')) data = Buffer.from(data.toString().replace(/(public|withdrawn) (\d+)/g, (_, state, time) => `${state} ${time - age}`))
+    a.writeHead(answer.status).end(lie(data, q.url))
+  })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  const env = { ...process.env, AGUA_CACHE: at('cache'), AGUA_TOKEN: '', ACTIONS_ID_TOKEN_REQUEST_URL: '', AGUA_REGISTRY: `http://localhost:${server.address().port}` }
+  const run = (args, more) => new Promise(done => execFile(agua, args, { cwd: folder, env: { ...env, ...more } }, (e, out, err) => done({ status: e ? e.code : 0, text: out + err })))
+  const says = async (args, status, part, more) => {
+    const ran = await run(args, more)
+    assert.equal(ran.status, status, `agua ${args.join(' ')}: ${ran.text}`)
+    assert.ok(ran.text.includes(part), `agua ${args.join(' ')} should say ${part}, not ${ran.text}`)
+  }
+  const gota = (text, page = 'hi') => { write('greet/greet.agua', text); write('greet/pages/hi.txt', page); write('greet/notes.md', 'not part of it') }
+  const one = 'pub fn hi(name: Str) -> Str { embed "pages/hi.txt" ++ " ${name}" }\n'
+  const hash = page => sha256(pack({ 'gotas.txt': '', 'greet.agua': one, 'pages/hi.txt': page })).toString('hex')
+  const pipeline = { AGUA_TOKEN: token('github') }
+  const offer = version => ['offer', 'greet', 'ada/greet', version]
+  try {
+    // What does not compile, or uses another gota, never leaves the machine.
+    gota('pub fn hi(name: Str) -> Str { nam }\n')
+    await says(offer('1.0.0'), 2, 'error[unknown_name]', pipeline)
+    gota(one)
+    write('greet/gotas.txt', 'greet ada/greet 1.0.0\n')
+    await says(offer('1.0.0'), 2, 'gotas', pipeline)
+    rmSync(at('greet/gotas.txt'))
+    await says(offer('1.0'), 2, 'name the gota and its version', pipeline)
+    await says(offer('1.0.0'), 2, 'only a pipeline')
+    assert.deepEqual(asked, [])
+    await says(offer('1.0.0'), 2, 'not a token', { AGUA_TOKEN: 'a.b.c' })
+    await says(offer('1.0.0'), 0, '/offer/ada/greet/1.0.0', pipeline)
+    await publish('1.0.0', hash('hi'))
+
+    write('app/main.agua', 'fn main() needs Console { Console.print(greet::hi("you")) }\n')
+    age = 2 * day
+    await says(['add', 'ada/greet', 'app'], 2, 'three days old')
+    assert.ok(!existsSync(at('app/gotas.txt')))
+    age = 4 * day
+    await says(['add', 'ada/nothing', 'app'], 2, 'ada/nothing')
+    await says(['add', 'ada/greet', 'app'], 0, 'new      greet ada/greet 1.0.0')
+    await says(['add', 'ada/greet', 'app'], 2, 'already')
+    assert.equal(readFileSync(at('app/gotas.txt'), 'utf8'), 'greet ada/greet 1.0.0\n')
+    assert.equal(readFileSync(at('app/gotas.lock'), 'utf8'), `greet ada/greet 1.0.0 sha256-${hash('hi')}\n`)
+    assert.ok(!existsSync(at('app/gotas/greet/notes.md')))
+
+    // What is there needs no network, and what is not comes back.
+    asked = []
+    await says(['run', 'app'], 0, 'hi you\n')
+    assert.deepEqual(asked, [])
+    const again = () => rmSync(at('app/gotas'), { recursive: true })
+    again()
+    await says(['run', 'app'], 0, 'hi you\n')
+    assert.deepEqual(asked, ['/files/ada/greet/1.0.0'])
+    again()
+    lie = data => Buffer.concat([data.subarray(0, -1), Buffer.from('!')])
+    await says(['run', 'app'], 2, 'something else')
+    assert.ok(!existsSync(at('app/gotas')))
+    lie = x => x
+    await says(['run', 'app'], 2, 'cannot reach', { AGUA_REGISTRY: 'http://localhost:1' })
+    await says(['check', 'app'], 0, '')
+
+    // No command takes files that somebody changed, and none overwrites them.
+    for (const [file, text] of [['greet.agua', one.replace('Str {', 'Str  {')], ['pages/hi.txt', 'bye'], ['more.agua', 'fn f() -> Int { 1 }']]) {
+      write(`app/gotas/greet/${file}`, text)
+      for (const verb of ['run', 'check', 'test', 'prove', 'build', 'dev', 'lock']) await says([verb, 'app', ...(verb === 'build' ? ['-o', 'program'] : [])], 2, 'somebody changed it')
+      again()
+      await says(['run', 'app'], 0, 'hi you\n')
+    }
+
+    // Another version is a decision, and so is a lock file.
+    await says(offer('1.1.0'), 0, '/offer/', pipeline)
+    await publish('1.1.0', hash('hi'))
+    gota(one, 'hello')
+    const job = { ACTIONS_ID_TOKEN_REQUEST_URL: `${env.AGUA_REGISTRY}/token?job=1`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'job' }
+    await says(offer('1.2.0'), 2, 'localhost', { ...job, ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'other' })
+    await says(offer('1.2.0'), 0, '/offer/', job)
+    await says(['lock', 'app'], 0, 'ada/greet 1.1.0 is newer than 1.0.0')
+    write('app/gotas.txt', 'greet ada/greet 1.2.0\n')
+    await says(['run', 'app'], 2, 'run `agua lock app`')
+    await says(['lock', 'app'], 2, 'there is no ada/greet 1.2.0; there are 1.1.0, 1.0.0')
+    await publish('1.2.0', hash('hello'))
+    await says(['lock', 'app'], 0, 'changed  greet ada/greet 1.2.0')
+    await says(['run', 'app'], 0, 'hello you\n')
+
+    // The registry cannot change its mind, and a withdrawn version still builds where it is locked.
+    lie = (data, url) => url.startsWith('/versions/') ? data.toString().replace(hash('hello'), hash('hi')) : data
+    await says(['lock', 'app'], 2, 'must never happen')
+    lie = x => x
+    await withdraw('1.2.0', 'it \u009b2J leaks')
+    await says(['lock', 'app'], 0, 'ada/greet 1.2.0 is withdrawn: it   2J leaks')
+    again()
+    await says(['build', 'app', '-o', 'program'], 0, '')
+    rmSync(at('app/gotas.lock'))
+    await says(['lock', 'app'], 2, 'withdrawn')
+    await says(['run', 'app'], 2, 'agua lock app')
+  } finally {
+    server.close()
+    server.closeAllConnections()
+    rmSync(folder, { recursive: true })
+  }
 }
 
 if (process.argv[2]) {
@@ -351,6 +475,6 @@ if (process.argv[2]) {
     EMAIL: { send: async mail => { mails.push(mail) } },
   }
   globalThis.fetch = (url, options) => outside(new Request(url, options))
-  await play(request => worker.fetch(request, env), mails, sql => db.exec(sql))
+  await play(request => worker.fetch(request, env), mails, sql => db.exec(sql), process.argv[3] && resolve(process.argv[3]))
   console.log('the registry keeps its promises')
 }

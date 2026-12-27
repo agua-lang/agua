@@ -1,0 +1,317 @@
+// The compiler's side of the registry of gotas, whose server is in registry/. docs/registry.md describes what they say to each
+// other. curl does the talking, since Agua has no TLS of its own. Nothing here has to trust the network: a gota counts only if
+// it has the hash in the lock file.
+
+fn registry() -> Str needs Process fails Str {
+  let address = without_slash(Process.variable("AGUA_REGISTRY").or("https://gotas.agua-lang.org"))
+  if !address.starts_with("https://") && !address.starts_with("http://localhost:") { fail "AGUA_REGISTRY has to start with https://" }
+  address
+}
+
+// What the server answers. Its refusals are sentences for people, so they become the error.
+fn ask_server(url: Str, more: List<Str>) -> Bytes needs Files, Process fails Str {
+  let folder = Process.temp_dir()
+  let file = "${folder}/answer"
+  let kind = if url.starts_with("https:") { "=https" } else { "=http" }
+  let status = Process.run(["curl", "--silent", "--fail-with-body", "--globoff", "--max-time", "120", "--max-filesize", "4194304", "--proto", kind, "--output", file] ++ more ++ [url])
+  let data = Files.read_bytes(file) catch { _ => empty_bytes() }
+  clear(folder)
+  if status == 127 { fail "cannot run curl, which Agua needs to reach the registry" }
+  if status == 22 { fail "${host_in(url)}: ${for_terminal(data.copy_text(0, data.byte_count())).trim()}" }
+  if status != 0 { fail "cannot reach ${host_in(url)}; curl ended with ${status}" }
+  data
+}
+
+fn host_in(url: Str) -> Str { url.split("/").get(2).or(url) }
+
+// Text from elsewhere, without what a terminal would obey.
+fn for_terminal(text: Str) -> Str {
+  let out = for i in 0..text.size() with out = empty_bytes() {
+    let c = text.byte(i)
+    // U+0080 to U+009F are orders too.
+    let order = c < 32 && c != 10 || c == 127 || c >= 128 && c < 160 && i > 0 && text.byte(i - 1) == 194
+    if order && c >= 128 { out.set_bytes(i - 1, 32, 1).push_bytes(32, 1) } else { out.push_bytes(if order { 32 } else { c }, 1) }
+  }
+  out.copy_text(0, out.byte_count())
+}
+
+test "text from elsewhere" {
+  let sent = empty_bytes().push_text("a\tñ").push_bytes(194, 1).push_bytes(155, 1).push_text("2J\n")
+  assert for_terminal(sent.copy_text(0, sent.byte_count())) == "a ñ  2J\n"
+}
+
+// ---- Names and versions ----
+
+// An organization and a name, as in `agua-lang/web`.
+fn is_full_name(text: Str) -> Bool {
+  let parts = text.split("/")
+  for p in parts with right = parts.len() == 2 { right && p != "" && has_only(p, "abcdefghijklmnopqrstuvwxyz0123456789-_") }
+}
+
+fn has_only(text: Str, letters: Str) -> Bool {
+  for i in 0..text.size() with right = true { right && text.byte(i) < 128 && letters.find_text(text.slice(i, i + 1), 0) != None }
+}
+
+// Three numbers, as in `1.20.3`.
+fn is_version(text: Str) -> Bool {
+  let parts = text.split(".")
+  for p in parts with right = parts.len() == 3 { right && p != "" && p.size() < 10 && has_only(p, "0123456789") && (p == "0" || p.byte(0) != 48) }
+}
+
+fn is_newer(a: Str, b: Str) -> Bool { version_key(a) > version_key(b) }
+
+// Lists do not compare with `<`, but texts of the same length do.
+fn version_key(version: Str) -> Str {
+  for p in version.split(".") with out = "" { out ++ (if p.size() < 9 { "000000000".slice(p.size(), 9) } else { "" }) ++ p }
+}
+
+test "versions" {
+  assert is_newer("1.10.0", "1.9.9") && is_newer("2.0.0", "1.99.99") && !is_newer("1.2.3", "1.2.3") && !is_newer("0.9.0", "0.10.0")
+  for wrong in ["1.2", "1.2.3.4", "01.2.3", "1.2.x", "", "1.2.1000000000", "1..2"] { assert !is_version(wrong) }
+  for wrong in ["a", "a/b/c", "/b", "a/", "../b", "A/b", "a b/c", "ñ/b"] { assert !is_full_name(wrong) }
+  assert is_full_name("agua-lang/web_2")
+}
+
+// `since` is when it became public, in seconds since 1970, and `why` why it was withdrawn.
+struct Version { version: Str, hash: Str, usable: Bool, since: Int, why: Str }
+
+fn read_listed(line: Str) -> Option<Version> {
+  let words = line.split(" ")
+  if words.len() < 4 || !is_version(words[0]) || !words[1].starts_with("sha256-") || words[1].size() != 71 || !has_only(words[1].slice(7, 71), "0123456789abcdef") {
+    None
+  } else {
+    let why = for i in 4..words.len() with why = "" { "${why} ${words[i]}" }
+    Some(Version { version: words[0], hash: words[1].slice(7, 71), usable: words[2] == "public", since: words[3].parse_int().or(0), why: for_terminal(why.trim()) })
+  }
+}
+
+fn listed_versions(gota: Str) -> List<Version> needs Files, Process fails Str {
+  let text = ask_server("${registry()?}/versions/${gota}", [])?
+  for line in text.copy_text(0, text.byte_count()).split("\n") with all = [] { all ++ listed(read_listed(line)) }
+}
+
+// The newest version that is at least three days old. Most stolen releases are noticed sooner.
+fn settled(all: List<Version>, now: Int) -> Option<Str> {
+  for l in all with best = None {
+    let newer = match best {
+      Some(b) => is_newer(l.version, b)
+      None => true
+    }
+    if l.usable && l.since <= now - 3 * 86400 && newer { Some(l.version) } else { best }
+  }
+}
+
+test "the version that someone gets who asks for none" {
+  let hash = "a".split("a").join("0123456789abcdef0123456789abcdef").slice(0, 32) ++ "0123456789abcdef0123456789abcdef"
+  let line = "sha256-${hash}"
+  let all = for l in ["1.10.0 ${line} public 100000", "1.9.0 ${line} public 200000", "1.11.0 ${line} withdrawn 1000 it leaks", "2.0.0 ${line} public 800000", "x"] with all = [] { all ++ listed(read_listed(l)) }
+  assert all.len() == 4 && all[2].why == "it leaks"
+  assert settled(all, 1000000) == Some("1.10.0") && settled(all, 1059200) == Some("2.0.0") && settled(all, 100000) == None
+}
+
+// ---- Fetching ----
+
+fn changed_by_hand(name: Str, folder: Str) -> Str {
+  "${folder} is not what the lock file says, so somebody changed it. Move your changes elsewhere and delete the folder, or use a gota from a folder of your own in gotas.txt: `${name} ../${name}`"
+}
+
+// The hash of the files that are there, or nothing if none are.
+fn present(program: Str, g: Grant) -> Str needs Files fails Str {
+  let names = Files.list("${program}/${g.folder}") catch { _ => [] }
+  if names == [] { "" } else {
+    let s = join_files(read_gota(program, g, [])?, false)
+    gota_hash(s, must(gotas_in(s).get(0)))
+  }
+}
+
+fn locked_hash(lines: List<Str>, g: Grant) -> Str {
+  let start = "${g.name} ${g.release} sha256-"
+  for l in lines with hash = "" { if l.starts_with(start) { l.slice(start.size(), l.size()) } else { hash } }
+}
+
+// Brings the gotas that the lock file knows but that are not there, as after a fresh checkout.
+fn fetch_missing(program: Str) needs Files, Process fails Str {
+  if !program.ends_with(".agua") {
+    let names = Files.list(program) catch { _ => [] }
+    for g in grants_of(program, names)? {
+      let there = if g.release == "" { ["a folder"] } else { Files.list("${program}/${g.folder}") catch { _ => [] } }
+      if there == [] {
+        let hash = locked_hash(read_lock(program).split("\n"), g)
+        if hash == "" { fail "the gota `${g.name}` is not in ${program}/gotas.lock; run `agua lock ${program}`" }
+        download(program, g, hash)?
+      }
+    }
+  }
+}
+
+// What `agua lock` does with a gota from the registry.
+fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, Process fails Str {
+  let gota = g.release.split(" ")[0]
+  let version = g.release.split(" ")[1]
+  let locked = locked_hash(lock, g)
+  let all = listed_versions(gota) catch { why => {
+    if locked == "" { fail why }
+    Console.print_error("${why}; keeping ${g.release} as it is in the lock file")
+    []
+  } }
+  let one = for l in all with one = None { if l.version == version { Some(l) } else { one } }
+  let hash = match one {
+    Some(l) => {
+      if locked != "" && l.hash != locked { fail "the registry has other files for ${g.release} than before, which must never happen; do not use it, and tell us" }
+      if !l.usable && locked == "" { fail "${g.release} is withdrawn: ${l.why}" }
+      if !l.usable { Console.print_error("${g.release} is withdrawn: ${l.why}") }
+      l.hash
+    }
+    None => {
+      if locked == "" { fail "there is no ${g.release}${if all == [] { "" } else { "; there are ${(for l in all with names = [] { names.push(l.version) }).join(", ")}" }}" }
+      locked
+    }
+  }
+  match settled(all, Clock.now_ms() / 1000) {
+    Some(newest) => if is_newer(newest, version) { Console.print("${gota} ${newest} is newer than ${version}") }
+    None => ()
+  }
+  let there = present(program, g)?
+  if there != hash {
+    let before = for l in lock with known = there == "" { known || l.starts_with("${g.name} ") && l.ends_with(" sha256-${there}") }
+    if !before { fail changed_by_hand(g.name, "${program}/${g.folder}") }
+    download(program, g, hash)?
+  }
+}
+
+struct GotaFile { name: Str, text: Str }
+
+fn download(program: Str, g: Grant, hash: Str) needs Files, Process fails Str {
+  let release = g.release.split(" ")
+  let data = ask_server("${registry()?}/files/${release[0]}/${release[1]}", [])?
+  if hash_text(data) != hash { fail "the registry sent something else than ${g.release} with the hash ${hash}; nothing was changed" }
+  let folder = "${program}/${g.folder}"
+  let parts = unpack(data, 0, [])?
+  let old = Files.list(folder) catch { _ => [] }
+  for name in old {
+    let kept = for p in parts with kept = !name.ends_with(".agua") { kept || p.name == name }
+    if !kept { Files.remove("${folder}/${name}") catch { e => fail explain(e) } }
+  }
+  for p in parts { save("${folder}/${p.name}", empty_bytes().push_text(p.text))? }
+  if present(program, g)? != hash { fail "${g.release} has files that its code does not use, so it cannot be checked" }
+}
+
+fn unpack(data: Bytes, at: Int, parts: List<GotaFile>) -> List<GotaFile> fails Str {
+  if at == data.byte_count() {
+    parts
+  } else {
+    let name = sized_text(data, at)?
+    let text = sized_text(data, at + 8 + name.size())?
+    if !is_file_inside(name) { fail "this gota has a file with a name that is not safe" }
+    unpack(data, at + 16 + name.size() + text.size(), parts.push(GotaFile { name, text }))?
+  }
+}
+
+fn sized_text(data: Bytes, at: Int) -> Str fails Str {
+  let left = data.byte_count() - at - 8
+  let size = if left < 0 { -1 } else { data.number_at(at, 8) }
+  if size < 0 || size > left { fail "this gota ends too early" }
+  data.copy_text(at + 8, at + 8 + size)
+}
+
+// Whether a file of that name stays in the folder it is written to, on every system.
+fn is_file_inside(name: Str) -> Bool {
+  let plain = has_only(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/")
+  for part in name.split("/") with right = plain { right && part != "" && !part.starts_with(".") && !part.ends_with(".") }
+}
+
+test "file names" {
+  for wrong in ["", "/a", "../a", "a/../b", "a//b", "a\\b", "c:a", ".git/config", "a/", "a."] { assert !is_file_inside(wrong) }
+  assert is_file_inside("pages/home-1.html")
+}
+
+test "no bytes break `unpack`" (all: List<Int>) {
+  let data = for n in all with b = empty_bytes() { b.push_bytes(bit_and(n, 15), 1).push_bytes(0, 7).push_text("a.agua") }
+  let count = unpacked_count(data) catch { _ => 0 }
+  assert count >= 0
+}
+
+fn unpacked_count(data: Bytes) -> Int fails Str { unpack(data, 0, [])?.len() }
+
+// Writes a line for the gota into `gotas.txt` and fetches it.
+fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process fails Str {
+  if !is_full_name(gota) { fail "name the gota with its organization, as in `agua-lang/web`" }
+  let program = without_slash(path)
+  let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
+  let name = gota.split("/")[1]
+  if grant_for(grants_of(program, names)?, name) != None { fail "${program}/gotas.txt has a line for `${name}` already; change its version there and run `agua lock ${program}`" }
+  let all = listed_versions(gota)?
+  let version = match settled(all, Clock.now_ms() / 1000) {
+    Some(version) => version
+    None => fail "no version of ${gota} is three days old, and most stolen releases are noticed by then. To use a newer one, write it into ${program}/gotas.txt, as in `${name} ${gota} ${if all == [] { "1.0.0" } else { all[0].version }}`, and run `agua lock ${program}`"
+  }
+  let file = "${program}/gotas.txt"
+  let before = if names.contains("gotas.txt") { Files.read(file) catch { e => fail explain(e) } } else { "" }
+  let start = if before == "" || before.ends_with("\n") { before } else { "${before}\n" }
+  Files.write(file, "${start}${name} ${gota} ${version}\n") catch { e => fail explain(e) }
+  let status = lock(program) catch { why => {
+    if names.contains("gotas.txt") { Files.write(file, before) catch { _ => () } } else { Files.remove(file) catch { _ => () } }
+    fail why
+  } }
+  status
+}
+
+// ---- Offering ----
+
+// Sends a gota to the registry, where a member of its organization decides whether it becomes public.
+fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process fails Str {
+  if !is_full_name(gota) || !is_version(version) { fail "name the gota and its version, as in `agua offer ${path} agua-lang/web 1.2.0`" }
+  let folder = without_slash(path)
+  // It gets every service here. What it needs is up to those who use it.
+  let g = Grant { name: gota.split("/")[1], folder, release: "", allowed: host_services() ++ worker_services() }
+  let source = join_files(with_modules(folder, [], [], read_gota_in(folder, folder, g, [])?, 0)?, false)
+  reject(mistakes_in(parse_all(source)?, source), source)?
+  let own = must(gotas_in(source).get(0))
+  if own.list.trim() != "" { fail "${folder} uses other gotas, which the registry cannot take yet" }
+  let temp = Process.temp_dir()
+  let sent = sent_offer(temp, pack(source, own), "${registry()?}/offer/${gota}/${version}") catch { why => {
+    clear(temp)
+    fail why
+  } }
+  clear(temp)
+  Console.print(for_terminal(sent).trim())
+  0
+}
+
+// The token goes to curl in a file that only this user can read, since everyone can see the arguments of a program.
+fn sent_offer(temp: Str, data: Bytes, url: Str) -> Str needs Files, Process fails Str {
+  save("${temp}/gota", data)?
+  save("${temp}/header", empty_bytes().push_text("Authorization: Bearer ${pipeline_token(temp)?}\n"))?
+  let answer = ask_server(url, ["--data-binary", "@${temp}/gota", "--header", "Content-Type: application/octet-stream", "--header", "@${temp}/header"])?
+  answer.copy_text(0, answer.byte_count())
+}
+
+// GitLab puts the token into a variable. GitHub gives it to whoever asks with the variables of the job.
+fn pipeline_token(temp: Str) -> Str needs Files, Process fails Str {
+  let given = Process.variable("AGUA_TOKEN").or("")
+  let url = Process.variable("ACTIONS_ID_TOKEN_REQUEST_URL").or("")
+  let token = if given != "" {
+    given.trim()
+  } else if url != "" {
+    save("${temp}/request", empty_bytes().push_text("Authorization: Bearer ${Process.variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN").or("")}\n"))?
+    let answer = ask_server("${url}&audience=${registry()?}", ["--header", "@${temp}/request"])?
+    value_in(answer.copy_text(0, answer.byte_count()))
+  } else {
+    fail "only a pipeline can offer a gota. On GitHub its job needs `permissions: id-token: write`, and on GitLab an `id_tokens` entry named AGUA_TOKEN for ${registry()?}"
+  }
+  if token == "" || !has_only(token, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") { fail "the pipeline gave no token" }
+  token
+}
+
+// The text of `value` in the answer of GitHub, which has no other field of that name. A token has no quotes in it.
+fn value_in(text: Str) -> Str {
+  match text.find_text("\"value\"", 0) {
+    Some(at) => text.slice(at + 7, text.size()).split("\"").get(1).or("")
+    None => ""
+  }
+}
+
+test "GitHub's answer" {
+  assert value_in("{\"count\":1,\"value\":\"a.b-c\"}") == "a.b-c" && value_in("{ \"value\" : \"x\" }") == "x"
+  assert value_in("{}") == "" && value_in("{\"value\"") == ""
+}

@@ -15,7 +15,10 @@ fn usage() -> Str {
     "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64, windows-x64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
     "  agua emit  [--test] FILE        print the C a program becomes",
-    "  agua lock  FOLDER               accept the gotas in FOLDER/gotas.txt as they are now",
+    "  agua add   ORG/NAME FOLDER      use a gota from the registry in the program in FOLDER",
+    "  agua lock  FOLDER               fetch the gotas in FOLDER/gotas.txt, and accept them as they are now",
+    "  agua offer FOLDER ORG/NAME VERSION",
+    "                                  offer the gota in FOLDER to the registry, from a pipeline",
     "  agua version                    print which release this is",
     "",
     "FILE is one .agua file, or a folder whose .agua files make up one program.",
@@ -67,6 +70,10 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
     ask_running(file, args[2])?
   } else if verb == "lock" && args.len() == 2 {
     lock(file)?
+  } else if verb == "add" && args.len() == 3 {
+    add_gota(given, args[2])?
+  } else if verb == "offer" && args.len() == 4 {
+    offer(file, args[2], args[3])?
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" && args.len() == 2 {
@@ -132,6 +139,11 @@ fn worker_module() -> Str { embed "../runtime/worker.agua" }
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
 // The files of a program: one file, or every `.agua` file in a folder, then those of the modules and gotas it uses.
+fn read_program(path: Str) -> List<Written> needs Files, Process fails Str {
+  fetch_missing(without_slash(path))?
+  read_files(path)?
+}
+
 fn read_files(path: Str) -> List<Written> needs Files fails Str {
   if path.ends_with(".agua") {
     with_modules("", [], [], [read_file(path, "")?], 0)?
@@ -207,7 +219,11 @@ test "modules that a text mentions" {
   assert modules_in("web::a(db::B { x: web::c() }) ::", 0, []) == ["web", "db"]
 }
 
-fn load(path: Str, native: Bool) -> Source needs Files fails Str { join_files(read_files(path)?, native) }
+fn load(path: Str, native: Bool) -> Source needs Files, Process fails Str {
+  let source = join_files(read_program(path)?, native)
+  check_lock(without_slash(path), source, false)?
+  source
+}
 
 fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [], embedded: map() }
@@ -247,7 +263,7 @@ fn reject(diags: List<Diag>, source: Source) fails Str {
   if diags != [] { fail (for d in diags with out = [] { out.push(render(d, source)) }).join("\n\n") }
 }
 
-fn prove(path: Str) -> Int needs Console, Files fails Str {
+fn prove(path: Str) -> Int needs Console, Files, Process fails Str {
   let source = load(path, false)?
   let items = parse_all(source)?
   let checked = check(items, source)
@@ -259,7 +275,7 @@ fn prove(path: Str) -> Int needs Console, Files fails Str {
   if shown == verdicts.len() { 0 } else { 1 }
 }
 
-fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {
+fn to_c(path: Str, testing: Bool) -> Str needs Files, Process fails Str {
   let source = load(path, false)?
   let checked = check(parse_all(source)?, source)
   reject(checked.diags, source)?
@@ -288,16 +304,16 @@ fn cache_folder() -> Option<Str> needs Process {
   if folder == "" { None } else { Some(folder) }
 }
 
-// A program that is `locked` only takes gotas that are the ones in its lock file.
+// A program that is `locked` only takes gotas that are the ones in its lock file. Those from the registry always have to be.
 fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process fails Str {
-  let files = if target == "worker" { with_server(path, read_files(path)?)? } else { read_files(path)? }
+  let files = if target == "worker" { with_server(path, read_program(path)?)? } else { read_program(path)? }
   // The compiler's own bytes say which compiler this is. Without them, or a place to keep it, there is no cache.
   let itself = Files.read_bytes(Process.program()) catch { _ => empty_bytes() }
   let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
   let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
   let has_gotas = for f in files with found = false { found || f.gota != None }
   let start = empty_bytes().put_mark(compiler).put_text(target)
-  let given = for f in files with b = if locked && has_gotas { start.put_text(read_lock(without_slash(path))) } else { start } {
+  let given = for f in files with b = if has_gotas { start.put_text("${locked}").put_text(read_lock(without_slash(path))) } else { start } {
     let limits = match f.gota {
       Some(g) => b.put_text("${g}")
       None => b
@@ -309,7 +325,7 @@ fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Proces
     Some(program) => program
     None => {
       let source = join_files(files, true)
-      if locked { check_lock(path, source)? }
+      check_lock(without_slash(path), source, locked)?
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
       let processor = if target == "worker" { "wasm" } else { target }
@@ -464,7 +480,7 @@ fn build(file: Str, out: Str, target: Option<Str>) -> Int needs Files, Process f
   if native_targets().contains(direct) {
     write_native(file, out, direct)?
   } else {
-    check_lock(file, load(file, false)?)?
+    check_lock(without_slash(file), load(file, false)?, true)?
     let c = to_c(file, false)?
     let folder = Process.temp_dir()
     let result = built(c, small("-O2"), folder, out)

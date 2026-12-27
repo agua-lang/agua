@@ -11,8 +11,7 @@ from then on it never changes. There are no publishing tokens, so none can be st
 2. Create an organization. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
    organization you run there, so nobody can take the name of someone else.
 3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.
-4. The pipeline sends the package with its OIDC token, whose audience is the address of the registry:
-   `POST /offer/ORGANIZATION/NAME/VERSION`.
+4. The pipeline [offers a version](#from-a-pipeline) with `agua offer`.
 5. The members get an email, and one of them reads what changed since the last version and publishes it.
 
 GitHub alone lets nobody change anything. Each change needs a passkey, which signs a number that belongs to that one change.
@@ -21,7 +20,50 @@ So neither a stolen cookie nor a stolen GitHub account can publish or trust a pi
 Every member of an organization can publish, trust pipelines, and add or remove members. The others hear of each change by
 email. The last member cannot be removed.
 
+## From a pipeline
+
+`agua offer FOLDER ORGANIZATION/NAME VERSION` checks that the gota compiles, then sends the files that a program would use:
+its `.agua` files and what they embed. A gota cannot use other gotas yet. This works only in a pipeline.
+
+On GitHub, `id-token: write` lets the job ask for a token:
+
+```yaml
+on:
+  push:
+    tags: ['*.*.*']
+jobs:
+  offer:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          tool_versions: github:agua-lang/agua latest
+      - run: agua test . && agua offer . agua-lang/web "$GITHUB_REF_NAME"
+```
+
+On GitLab, the job gets it in `AGUA_TOKEN`:
+
+```yaml
+offer:
+  rules:
+    - if: $CI_COMMIT_TAG
+  id_tokens:
+    AGUA_TOKEN:
+      aud: https://gotas.agua-lang.org
+  script:
+    - agua test . && agua offer . agua-lang/web "$CI_COMMIT_TAG"
+```
+
+Neither has run on GitHub or GitLab yet, since the registry is not online.
+
 ## What an offer has to be
+
+`agua offer` sends the package to `POST /offer/ORGANIZATION/NAME/VERSION`, with the token as `Authorization: Bearer TOKEN`. The
+audience of the token is the address of the registry.
 
 - **The token** is signed by GitHub or GitLab with RS256, is meant for this registry and has not expired.
 - **The pipeline** is the trusted one: provider, repository and workflow file. From the first offer on, the repository's
@@ -63,4 +105,4 @@ It needs three settings, for example in `.dev.vars`: `ORIGIN`, the address with 
 `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` of an OAuth app on GitHub whose callback is `ORIGIN/signed-in`. Emails come from
 `gotas@` and the name of the server.
 
-`tests/registry.mjs` plays visitors, pipelines and attackers against it.
+`tests/registry.mjs` plays visitors, pipelines and attackers against it, and runs the commands of `agua` with it.

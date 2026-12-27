@@ -1,13 +1,15 @@
-// Gotas, the packages of Agua. For now they come from folders on the same machine.
+// Gotas, the packages of Agua. They come from the registry or from a folder on the same machine.
 //
 // The file `gotas.txt` in the folder of a program lists them, one on each line:
 //
-//   web ../web needs Clock, Console
+//   web agua-lang/web 1.2.0 needs Clock
+//   text ../text
 //
 // A gota becomes the module of that name. It can use the services after `needs` and no others. `gotas.lock` holds the hash
-// of each gota, and `agua build` refuses one that is different.
+// of each gota, and `agua build` refuses one that is different. compiler/registry.agua brings those from the registry into the
+// folder `gotas` of the program, and no command takes one of them that is different.
 
-struct Grant { name: Str, folder: Str, allowed: List<Str> }
+struct Grant { name: Str, folder: Str, release: Str, allowed: List<Str> }
 
 fn read_grants(path: Str, text: Str) -> List<Grant> fails Str {
   let lines = text.split("\n")
@@ -30,29 +32,35 @@ fn grant_for(all: List<Grant>, name: Str) -> Option<Grant> {
 fn read_grant(line: Str) -> Grant fails Str {
   let words = for w in line.split(" ") with out = [] { if w == "" { out } else { out.push(w) } }
   let name = words[0]
-  if words.len() < 2 || words.len() == 3 || words.len() > 3 && words[2] != "needs" {
-    fail "a line is a name, a folder and what it may use, as in `web ../web needs Clock, Console`"
+  let released = words.len() > 2 && words[2] != "needs"
+  let end = if released { 3 } else { 2 }
+  if words.len() < 2 || words.len() == end + 1 || words.len() > end && words[end] != "needs" {
+    fail "a line is a name, where it comes from and what it may use, as in `web agua-lang/web 1.2.0 needs Clock` or `web ../web`"
+  }
+  if released && (!is_full_name(words[1]) || !is_version(words[2])) {
+    fail "a gota from the registry has an organization, a name and a version, as in `agua-lang/web 1.2.0`"
   }
   if word_end(name, 0) != name.size() || is_capital(name.byte(0)) || is_digit(name.byte(0)) {
     fail "`${name}` cannot be the name of a module, which starts with a lowercase letter"
   }
   if words[1].starts_with("/") { fail "write the folder from here, as in `../${name}`, so that it works on other machines" }
-  let rest = for i in 3..words.len() with rest = "" { rest ++ words[i] }
+  let rest = for i in end + 1..words.len() with rest = "" { rest ++ words[i] }
   let allowed = if rest == "" { [] } else { rest.split(",") }
   for n in allowed {
     let known = host_services() ++ worker_services()
     if !known.contains(n) { fail "there is no service `${n}`; a gota can need ${known.join(", ")}" }
   }
-  Grant { name, folder: without_slash(words[1]), allowed }
+  Grant { name, folder: if released { "gotas/${name}" } else { without_slash(words[1]) }, release: if released { "${words[1]} ${words[2]}" } else { "" }, allowed }
 }
 
 test "a list of gotas" {
-  let some = read_grants("gotas.txt", "# ours\n\nweb  ../web/ needs Clock,Files , Console\ntext lib/text\n")?
+  let some = read_grants("gotas.txt", "# ours\n\nweb  ../web/ needs Clock,Files , Console\ntext lib/text\njson agua-lang/json 1.2.0 needs Clock\n")?
   assert some == [
-    Grant { name: "web", folder: "../web", allowed: ["Clock", "Files", "Console"] },
-    Grant { name: "text", folder: "lib/text", allowed: [] },
+    Grant { name: "web", folder: "../web", release: "", allowed: ["Clock", "Files", "Console"] },
+    Grant { name: "text", folder: "lib/text", release: "", allowed: [] },
+    Grant { name: "json", folder: "gotas/json", release: "agua-lang/json 1.2.0", allowed: ["Clock"] },
   ]
-  for wrong in ["web", "web ../web needs", "web ../web Clock Files", "Web ../web", "web /web", "web ../web needs Disk", "a b\na c"] {
+  for wrong in ["web", "web ../web needs", "web ../web Clock Files", "Web ../web", "web /web", "web ../web needs Disk", "a b\na c", "a b/c 1.2", "a ../c 1.2.3", "a b/c/d 1.2.3", "a B/c 1.2.3", "a b/c 1.2.3 needs"] {
     let problem = said(wrong)
     assert problem.starts_with("gotas.txt:")
   }
@@ -78,7 +86,10 @@ fn grants_of(folder: Str, names: List<Str>) -> List<Grant> needs Files fails Str
 }
 
 fn read_gota(program: Str, g: Grant, all: List<Grant>) -> List<Written> needs Files fails Str {
-  let folder = "${program}/${g.folder}"
+  read_gota_in("${program}/${g.folder}", program, g, all)?
+}
+
+fn read_gota_in(folder: Str, program: Str, g: Grant, all: List<Grant>) -> List<Written> needs Files fails Str {
   let names = Files.list(folder) catch { e => fail "cannot read the gota `${g.name}`: ${explain(e)}" }
   let own = grants_of(folder, names)?
   let uses = for o in own with uses = [] {
@@ -92,7 +103,7 @@ fn read_gota(program: Str, g: Grant, all: List<Grant>) -> List<Written> needs Fi
   } else {
     ""
   }
-  let gota = Gota { name: g.name, folder, list, allowed: g.allowed, uses }
+  let gota = Gota { name: g.name, folder, release: g.release, list, allowed: g.allowed, uses }
   let files = for f in read_folder(folder, names, "${g.name}::")? with out = [] { out.push(Written { ..f, gota: Some(gota) }) }
   if files.len() == 0 { fail "the gota `${g.name}` has no .agua files in ${folder}" }
   files
@@ -110,8 +121,9 @@ fn gotas_in(s: Source) -> List<Gota> {
   }
 }
 
-// The hash of everything in a gota that can become part of a program. Lock files hold it, so it cannot change.
-fn gota_hash(s: Source, g: Gota) -> Str {
+// Everything in a gota that can become part of a program: for each file its name and its text, each after its size, in the
+// order of the names. The registry keeps gotas in this form, and lock files hold its hash.
+fn pack(s: Source, g: Gota) -> Bytes {
   let start = "${g.folder}/"
   let sources = for i in 0..s.files.len() with all = map().put("gotas.txt", g.list) {
     // `join_files` ends each file with a line break of its own.
@@ -122,10 +134,15 @@ fn gota_hash(s: Source, g: Gota) -> Str {
     let name = if path.starts_with(start) { path.slice(start.size(), path.size()) } else { "" }
     if name != "" && stays_inside(name) { all.put(name, must(s.embedded.lookup(path))) } else { all }
   }
-  let bytes = for name in sort_strs(all.keys()) with b = empty_bytes() {
+  for name in sort_strs(all.keys()) with b = empty_bytes() {
     let text = must(all.lookup(name))
     b.push_bytes(name.size(), 8).push_text(name).push_bytes(text.size(), 8).push_text(text)
   }
+}
+
+fn gota_hash(s: Source, g: Gota) -> Str { hash_text(pack(s, g)) }
+
+fn hash_text(bytes: Bytes) -> Str {
   for word in sha256(bytes, 0, bytes.byte_count()) with out = "" { out ++ hex(word, 8) }
 }
 
@@ -143,35 +160,39 @@ fn read_lock(program: Str) -> Str needs Files {
   text
 }
 
-fn lock_line(name: Str, hash: Str) -> Str { "${name} sha256-${hash}" }
+fn lock_line(name: Str, release: Str, hash: Str) -> Str { "${name} ${if release == "" { "" } else { "${release} " }}sha256-${hash}" }
 
-fn check_lock(path: Str, s: Source) needs Files fails Str {
-  let program = without_slash(path)
-  let gotas = gotas_in(s)
+// `agua build` checks every gota. The other commands take those from folders as they are, so that you can work on them.
+fn check_lock(program: Str, s: Source, every: Bool) needs Files fails Str {
+  let gotas = for g in gotas_in(s) with some = [] { if every || g.release != "" { some.push(g) } else { some } }
   if gotas != [] {
     let lines = read_lock(program).split("\n")
     for g in gotas {
-      if !lines.contains(lock_line(g.name, gota_hash(s, g))) {
+      if !lines.contains(lock_line(g.name, g.release, gota_hash(s, g))) {
         let known = for l in lines with known = false { known || l.starts_with("${g.name} ") }
         let problem = if known { "changed since `agua lock`; look at what changed, then" } else { "is not in ${program}/gotas.lock;" }
+        if g.release != "" && known && lines_have(lines, "${g.name} ${g.release} ") { fail changed_by_hand(g.name, g.folder) }
         fail "the gota `${g.name}` ${problem} run `agua lock ${program}`"
       }
     }
   }
 }
 
-// Writes down the gotas as they are now.
-fn lock(path: Str) -> Int needs Console, Files fails Str {
+fn lines_have(lines: List<Str>, start: Str) -> Bool { for l in lines with found = false { found || l.starts_with(start) } }
+
+// Writes down the gotas as they are now, and brings those from the registry.
+fn lock(path: Str) -> Int needs Clock, Console, Files, Process fails Str {
   let program = without_slash(path)
   let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
   let grants = grants_of(program, names)?
   if grants == [] { fail "${program}/gotas.txt lists no gotas" }
   let before = read_lock(program).split("\n")
   let lines = for g in grants with lines = [] {
+    if g.release != "" { bring(program, g, before)? }
     let s = join_files(read_gota(program, g, grants)?, false)
-    let line = lock_line(g.name, gota_hash(s, must(gotas_in(s).get(0))))
+    let line = lock_line(g.name, g.release, gota_hash(s, must(gotas_in(s).get(0))))
     let known = for l in before with known = false { known || l.starts_with("${g.name} ") }
-    Console.print("${if before.contains(line) { "same   " } else if known { "changed" } else { "new    " }}  ${g.name}")
+    Console.print("${if before.contains(line) { "same   " } else if known { "changed" } else { "new    " }}  ${g.name}${if g.release == "" { "" } else { " ${g.release}" }}")
     lines.push(line)
   }
   Files.write("${program}/gotas.lock", lines.join("\n") ++ "\n") catch { e => fail explain(e) }

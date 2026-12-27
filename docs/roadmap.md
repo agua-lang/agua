@@ -144,20 +144,35 @@ backend first, and is the first real server written in Agua.
 - **Compatibility is checked.** Signatures say what a caller relies on, so the registry can refuse a minor version that
   removes a function, adds a failure or asks for more in `requires`.
 
-[Gotas from a folder](language.md#gotas) on the same machine work today, with the services each may use and the lockfile.
-A gota from the registry never changes, so every command will check its hash, and not only `agua build`.
+[Gotas](language.md#gotas) work today from a folder on the same machine and from a registry, with the services each may use
+and the lockfile. The [registry](registry.md) runs on Cloudflare's local runtime. Before it opens it needs:
 
-The [registry](registry.md) runs on Cloudflare's local runtime: signing in, offering, publishing, withdrawing and the log.
-Before it opens it needs:
-
-- **The compiler's side:** `agua` packs and offers a gota from a pipeline, and `gotas.txt` takes `pepicrft/web 1.2.0`.
 - **A way back** for someone who lost every passkey. It has to be slow and visible, since it is also a way in.
 - **Limits** on how much one pipeline can offer and how often anyone can ask.
 - **A way to block** a harmful version for everyone, which a withdrawal does not do.
 - **Gotas that use other gotas.**
 - **Someone else who keeps the log,** so that nobody can rewrite it unseen, not even us.
 
-**Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.
+**Done when** the compiler builds a program that uses a package from the registry online, and the registry runs on Agua.
+
+### Gotas of promises
+
+Some gotas should have no implementation: they say what functions promise, and the agent of whoever uses them writes the
+code. A proof is about one piece of code, so what such a gota shares is not proofs but what has to be proved.
+
+- **The gota** has types, tests and functions without a body: a signature with its `requires` and `ensures`. That is text like
+  any other gota, so the package format and the registry's storage stay as they are. `agua check` and `agua offer` have to
+  learn to take it.
+- **The program** says which of its modules keeps the promises, as in `sort agua-lang/sort 1.0.0 by sorting`, and calls
+  `sort::sorted(..)`. The compiler takes signature and contracts from the gota and only the body from the module, so an
+  implementation cannot weaken what it has to keep.
+- **`agua prove` and `agua test`** treat the promises and tests of such a gota as the program's own. What cannot be proved is
+  searched and also checked while the program runs, and the report says which is which.
+- **The lockfile** holds the hash of the promises, so nobody can weaken them unseen.
+
+Two things come first. The prover has to manage more than it does now, or most promises are only searched. And a gap in a
+promise lets wrong code through, so before a release the registry should show code that keeps every promise and is still
+useless, such as a `sorted` that returns an empty list.
 
 ## 7. Looking into a running program, and repairing it
 
