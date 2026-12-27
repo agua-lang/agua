@@ -1,0 +1,266 @@
+// JSON, read strictly: anything that two readers could understand in different ways is a mistake.
+//
+// Other libraries taught us what to refuse. A name that is there twice let someone become an administrator of CouchDB, since
+// one of its parsers took the first and the other the last. Go matches names without regard to case. Deep nesting overflows
+// the stack of parsers that call themselves, and JavaScript rounds large numbers, so here a number keeps its digits as text.
+
+pub enum Json { Nothing, Truth(Bool), Number(Str), Text(Str), Items(List<Json>), Fields(Map<Str, Json>) }
+
+struct Read { value: Json, at: Int }
+struct Quoted { text: Bytes, at: Int }
+
+fn deepest() -> Int { 64 }
+
+pub fn parse(text: Str) -> Json fails Str {
+  let read = value_at(text, skip(text, 0), 0)?
+  if skip(text, read.at) != text.size() { fail wrong(read.at, "there is more after the value") }
+  read.value
+}
+
+fn wrong(at: Int, why: Str) -> Str { "byte ${at}: ${why}" }
+
+// The byte there, or -1 outside of the text.
+fn peek(text: Str, at: Int) -> Int { if at >= 0 && at < text.size() { text.byte(at) } else { -1 } }
+
+fn skip(text: Str, at: Int) -> Int {
+  let c = peek(text, at)
+  if c == 32 || c == 10 || c == 13 || c == 9 { skip(text, at + 1) } else { at }
+}
+
+fn value_at(text: Str, at: Int, depth: Int) -> Read fails Str {
+  let c = peek(text, at)
+  if depth > deepest() { fail wrong(at, "nested more than ${deepest()} deep") }
+  if c == 123 {
+    let first = skip(text, at + 1)
+    if peek(text, first) == 125 { Read { value: Fields(map()), at: first + 1 } } else { fields_at(text, first, depth, map())? }
+  } else if c == 91 {
+    let first = skip(text, at + 1)
+    if peek(text, first) == 93 { Read { value: Items([]), at: first + 1 } } else { items_at(text, first, depth, [])? }
+  } else if c == 34 {
+    let quoted = quoted_at(text, at + 1, empty_bytes())?
+    Read { value: Text(quoted.text.copy_text(0, quoted.text.byte_count())), at: quoted.at }
+  } else if text.has_at(at, "true") {
+    Read { value: Truth(true), at: at + 4 }
+  } else if text.has_at(at, "false") {
+    Read { value: Truth(false), at: at + 5 }
+  } else if text.has_at(at, "null") {
+    Read { value: Nothing, at: at + 4 }
+  } else {
+    let end = number_end(text, at)
+    if end == at { fail wrong(at, "expected a value") }
+    Read { value: Number(text.slice(at, end)), at: end }
+  }
+}
+
+fn fields_at(text: Str, at: Int, depth: Int, fields: Map<Str, Json>) -> Read fails Str {
+  if peek(text, at) != 34 { fail wrong(at, "expected a name in quotes") }
+  let quoted = quoted_at(text, at + 1, empty_bytes())?
+  let name = quoted.text.copy_text(0, quoted.text.byte_count())
+  if fields.has(name) { fail wrong(at, "a name is there twice") }
+  let colon = skip(text, quoted.at)
+  if peek(text, colon) != 58 { fail wrong(colon, "expected `:`") }
+  let read = value_at(text, skip(text, colon + 1), depth + 1)?
+  let all = fields.put(name, read.value)
+  let next = skip(text, read.at)
+  if peek(text, next) == 44 {
+    fields_at(text, skip(text, next + 1), depth, all)?
+  } else {
+    if peek(text, next) != 125 { fail wrong(next, "expected `,` or `}`") }
+    Read { value: Fields(all), at: next + 1 }
+  }
+}
+
+fn items_at(text: Str, at: Int, depth: Int, items: List<Json>) -> Read fails Str {
+  let read = value_at(text, at, depth + 1)?
+  let all = items.push(read.value)
+  let next = skip(text, read.at)
+  if peek(text, next) == 44 {
+    items_at(text, skip(text, next + 1), depth, all)?
+  } else {
+    if peek(text, next) != 93 { fail wrong(next, "expected `,` or `]`") }
+    Read { value: Items(all), at: next + 1 }
+  }
+}
+
+// ---- Texts ----
+
+fn quoted_at(text: Str, at: Int, out: Bytes) -> Quoted fails Str {
+  let c = peek(text, at)
+  if c == 34 {
+    Quoted { text: out, at: at + 1 }
+  } else if c == 92 {
+    let escape = peek(text, at + 1)
+    if escape == 117 {
+      let first = hex_at(text, at + 2)
+      let second = if text.has_at(at + 6, "\\u") { hex_at(text, at + 8) } else { -1 }
+      if first < 0 { fail wrong(at, "`\\u` needs four digits") }
+      if first >= 55296 && first < 57344 {
+        // Two halves stand for one character, and a half alone for nothing.
+        if first >= 56320 || second < 56320 || second >= 57344 { fail wrong(at, "half of a character") }
+        quoted_at(text, at + 12, out.push_character(65536 + (first - 55296) * 1024 + second - 56320))?
+      } else {
+        quoted_at(text, at + 6, out.push_character(first))?
+      }
+    } else {
+      let meant = escaped_byte(escape)
+      if meant < 0 { fail wrong(at, "nothing is written like this") }
+      quoted_at(text, at + 2, out.push_bytes(meant, 1))?
+    }
+  } else {
+    let size = character_size(text, at)
+    if c < 32 || size == 0 { fail wrong(at, if c < 0 { "a text does not end" } else { "a byte that a text cannot have" }) }
+    quoted_at(text, at + size, out.push_text(text.slice(at, at + size)))?
+  }
+}
+
+fn escaped_byte(c: Int) -> Int {
+  match c {
+    34 => 34
+    92 => 92
+    47 => 47
+    98 => 8
+    102 => 12
+    110 => 10
+    114 => 13
+    116 => 9
+    _ => -1
+  }
+}
+
+// The number that four hexadecimal digits stand for, or -1.
+fn hex_at(text: Str, at: Int) -> Int {
+  for i in at..at + 4 with n = 0 {
+    let digit = hex_digit(peek(text, i))
+    if n < 0 || digit < 0 { -1 } else { n * 16 + digit }
+  }
+}
+
+fn hex_digit(c: Int) -> Int
+  ensures result >= -1 && result < 16
+{
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else { -1 }
+}
+
+// How many bytes the character there has in UTF-8, or 0 if it is not UTF-8.
+pub fn character_size(text: Str, at: Int) -> Int
+  ensures result >= 0 && result <= 4
+{
+  let c = peek(text, at)
+  // The second byte rules out characters written longer than needed, halves of characters and what lies beyond Unicode.
+  let low = if c == 224 { 160 } else if c == 240 { 144 } else { 128 }
+  let high = if c == 237 { 159 } else if c == 244 { 143 } else { 191 }
+  let second = peek(text, at + 1)
+  let size = if c < 0 { 0 } else if c < 128 { 1 } else if c < 194 { 0 } else if c < 224 { 2 } else if c < 240 { 3 } else if c < 245 { 4 } else { 0 }
+  let right = size < 2
+    || second >= low && second <= high && (size < 3 || goes_on(text, at + 2)) && (size < 4 || goes_on(text, at + 3))
+  if right { size } else { 0 }
+}
+
+fn goes_on(text: Str, at: Int) -> Bool {
+  let c = peek(text, at)
+  c >= 128 && c < 192
+}
+
+fn push_character(out: Bytes, c: Int) -> Bytes requires c >= 0 && c < 1114112 {
+  if c < 128 {
+    out.push_bytes(c, 1)
+  } else if c < 2048 {
+    out.push_bytes(192 + c / 64, 1).push_bytes(128 + c % 64, 1)
+  } else if c < 65536 {
+    out.push_bytes(224 + c / 4096, 1).push_bytes(128 + c / 64 % 64, 1).push_bytes(128 + c % 64, 1)
+  } else {
+    out.push_bytes(240 + c / 262144, 1).push_bytes(128 + c / 4096 % 64, 1).push_bytes(128 + c / 64 % 64, 1).push_bytes(128 + c % 64, 1)
+  }
+}
+
+// ---- Numbers ----
+
+// Where the number there ends, or `at` if there is none.
+fn number_end(text: Str, at: Int) -> Int {
+  let start = if peek(text, at) == 45 { at + 1 } else { at }
+  let whole = if peek(text, start) == 48 { start + 1 } else { digits_end(text, start) }
+  let part = if peek(text, whole) == 46 { digits_end(text, whole + 1) } else { whole }
+  let e = peek(text, part)
+  let sign = peek(text, part + 1)
+  let power = if sign == 43 || sign == 45 { part + 2 } else { part + 1 }
+  let end = if e == 101 || e == 69 { digits_end(text, power) } else { part }
+  if whole == start || part == whole + 1 || end == power && end != part { at } else { end }
+}
+
+fn digits_end(text: Str, at: Int) -> Int {
+  let c = peek(text, at)
+  if c >= 48 && c <= 57 { digits_end(text, at + 1) } else { at }
+}
+
+// ---- Using a value ----
+
+pub fn field(value: Json, name: Str) -> Option<Json> {
+  match value {
+    Fields(all) => all.lookup(name)
+    _ => None
+  }
+}
+
+pub fn text_field(value: Json, name: Str) -> Option<Str> {
+  match value.field(name) {
+    Some(Text(text)) => Some(text)
+    _ => None
+  }
+}
+
+// `None` for fractions, powers and numbers that do not fit in 64 bits.
+pub fn int_field(value: Json, name: Str) -> Option<Int> {
+  match value.field(name) {
+    Some(Number(digits)) => digits.parse_int()
+    _ => None
+  }
+}
+
+// ---- Tests ----
+
+fn read(text: Str) -> Option<Json> {
+  let value = known(text) catch { _ => None }
+  value
+}
+
+fn known(text: Str) -> Option<Json> fails Str { Some(parse(text)?) }
+
+test "values" {
+  assert read(" {\"a\" : [1, -2.5e+3, true, null], \"b\": {}} ")
+    == Some(Fields(map().put("a", Items([Number("1"), Number("-2.5e+3"), Truth(true), Nothing])).put("b", Fields(map()))))
+  assert read("\"\\u00f1\\ud83d\\udca7\\n\\/ñ💧\"") == Some(Text("ñ💧\n/ñ💧"))
+  let value = parse("{\"n\": 12, \"half\": 1.5, \"long\": 9223372036854775808, \"t\": \"x\"}")?
+  assert value.int_field("n") == Some(12) && value.int_field("half") == None && value.int_field("long") == None
+  assert value.text_field("t") == Some("x") && value.text_field("n") == None && value.text_field("T") == None
+}
+
+test "what is not JSON" {
+  let texts = [
+    "", " ", "{", "[1", "[1,]", "[,1]", "{\"a\":1,}", "{a:1}", "{\"a\" 1}", "1 2", "01", "-", "1.", ".5", "1e", "1e+", "+1", "tru", "NaN",
+    "\"a", "\"\\x\"", "\"\n\"", "\"\\u12\"", "\"\\ud800\"", "\"\\udca7\"", "\"\\ud800\\u0041\"", "{\"a\":1,\"\\u0061\":2}", "'a'", "[1]]",
+  ]
+  for text in texts { assert read(text) == None }
+}
+
+test "nesting has a limit, and length has none" {
+  let deep = for _ in 0..100000 with b = empty_bytes() { b.push_text("[") }
+  assert read(deep.copy_text(0, 100000)) == None
+  let long = for _ in 0..100000 with b = empty_bytes().push_text("[0") { b.push_text(", 0") }
+  assert read("${long.copy_text(0, long.byte_count())}]") != None
+}
+
+test "every text comes back" (text: Str) {
+  let written = text.split("\\").join("\\\\").split("\"").join("\\\"").split("\n").join("\\n").split("\t").join("\\t")
+  assert read("\"${written}\"") == Some(Text(text))
+}
+
+test "every whole number comes back" (n: Int) {
+  assert parse("{\"n\":${n}}")?.int_field("n") == Some(n)
+}
+
+test "no text breaks the reader" (text: Str) {
+  let _ = read(text)
+}

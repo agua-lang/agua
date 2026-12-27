@@ -1,0 +1,142 @@
+// The registry of gotas, a server in Agua. docs/registry.md says how it works and how to run it.
+//
+// Pipelines offer releases, people confirm them with a passkey, and programs read `/versions`, `/files` and `/log`.
+
+fn respond(r: Request) -> Response
+  needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Crypto, Console, Clock, Process
+{
+  let parts = r.path.split("/")
+  let answer = route(r, parts) catch {
+    Refused(status, why) => refused(parts, status, why)
+    Broken(why) => {
+      Console.print_error("${r.method} ${r.path}: ${why}")
+      refused(parts, 500, "Something went wrong on our side. Nothing was changed unless we told you so.")
+    }
+  }
+  Response { ..answer, headers: safe_headers(answer.headers) }
+}
+
+fn for_programs(parts: List<Str>) -> Bool { parts.len() > 1 && ["offer", "versions", "files", "log"].contains(parts[1]) && !(parts[1] == "offer" && parts.len() == 4) }
+
+fn refused(parts: List<Str>, status: Int, why: Str) -> Response requires status >= 200 && status <= 599 {
+  if for_programs(parts) { plain(status, "${why}\n") } else { page(status, "Not done", None, "<h1>${if status == 404 { "Not found" } else { "Not done" }}</h1>\n<p>${escaped(why)}</p>") }
+}
+
+// Nothing here runs a script or loads a file from elsewhere, and no other page can show this one inside of it.
+fn safe_headers(own: List<Header>) -> List<Header> {
+  let policy = "default-src 'none'; style-src 'self'; font-src 'self' data:; img-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+  let kept = for h in own with kept = false { kept || h.name == "cache-control" }
+  let all = own ++ [
+    Header { name: "content-security-policy", value: policy }, Header { name: "x-content-type-options", value: "nosniff" },
+    Header { name: "referrer-policy", value: "same-origin" }, Header { name: "strict-transport-security", value: "max-age=31536000" },
+  ]
+  if kept { all } else { all.push(Header { name: "cache-control", value: "no-store" }) }
+}
+
+fn route(r: Request, parts: List<Str>) -> Response
+  needs worker::Database, worker::Bucket, worker::Http, worker::Email, worker::Crypto, Console, Clock, Process
+  fails Refusal
+{
+  let first = parts.get(1).or("")
+  if r.method == "POST" {
+    if first == "offer" && parts.len() == 5 {
+      offer(r, parts[2], parts[3], parts[4])?
+    } else {
+      check_origin(r)?
+      match r.path {
+        "/confirm" => confirm_page(r)?
+        "/done" => done(r)?
+        "/sign-out" => sign_out(r)?
+        _ => fail nothing_there()
+      }
+    }
+  } else if r.method != "GET" && r.method != "HEAD" {
+    fail Refused(405, "Only GET and POST work here.")
+  } else if first == "versions" && parts.len() == 4 {
+    versions(parts[2], parts[3])?
+  } else if first == "files" && parts.len() == 3 {
+    download(parts[2])?
+  } else if r.path == "/log" {
+    log_after(given(fields(r.query)?, "after").parse_int().or(0))?
+  } else if first == "offer" && parts.len() == 4 {
+    offer_page(session_now(r)?, parts[2], parts[3])?
+  } else if first.starts_with("@") && parts.len() == 3 {
+    gota_page(session_of(r)?, first.slice(1, first.size()), parts[2])?
+  } else if first.starts_with("@") && parts.len() == 2 {
+    owner_page(session_of(r)?, first.slice(1, first.size()))?
+  } else {
+    match r.path {
+      "/" => home(session_of(r)?, given(fields(r.query)?, "q").trim())?
+      "/sign-in" => sign_in()
+      "/signed-in" => signed_in(r)?
+      "/you" => you(session_now(r)?)?
+      "/style.css" => asset("text/css", embed "style.css")
+      "/font.css" => asset("text/css", embed "../site/font.css")
+      "/icon.svg" => asset("image/svg+xml", embed "../site/icon.svg")
+      "/passkey.js" => asset("text/javascript", embed "passkey.js")
+      _ => fail nothing_there()
+    }
+  }
+}
+
+fn nothing_there() -> Refusal { Refused(404, "There is nothing at this address.") }
+
+fn asset(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == None {
+  Response { status: 200, headers: [Header { name: "content-type", value: "${kind}; charset=utf-8" }, Header { name: "cache-control", value: "public, max-age=300" }], body }
+}
+
+// Someone asked for something: say what it is, and let them confirm it.
+fn confirm_page(r: Request) -> Response needs worker::Database, worker::Crypto, Clock, Process fails Refusal {
+  let s = session_now(r)?
+  let action = action_of(fields(r.body)?)?
+  let ready = match action {
+    SavePasskey => fail Refused(400, "There is no such action.")
+    Join => s.account == None
+    _ => account_in(s)?.id > 0
+  }
+  if !ready { fail Refused(409, "You have an account already.") }
+  ceremony(s, action, r.body)?
+}
+
+fn done(r: Request) -> Response needs worker::Database, worker::Email, worker::Crypto, Console, Clock, Process fails Refusal {
+  let s = session_now(r)?
+  let c = confirmed(s, fields(r.body)?)?
+  match c.action {
+    Join => {
+      join_registry(s, made_in(c)?)?
+      go_to("/you", [])
+    }
+    AddPasskey => ceremony(s, SavePasskey, "action=save-passkey")?
+    SavePasskey => {
+      let a = account_in(s)?
+      change([add_passkey(s.github, made_in(c)?, now())], "This passkey exists already.")?
+      tell(a.email, "A new passkey for ${a.name}", "Someone added a passkey to ${a.name}, confirmed with one that you had before.\n")
+      go_to("/you", [])
+    }
+    Trust(gota, provider, repository, workflow) => {
+      trust(account_in(s)?, gota, provider, repository, workflow)?
+      go_to("/you", [])
+    }
+    Publish(gota, version, hash) => {
+      let a = account_in(s)?
+      publish(a, gota, version, hash)?
+      go_to("/@${a.name}/${gota}", [])
+    }
+    Discard(gota, version, hash) => {
+      discard(account_in(s)?, gota, version, hash)?
+      go_to("/you", [])
+    }
+    Withdraw(gota, version, why) => {
+      let a = account_in(s)?
+      withdraw(a, gota, version, why)?
+      go_to("/@${a.name}/${gota}", [])
+    }
+  }
+}
+
+fn made_in(c: Confirmed) -> Passkey fails Refusal {
+  match c.made {
+    Some(p) => p
+    None => fail no_passkey("there is no new key")
+  }
+}

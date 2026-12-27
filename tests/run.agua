@@ -274,7 +274,11 @@ fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails
       "GET /weak 200 null failed: an RSA key of 1024 bits is not safe; it needs 2048",
     ].join("\n")
     let ends = has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "Text(\"one\") Text(\"two\")\n")
+    let registry = "${under.folder}/registry"
+    let made = agua(under, ["build", "registry", "--worker", "-o", registry])?
+    let played = if made.status == 0 { agua(node, ["--no-warnings", "tests/registry.mjs", registry])? } else { made }
     failed + verdict("a Worker waits for its services", ran.output.starts_with(right) && ends, ran)
+      + verdict("the registry of gotas keeps its promises", played.status == 0, played)
   }
 }
 

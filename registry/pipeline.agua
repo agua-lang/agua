@@ -1,0 +1,134 @@
+// Pipelines on GitHub and GitLab, which prove what they are with a token from OIDC. Such a token can offer a release and do
+// nothing else.
+
+struct Run { provider: Str, repository: Str, workflow: Str, repository_id: Str, commit: Str, url: Str }
+
+fn issuer(provider: Str) -> Str { if provider == "github" { "https://token.actions.githubusercontent.com" } else { "https://gitlab.com" } }
+
+fn keys_of(provider: Str) -> Str {
+  "${issuer(provider)}${if provider == "github" { "/.well-known/jwks" } else { "/oauth/discovery/keys" }}"
+}
+
+fn no_token(why: Str) -> Refusal { Refused(401, "This is not a token of a pipeline that we accept: ${why}.") }
+
+fn read_run(token: Str) -> Run needs worker::Http, worker::Crypto, Clock, Process fails Refusal {
+  let parts = token.split(".")
+  if parts.len() != 3 { fail no_token("it does not have three parts") }
+  let head = json_part(parts[0])?
+  let claims = json_part(parts[1])?
+  // The program chooses how a token is signed, and never the token.
+  if json::text_field(head, "alg") != Some("RS256") { fail no_token("it is not signed with RS256") }
+  let signature = match worker::from_base64url(parts[2]) {
+    Some(signature) => signature
+    None => fail no_token("its signature is not readable")
+  }
+  let provider = match json::text_field(claims, "iss") {
+    Some("https://token.actions.githubusercontent.com") => "github"
+    Some("https://gitlab.com") => "gitlab"
+    _ => fail no_token("it comes from neither GitHub nor GitLab")
+  }
+  let key = signing_key(provider, json::text_field(head, "kid").or(""))?
+  let right = worker::Crypto.verify(key, bytes_of("${parts[0]}.${parts[1]}"), signature) catch { p => fail Broken("${p}") }
+  if !right { fail no_token("its signature is wrong") }
+  check_times(claims, origin(), now())?
+  run_of(provider, claims)?
+}
+
+fn json_part(part: Str) -> json::Json fails Refusal {
+  match worker::from_base64url(part) {
+    Some(data) => json::parse(data.copy_text(0, data.byte_count())) catch { _ => fail no_token("a part of it is not JSON") }
+    None => fail no_token("a part of it is not readable")
+  }
+}
+
+fn signing_key(provider: Str, id: Str) -> worker::Key needs worker::Http fails Refusal {
+  let found = for key in keys_in(get_json(keys_of(provider), [])?) with found = None {
+    if json::text_field(key, "kid") == Some(id) && json::text_field(key, "kty") == Some("RSA") { Some(key) } else { found }
+  }
+  match found {
+    Some(key) => worker::Rsa(key_part(key, "n"), key_part(key, "e"))
+    None => fail no_token("nobody knows the key that signed it")
+  }
+}
+
+fn key_part(key: json::Json, name: Str) -> Bytes { worker::from_base64url(json::text_field(key, name).or("")).or(empty_bytes()) }
+
+fn keys_in(all: json::Json) -> List<json::Json> {
+  match json::field(all, "keys") {
+    Some(json::Items(keys)) => keys
+    _ => []
+  }
+}
+
+fn get_json(url: Str, headers: List<Header>) -> json::Json needs worker::Http fails Refusal {
+  let more = [Header { name: "accept", value: "application/json" }, Header { name: "user-agent", value: "agua-gotas" }]
+  let answer = worker::Http.send(worker::Call { method: "GET", url, headers: headers ++ more, body: "" }) catch { p => fail Broken("${p}") }
+  if answer.status != 200 { fail Broken("${url} answered ${answer.status}") }
+  json::parse(answer.body) catch { why => fail Broken("${url}: ${why}") }
+}
+
+// For whom a token is, and when. Clocks may differ by a minute.
+fn check_times(claims: json::Json, audience: Str, now: Int) fails Refusal {
+  if json::text_field(claims, "aud") != Some(audience) { fail no_token("it is for another service; ask for the audience ${audience}") }
+  match json::int_field(claims, "exp") {
+    Some(end) => if end <= now { fail no_token("it has expired") }
+    None => fail no_token("it does not say when it ends")
+  }
+  match json::int_field(claims, "iat") {
+    Some(start) => if start > now + 60 || start < now - 3600 { fail no_token("it is not from now") }
+    None => fail no_token("it does not say when it began")
+  }
+  if json::int_field(claims, "nbf").or(0) > now + 60 { fail no_token("it does not count yet") }
+}
+
+// Pipelines that a stranger can start, such as those for pull requests, cannot offer anything.
+fn run_of(provider: Str, claims: json::Json) -> Run fails Refusal {
+  let github = provider == "github"
+  let event = json::text_field(claims, if github { "event_name" } else { "pipeline_source" }).or("")
+  let trusted = if github { ["push", "release", "workflow_dispatch"] } else { ["push", "web"] }
+  if !trusted.contains(event) { fail no_token("a pipeline started by `${event}` cannot offer a release, only by ${trusted.join(", ")}") }
+  let repository = json::text_field(claims, if github { "repository" } else { "project_path" }).or("")
+  let file = json::text_field(claims, if github { "workflow_ref" } else { "ci_config_ref_uri" }).or("")
+  let start = if github { "${repository}/.github/workflows/" } else { "gitlab.com/${repository}//" }
+  let end = file.find_text("@", 0).or(0)
+  let repository_id = json::text_field(claims, if github { "repository_id" } else { "project_id" }).or("")
+  let commit = json::text_field(claims, "sha").or("")
+  if repository == "" || repository_id == "" || !is_commit(commit) || !file.starts_with(start) || end <= start.size() {
+    fail no_token("it does not name its repository, commit and workflow")
+  }
+  let id = json::text_field(claims, if github { "run_id" } else { "pipeline_id" }).or("")
+  let url = if github { "https://github.com/${repository}/actions/runs/${id}" } else { "https://gitlab.com/${repository}/-/pipelines/${id}" }
+  Run { provider, repository, workflow: file.slice(start.size(), end), repository_id, commit, url }
+}
+
+fn is_commit(text: Str) -> Bool {
+  for i in 0..text.size() with right = text.size() == 40 || text.size() == 64 { right && digit(text.byte(i)) >= 0 }
+}
+
+fn refusal_of(provider: Str, text: Str) -> Str fails Str {
+  let run = run_of(provider, json::parse(text)?) catch {
+    Refused(_, why) => fail why
+    Broken(why) => fail why
+  }
+  "${run.repository} ${run.workflow} ${run.repository_id}"
+}
+
+fn tried(provider: Str, text: Str) -> Str {
+  let said = refusal_of(provider, text) catch { why => why }
+  said
+}
+
+// The names and forms are those of the documentation of each provider.
+test "what a token says" {
+  let sha = "714a629c0b401fdce83e847fc9589983fc6f46bc"
+  let github = "\"repository\":\"octo-org/hello\",\"repository_id\":\"74\",\"sha\":\"${sha}\",\"run_id\":\"5\",\"workflow_ref\":\"octo-org/hello/.github/workflows/release.yml@refs/heads/main\""
+  let gitlab = "\"project_path\":\"group/sub/project\",\"project_id\":\"20\",\"sha\":\"${sha}\",\"pipeline_id\":\"574\",\"ci_config_ref_uri\":\"gitlab.com/group/sub/project//.gitlab-ci.yml@refs/heads/main\""
+  assert tried("github", "{\"event_name\":\"push\",${github}}") == "octo-org/hello release.yml 74"
+  assert tried("gitlab", "{\"pipeline_source\":\"push\",${gitlab}}") == "group/sub/project .gitlab-ci.yml 20"
+  for event in ["pull_request", "pull_request_target", "workflow_run", "issue_comment", ""] {
+    assert tried("github", "{\"event_name\":\"${event}\",${github}}").starts_with("This is not a token")
+  }
+  assert tried("gitlab", "{\"pipeline_source\":\"merge_request_event\",${gitlab}}").starts_with("This is not a token")
+  // A workflow of another repository, whose name starts in the same way.
+  assert tried("github", "{\"event_name\":\"push\",${github.split("\"octo-org/hello\"").join("\"octo-org/hell\"")}}").starts_with("This is not a token")
+}

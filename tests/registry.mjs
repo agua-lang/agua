@@ -1,0 +1,313 @@
+// Plays the registry's visitors: people with passkeys, pipelines with tokens, and those who try to get around both.
+// `node tests/registry.mjs FOLDER` runs the Worker in FOLDER with SQLite as its database.
+import assert from 'node:assert/strict'
+import { createHash, createSign, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+export const origin = 'https://gotas.test'
+export const settings = { ORIGIN: origin, GITHUB_CLIENT_ID: 'id&1', GITHUB_CLIENT_SECRET: 'secret' }
+
+const sha256 = data => createHash('sha256').update(data).digest()
+const b64 = data => Buffer.from(data).toString('base64url')
+const commit = '714a629c0b401fdce83e847fc9589983fc6f46bc'
+
+// ---- The world outside ----
+
+const issuers = { github: 'https://token.actions.githubusercontent.com', gitlab: 'https://gitlab.com' }
+const keys = Object.fromEntries(Object.keys(issuers).map(name => [name, generateKeyPairSync('rsa', { modulusLength: 2048 })]))
+const people = { ada: { id: 1, login: 'Ada' }, eve: { id: 2, login: 'eve' }, ada2: { id: 3, login: 'ada' }, unsure: { id: 4, login: 'unsure', verified: false } }
+const challenges = new Map()
+
+export async function outside(request) {
+  const url = new URL(request.url)
+  const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
+  const jwks = name => json({ keys: [{ kid: 'other', kty: 'EC' }, { ...keys[name].publicKey.export({ format: 'jwk' }), kid: name, use: 'sig', alg: 'RS256' }] })
+  if (request.url === `${issuers.github}/.well-known/jwks`) return jwks('github')
+  if (request.url === `${issuers.gitlab}/oauth/discovery/keys`) return jwks('gitlab')
+  if (request.url === 'https://github.com/login/oauth/access_token') {
+    const form = new URLSearchParams(await request.text())
+    const right = form.get('client_id') === settings.GITHUB_CLIENT_ID && form.get('client_secret') === settings.GITHUB_CLIENT_SECRET
+      && challenges.get(form.get('code')) === b64(sha256(form.get('code_verifier')))
+    return json(right ? { access_token: form.get('code') } : { error: 'bad_verification_code' })
+  }
+  const person = people[request.headers.get('authorization')?.slice(7)]
+  if (request.url === 'https://api.github.com/user' && person) return json(person)
+  if (request.url === 'https://api.github.com/user/emails' && person) {
+    return json([{ email: `${person.login}@example.com`, primary: true, verified: person.verified ?? true }])
+  }
+  return json({ message: `nothing at ${url}` }, 404)
+}
+
+// ---- Visitors ----
+
+class Browser {
+  constructor(serve) { this.serve = serve; this.cookies = new Map() }
+  async ask(path, form, headers = {}) {
+    const cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ')
+    const body = form && new URLSearchParams(form).toString()
+    const answer = await this.serve(new Request(origin + path, { method: form ? 'POST' : 'GET', body, redirect: 'manual', headers: { cookie, ...(form && { origin }), ...headers } }))
+    for (const line of answer.headers.getSetCookie()) {
+      assert.match(line, /^__Host-[a-z]+=[^;]*; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=\d+$/)
+      const [name, value] = line.split(';')[0].split(/=(.*)/)
+      this.cookies.set(name, value)
+    }
+    return { status: answer.status, to: answer.headers.get('location'), policy: answer.headers.get('content-security-policy'), text: await answer.text() }
+  }
+  async signIn(name) {
+    const start = await this.ask('/sign-in')
+    const github = new URL(start.to)
+    assert.equal(github.origin + github.pathname, 'https://github.com/login/oauth/authorize')
+    assert.equal(github.searchParams.get('client_id'), settings.GITHUB_CLIENT_ID)
+    assert.equal(github.searchParams.get('redirect_uri'), `${origin}/signed-in`)
+    challenges.set(name, github.searchParams.get('code_challenge'))
+    return this.ask(`/signed-in?code=${name}&state=${github.searchParams.get('state')}`)
+  }
+}
+
+// A device that holds one passkey. Whatever is in `lie` it does wrong.
+class Device {
+  constructor(kind = 'p256') {
+    this.kind = kind
+    this.id = randomBytes(20)
+    this.keys = kind === 'p256' ? generateKeyPairSync('ec', { namedCurve: 'P-256' }) : generateKeyPairSync('rsa', { modulusLength: 2048 })
+  }
+  cose() {
+    const jwk = this.keys.publicKey.export({ format: 'jwk' })
+    const part = name => Buffer.from(jwk[name], 'base64url')
+    const hex = text => Buffer.from(text, 'hex')
+    return this.kind === 'p256'
+      ? Buffer.concat([hex('a5010203262001215820'), part('x'), hex('225820'), part('y')])
+      : Buffer.concat([hex('a401030339010020590100'), part('n'), hex('2143'), part('e')])
+  }
+  answer(page, making, lie = {}) {
+    const intent = lie.intent ?? /name="intent" value="([^"]+)"/.exec(page.text)[1]
+    const client = Buffer.from(JSON.stringify({ type: making ? 'webauthn.create' : 'webauthn.get', challenge: intent, origin, crossOrigin: false, ...lie.client }))
+    const flags = lie.flags ?? (making ? 0x45 : 0x05)
+    const size = Buffer.from([0, this.id.length])
+    const device = Buffer.concat([sha256(lie.host ?? 'gotas.test'), Buffer.from([flags, 0, 0, 0, 0]), ...(making ? [Buffer.alloc(16), size, this.id, this.cose()] : [])])
+    const signature = sign('sha256', Buffer.concat([device, sha256(lie.signed ?? client)]), this.keys.privateKey)
+    return { intent: lie.sent ?? intent, client: b64(client), device: b64(device), signature: making ? '' : b64(signature), passkey: making ? '' : b64(this.id) }
+  }
+}
+
+const now = () => Math.floor(Date.now() / 1000)
+
+export function token(provider, change = {}, how = {}) {
+  const claims = {
+    iss: issuers[provider], aud: origin, iat: now() - 5, nbf: now() - 10, exp: now() + 300, sha: commit,
+    ...(provider === 'github'
+      ? { event_name: 'push', repository: 'Ada/web', repository_id: '74', run_id: '5', workflow_ref: 'Ada/web/.github/workflows/release.yml@refs/heads/main' }
+      : { pipeline_source: 'push', project_path: 'ada/sub/text', project_id: '20', pipeline_id: '6', ci_config_ref_uri: 'gitlab.com/ada/sub/text//.gitlab-ci.yml@refs/heads/main' }),
+    ...change,
+  }
+  const text = `${b64(JSON.stringify({ alg: 'RS256', kid: provider, ...how.head }))}.${b64(JSON.stringify(claims))}`
+  const signature = createSign('sha256').update(text).sign((how.keys ?? keys[provider]).privateKey)
+  return `${how.text?.(text) ?? text}.${b64(how.signature ?? signature)}`
+}
+
+export function pack(files) {
+  const size = n => { const b = Buffer.alloc(8); b.writeBigInt64LE(BigInt(n)); return b }
+  const part = text => [size(Buffer.byteLength(text)), Buffer.from(text)]
+  return Buffer.concat(Object.keys(files).sort().flatMap(name => [...part(name), ...part(files[name])]))
+}
+
+// `serve` answers a request, `mails` are the emails so far, and `sql` asks the database.
+export async function play(serve, mails, sql) {
+  const [ada, eve, nobody] = [new Browser(serve), new Browser(serve), new Browser(serve)]
+  const [phone, laptop, stolen] = [new Device(), new Device('rsa'), new Device()]
+  const offer = async (path, data, bearer) => {
+    const answer = await serve(new Request(`${origin}/offer/${path}`, { method: 'POST', body: data, headers: bearer ? { authorization: `Bearer ${bearer}` } : {} }))
+    return { status: answer.status, text: await answer.text() }
+  }
+  const act = async (who, device, form, lie) => {
+    const page = await who.ask('/confirm', form)
+    return page.status === 200 ? who.ask('/done', device.answer(page, form.action === 'join', lie)) : page
+  }
+  const log = async () => (await nobody.ask('/log')).text.trim().split('\n').filter(Boolean)
+  const is = (answer, status, part = '') => {
+    assert.equal(answer.status, status, answer.text)
+    assert.ok((answer.to ?? answer.text).includes(part), `expected ${part} in ${answer.to ?? answer.text}`)
+    return answer
+  }
+
+  // Signing in, only where it began.
+  is(await nobody.ask('/'), 200, 'Nobody has published')
+  is(await nobody.ask('/you'), 401)
+  is(await nobody.ask('/signed-in?code=ada&state=x'), 400)
+  is(await new Browser(serve).signIn('unsure'), 403, 'no verified email')
+  is(await ada.signIn('ada'), 303, '/you')
+  is(await ada.ask('/you'), 200, 'Create my account')
+  is(await eve.signIn('eve'), 303, '/you')
+
+  // A passkey counts for one action, on one page, by someone who was there.
+  is(await ada.ask('/confirm', { action: 'trust', gota: 'web', provider: 'github', repository: 'ada/web', workflow: 'release.yml' }), 403, 'add a passkey')
+  is(await ada.ask('/confirm', { action: 'join' }, { origin: 'https://evil.test' }), 403, 'another page')
+  is(await ada.ask('/confirm', { action: 'save-passkey' }), 400)
+  for (const lie of [{ client: { origin: 'https://evil.test' } }, { client: { type: 'webauthn.get' } }, { client: { crossOrigin: true } }, { client: { challenge: 'AAAA' } }, { host: 'evil.test' }, { flags: 0x41 }]) {
+    is(await act(ada, phone, { action: 'join' }, lie), 403, 'not accepted')
+  }
+  const page = await ada.ask('/confirm', { action: 'join' })
+  is(await eve.ask('/done', phone.answer(page, true)), 409, 'confirmed already')
+  is(await ada.ask('/done', phone.answer(page, true)), 303, '/you')
+  is(await ada.ask('/done', phone.answer(page, true)), 409)
+  is(await act(ada, laptop, { action: 'join' }), 409)
+  is(await act(eve, stolen, { action: 'join' }), 303, '/you')
+  // Someone else has the login that belonged to an account here.
+  const later = new Browser(serve)
+  await later.signIn('ada2')
+  is(await act(later, new Device(), { action: 'join' }), 303)
+  is(await later.ask('/you'), 200, '<h1>ada-3</h1>')
+
+  // Another passkey needs one that is there.
+  is(await act(ada, laptop, { action: 'add-passkey' }), 403, 'not one of yours')
+  const second = is(await act(ada, phone, { action: 'add-passkey' }), 200, 'Make a passkey')
+  is(await ada.ask('/done', laptop.answer(second, true)), 303, '/you')
+
+  // Trusting pipelines, with the passkey that is an RSA key.
+  const trust = { action: 'trust', gota: 'web', provider: 'github', repository: 'ada/web', workflow: 'release.yml' }
+  for (const wrong of [{ gota: 'Web' }, { gota: 'worker' }, { repository: 'ada' }, { repository: 'ada/../x' }, { workflow: 'a/b.yml' }, { provider: 'x' }]) is(await ada.ask('/confirm', { ...trust, ...wrong }), 422)
+  is(await act(ada, stolen, trust), 403, 'not one of yours')
+  is(await act(ada, phone, trust, { signed: 'something else' }), 403, 'signature is wrong')
+  is(await act(ada, laptop, trust), 303, '/you')
+  is(await act(ada, phone, { ...trust, gota: 'text', provider: 'gitlab', repository: 'ada/sub/text', workflow: '.gitlab-ci.yml' }), 303)
+
+  // Pipelines that are not the one, and tokens that are not quite right.
+  const files = { 'web.agua': 'pub fn hi() -> Str { "<script>alert(1)</script>" }\n', 'gotas.txt': '' }
+  const data = pack(files)
+  is(await offer('ada/web/1.0.0', data), 401)
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const wrong = [
+    token('github', { aud: 'https://github.com/Ada' }), token('github', { aud: [origin] }), token('github', { exp: now() - 1 }), token('github', { nbf: now() + 900 }),
+    token('github', { iat: now() - 7200 }), token('github', { iss: 'https://evil.test' }), token('github', { event_name: 'pull_request_target' }), token('github', { event_name: 'workflow_run' }),
+    token('github', {}, { keys: other }), token('github', {}, { head: { kid: 'unknown' } }), token('github', {}, { head: { alg: 'none' }, signature: '' }), token('github', {}, { head: { alg: 'HS256' } }),
+    token('github', {}, { text: t => `${t.split('.')[0]}.${b64(JSON.stringify({ ...JSON.parse(Buffer.from(t.split('.')[1], 'base64url')), repository_id: '75' }))}` }),
+    token('github', {}, { signature: '' }), token('gitlab', { iss: issuers.github }), 'a.b.c', 'x',
+  ]
+  for (const one of wrong) is(await offer('ada/web/1.0.0', data, one), 401, 'not a token')
+  const strange = [
+    { repository: 'eve/web', workflow_ref: 'eve/web/.github/workflows/release.yml@refs/heads/main' },
+    { workflow_ref: 'Ada/web/.github/workflows/test.yml@refs/heads/main' },
+  ]
+  for (const change of strange) is(await offer('ada/web/1.0.0', data, token('github', change)), 403, 'does not trust')
+  is(await offer('ada/none/1.0.0', data, token('github')), 403, 'does not trust')
+  is(await offer('ada/web/1.0', data, token('github')), 422)
+  is(await offer('ada/web/1.0.0', pack({ 'web.agua': 'let a = "‮"', 'gotas.txt': '' }), token('github')), 422, 'nobody can see')
+
+  // An offer is seen by its owner alone, and stays what it is.
+  mails.length = 0
+  is(await offer('ada/web/1.0.0', data, token('github')), 201, `${origin}/offer/web/1.0.0`)
+  is(await offer('ada/web/1.0.0', data, token('github')), 200, 'offered already')
+  is(await offer('ada/web/1.0.0', pack({ ...files, 'b.agua': '' }), token('github')), 409, 'other files')
+  is(await offer('ada/web/1.0.1', data, token('github', { repository_id: '99' })), 403, 'does not trust')
+  assert.deepEqual(mails.map(m => [m.to, m.subject]), [['Ada@example.com', 'ada/web 1.0.0 waits for you']])
+  const hash = sha256(data).toString('hex')
+  is(await nobody.ask(`/files/${hash}`), 404)
+  is(await nobody.ask('/@ada/web'), 404)
+  assert.equal((await nobody.ask('/versions/ada/web')).text, '')
+  is(await nobody.ask('/offer/web/1.0.0'), 401)
+  is(await eve.ask('/offer/web/1.0.0'), 404)
+  const shown = is(await ada.ask('/offer/web/1.0.0'), 200, '&lt;script&gt;alert(1)')
+  assert.ok(!shown.text.includes('<script>') && shown.policy.includes("script-src 'self'"))
+
+  // Only its owner can publish it, with a passkey, once.
+  const publish = { action: 'publish', gota: 'web', version: '1.0.0', hash }
+  is(await act(eve, stolen, publish), 404)
+  is(await act(ada, stolen, publish), 403)
+  is(await act(ada, phone, { ...publish, hash: hash.replace(/^./, c => c === '0' ? '1' : '0') }), 409, 'nothing was done')
+  // A passkey that confirmed one thing does not confirm another.
+  const discard = await ada.ask('/confirm', { ...publish, action: 'discard' })
+  const agreed = phone.answer(discard, false)
+  const target = await ada.ask('/confirm', publish)
+  is(await ada.ask('/done', { ...agreed, intent: /name="intent" value="([^"]+)"/.exec(target.text)[1] }), 403, 'another question')
+  const before = await log()
+  const both = [phone.answer(await ada.ask('/confirm', publish), false), laptop.answer(await ada.ask('/confirm', publish), false)]
+  const ended = await Promise.all(both.map(form => ada.ask('/done', form)))
+  assert.deepEqual(ended.map(a => a.status).sort(), [303, 409])
+  assert.equal((await log()).length, before.length + 1)
+
+  // What everyone gets.
+  assert.match((await nobody.ask('/versions/ada/web')).text, new RegExp(`^1\\.0\\.0 sha256-${hash} public \\d+\\n$`))
+  const file = await serve(new Request(`${origin}/files/${hash}`))
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), data)
+  assert.ok(!is(await nobody.ask('/@ada/web'), 200, 'since 20').text.includes('<script>'))
+  is(await nobody.ask('/?q=WEB'), 200, 'href="/@ada/web"')
+  is(await nobody.ask('/?q=%3Cb%3E'), 200, '&lt;b&gt;')
+  is(await offer('ada/web/1.0.0', data, token('github')), 200, 'public already')
+
+  // The next version shows what changed. A discarded one can come again.
+  const next = pack({ ...files, 'web.agua': files['web.agua'] + '// more\n' })
+  is(await offer('ada/web/1.1.0', next, token('github', { event_name: 'workflow_dispatch' })), 201)
+  is(await ada.ask('/offer/web/1.1.0'), 200, '<ins>// more</ins>')
+  is(await act(ada, phone, { ...publish, action: 'discard', version: '1.1.0', hash: sha256(next).toString('hex') }), 303)
+  is(await offer('ada/web/1.1.0', data, token('github')), 201)
+  is(await act(ada, phone, { ...publish, version: '1.1.0' }), 303, '/@ada/web')
+  is(await offer('ada/text/0.1.0', data, token('gitlab')), 201)
+  is(await offer('ada/text/0.1.0', data, token('gitlab', { pipeline_source: 'merge_request_event' })), 401)
+
+  // A withdrawn version says why, and those who have it can still build.
+  is(await act(ada, phone, { action: 'withdraw', gota: 'web', version: '1.0.0', why: 'it <b>leaks</b>' }), 303)
+  is(await act(ada, phone, { action: 'withdraw', gota: 'web', version: '1.0.0', why: 'again' }), 409)
+  assert.match((await nobody.ask('/versions/ada/web')).text, /^1\.1\.0 .* public \d+\n1\.0\.0 .* withdrawn \d+ it <b>leaks<\/b>\n$/)
+  is(await nobody.ask('/@ada/web'), 200, 'withdrawn: it &lt;b&gt;leaks')
+  is(await nobody.ask(`/files/${hash}`), 200)
+
+  // Every entry of the log vouches for the one before.
+  let last = '-'
+  const entries = await log()
+  for (const [i, line] of entries.entries()) {
+    const [, id, hash, entry] = /^(\d+) ([0-9a-f]{64}) (.*)$/.exec(line)
+    assert.equal(Number(id), i + 1)
+    assert.equal(hash, sha256(`${id} ${last} ${entry}`).toString('hex'))
+    last = hash
+  }
+  assert.deepEqual(entries.map(e => e.split(' ').slice(3, 6).join(' ')), [
+    'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0',
+  ])
+  is(await nobody.ask('/log?after=4'), 200, '5 ')
+
+  // Not even a mistake in the program can change what is public.
+  for (const bad of ["UPDATE log SET entry = 'x'", 'DELETE FROM log', "INSERT INTO log VALUES (99, 'x', 'x')", "UPDATE releases SET hash = 'x'", "UPDATE releases SET state = 'offered'", "DELETE FROM releases WHERE state <> 'offered'"]) {
+    await assert.rejects(async () => sql(bad), /constraint failed/i, bad)
+  }
+
+  is(await ada.ask('/sign-out', {}), 303, '/')
+  is(await ada.ask('/you'), 401)
+  is(await nobody.ask('/nothing'), 404)
+}
+
+if (process.argv[2]) {
+  const { DatabaseSync } = await import('node:sqlite')
+  const folder = process.argv[2]
+  const own = "import { readFileSync } from 'node:fs'\nconst program = new WebAssembly.Module(readFileSync(new URL('./program.wasm', import.meta.url)))"
+  const file = resolve(folder, 'worker.mjs')
+  writeFileSync(file, readFileSync(resolve(folder, 'worker.js'), 'utf8').replace("import program from './program.wasm'", own))
+  const worker = (await import(pathToFileURL(file))).default
+  const db = new DatabaseSync(':memory:')
+  db.exec(readFileSync(new URL('../registry/schema.sql', import.meta.url), 'utf8'))
+  const [mails, kept] = [[], new Map()]
+  const wait = () => new Promise(done => setImmediate(done))
+  const env = {
+    ...settings,
+    DATABASE: {
+      prepare: sql => ({ bind: (...values) => ({
+        raw: async () => { await wait(); const s = db.prepare(sql); s.setReturnArrays(true); return s.all(...values) },
+        run: () => db.prepare(sql).run(...values),
+      }) }),
+      async batch(all) {
+        await wait()
+        db.exec('BEGIN')
+        try { all.forEach(s => s.run()); db.exec('COMMIT') } catch (e) { db.exec('ROLLBACK'); throw e }
+      },
+    },
+    BUCKET: {
+      get: async key => { await wait(); const data = kept.get(key); return data ? { arrayBuffer: async () => data.slice().buffer } : null },
+      put: async (key, data) => { await wait(); if (kept.has(key)) return null; kept.set(key, data.slice()); return {} },
+    },
+    EMAIL: { send: async mail => { mails.push(mail) } },
+  }
+  globalThis.fetch = (url, options) => outside(new Request(url, options))
+  await play(request => worker.fetch(request, env), mails, sql => db.exec(sql))
+  console.log('the registry keeps its promises')
+}

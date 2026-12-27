@@ -1,0 +1,72 @@
+:root { color-scheme: light; --side: clamp(20px, 7vw, 120px); --deep: #0518ba; --lit: #8ff0ff; --warm: #ffd2a8; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace }
+* { box-sizing: border-box; margin: 0 }
+html { background: #06157c }
+body {
+  min-height: 100svh; display: flex; flex-direction: column; padding: 0 var(--side);
+  font: 500 18px/1.55 "Hanken Grotesk", system-ui, sans-serif; color: #fff;
+  background: linear-gradient(#f2f8ff 84px, #3fd8ff 84px, #0f6df2 200px, #0a3fdc 460px, #06157c max(100svh, 1100px));
+}
+a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1.5px }
+:focus-visible { outline: 3px solid var(--lit); outline-offset: 3px; border-radius: 6px }
+header { height: 84px; display: flex; justify-content: space-between; align-items: center; gap: 20px; color: var(--deep); font-weight: 650 }
+header :focus-visible { outline-color: var(--deep) }
+header a { text-decoration: none }
+header a:hover, .plain:hover { text-decoration: underline }
+.brand { font-size: 28px; font-weight: 800; letter-spacing: -.035em }
+nav { display: flex; align-items: center; gap: 22px }
+main { flex: 1; max-width: 1080px; width: 100%; padding: clamp(56px, 9vh, 104px) 0 120px }
+h1, h2, h3 { font-weight: 800; letter-spacing: -.03em; line-height: 1.08; overflow-wrap: anywhere }
+h1 { font-size: clamp(42px, 7vw, 84px) }
+h1 a { text-decoration: none }
+h2 { font-size: clamp(26px, 3vw, 36px); margin: 72px 0 20px }
+h3 { font-size: 22px; margin: 40px 0 8px }
+.intro { font-size: clamp(19px, 2vw, 23px); line-height: 1.45; max-width: 34em; margin: 24px 0 36px }
+.none { color: #d8ecff }
+code, pre { font-family: var(--mono) }
+code { font-size: .88em }
+.hash { font-size: 13px; overflow-wrap: anywhere; color: #cfe4ff }
+
+button { font: inherit; font-weight: 700; color: var(--deep); background: #fff; border: 0; border-radius: 999px; padding: 11px 24px; cursor: pointer }
+button:hover { background: var(--lit) }
+button:disabled { opacity: .55; cursor: default }
+.quiet { background: none; color: #fff; box-shadow: inset 0 0 0 2px #fff }
+.quiet:hover { background: #ffffff26 }
+.plain { padding: 0; color: inherit; background: none; font-weight: inherit; border-radius: 0 }
+.plain:hover { background: none }
+input, select { font: inherit; width: 100%; height: 48px; color: #04106b; background: #fff; border: 0; border-radius: 12px; padding: 0 14px }
+input::placeholder { color: #5a6aa8 }
+.search { display: flex; gap: 10px; max-width: 520px }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; align-items: end; margin-top: 20px }
+.fields label { display: grid; gap: 6px; font-size: 16px; font-weight: 650 }
+.fields button { height: 48px; justify-self: start }
+.choice { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 44px }
+#passkey p { margin-top: 18px }
+.warned { color: var(--warm); font-weight: 600 }
+
+.drops { list-style: none; padding: 0; margin-top: 56px; display: flex; flex-wrap: wrap; gap: 22px }
+.drops a {
+  width: 176px; height: 176px; border-radius: 50%; display: grid; place-content: center; text-align: center; text-decoration: none; padding: 18px; overflow-wrap: anywhere;
+  background: radial-gradient(circle at 50% 42%, transparent 52%, #8ff0ff59 100%); box-shadow: inset 0 0 0 1.5px #8ff0ffaa; transition: transform .25s, box-shadow .25s;
+}
+.drops a:hover { transform: translateY(-5px); box-shadow: inset 0 0 0 2.5px #fff }
+.drops b { font-size: 23px; line-height: 1.15; letter-spacing: -.02em }
+.drops span { font-size: 15px; line-height: 1.35 }
+.drops small { font: 600 13px var(--mono); color: var(--lit); margin-top: 5px }
+p + form:not(.fields) { margin-top: 18px }
+.offers { list-style: none; padding: 0; display: grid; gap: 12px }
+
+.wide { overflow-x: auto }
+table { border-collapse: collapse; width: 100% }
+th, td { text-align: left; padding: 12px 24px 12px 0; border-bottom: 1px solid #ffffff38; vertical-align: baseline }
+th { font-weight: 750; white-space: nowrap }
+details { margin-top: 12px; background: #04106b99; border-radius: 14px }
+summary { padding: 13px 18px; font: 600 15px var(--mono); cursor: pointer; overflow-wrap: anywhere }
+pre { font-size: 14px; line-height: 1.6; padding: 4px 18px 18px; overflow-x: auto }
+del, ins { text-decoration: none }
+del { color: var(--warm) }
+del::before { content: "- " }
+ins { color: #a9f7d2 }
+ins::before { content: "+ " }
+footer { padding: 28px 0 36px; font-size: 16px; color: #cfe4ff }
+@media (max-width: 560px) { nav { gap: 14px; font-size: 16px } .drops { gap: 14px } .drops a { width: 152px; height: 152px } }
+@media (prefers-reduced-motion: reduce) { .drops a { transition: none } }

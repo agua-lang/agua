@@ -147,6 +147,16 @@ backend first, and is the first real server written in Agua.
 [Gotas from a folder](language.md#gotas) on the same machine work today, with the services each may use and the lockfile.
 A gota from the registry never changes, so every command will check its hash, and not only `agua build`.
 
+The [registry](registry.md) runs on Cloudflare's local runtime: signing in, offering, publishing, withdrawing and the log.
+Before it opens it needs:
+
+- **The compiler's side:** `agua` packs and offers a gota from a pipeline, and `gotas.txt` takes `pepicrft/web 1.2.0`.
+- **A way back** for someone who lost every passkey. It has to be slow and visible, since it is also a way in.
+- **Limits** on how much one pipeline can offer and how often anyone can ask.
+- **A way to block** a harmful version for everyone, which a withdrawal does not do.
+- **Gotas that use other gotas**, and accounts for organizations.
+- **Someone else who keeps the log,** so that nobody can rewrite it unseen, not even us.
+
 **Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.
 
 ## 7. Looking into a running program, and repairing it
@@ -190,3 +200,21 @@ come last. Still open: what entries cost in size and speed, and how an agent pro
 
 **Done when** an agent that gets only the address of a running program finds a planted bug, repairs it without a restart,
 and leaves the same repair in the source.
+
+## 8. A standard library that agents can find their way in
+
+The library will ship as source inside the compiler, after Zig, and a program will contain only what it uses. An agent does
+not read a library first. It guesses a name, and today a wrong guess tells it nothing: `xs.length()` answers only that there
+is no function `length`. So discovery starts where the mistake is.
+
+- **The error answers.** It names the functions that fit: those with a similar name or a common name elsewhere, such as
+  `length`, `size` and `count` for `len`, and those that take these types and return what is expected here.
+- **`agua docs WORDS`** searches names, comments and signatures. `agua docs "List<T> -> Int"` searches by type, as Hoogle does
+  for Haskell. The answer is short: the signature with its contracts, one sentence and an example that runs as a test.
+- **It covers everything a program can call,** which is the library, its own modules and the gotas in `gotas.txt`, in exactly
+  the versions it builds with. It works offline and reads the source, so it cannot be out of date.
+- **One way to do it.** Two functions that do the same thing cost an agent a decision each time.
+
+A contract is the best documentation here: `ensures result.len() == xs.len()` is shorter than a sentence, and it is checked.
+
+**Done when** an agent that has never seen Agua writes a program with the library using only errors and `agua docs`.

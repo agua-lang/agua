@@ -1,0 +1,67 @@
+// Passkeys. The browser signs what it saw and what the registry asked, and only for the address where that happened.
+
+struct Passkey { id: Bytes, key: worker::Key }
+
+fn no_passkey(why: Str) -> Refusal { Refused(403, "The passkey was not accepted: ${why}.") }
+
+// What the browser says it did. The challenge is a number that the registry gave out once, for one action.
+fn check_browser(client: Bytes, kind: Str, challenge: Bytes, origin: Str) fails Refusal {
+  let said = json::parse(client.copy_text(0, client.byte_count())) catch { _ => fail no_passkey("the browser's data is not JSON") }
+  if json::text_field(said, "type") != Some(kind) { fail no_passkey("it was made for something else") }
+  if json::text_field(said, "challenge") != Some(worker::to_base64url(challenge)) { fail no_passkey("it answers another question") }
+  if json::text_field(said, "origin") != Some(origin) || json::field(said, "crossOrigin").or(json::Truth(false)) != json::Truth(false) {
+    fail no_passkey("it was used on another page")
+  }
+}
+
+// The device has to know that this is the right address, that someone was there, and who it was, by a finger, a face or a PIN.
+fn check_device(device: Bytes, address: Bytes) fails Refusal {
+  if device.byte_count() < 37 || device.copy_bytes(0, 32) != address { fail no_passkey("it belongs to another address") }
+  if bit_and(device.byte_at(32), 5) != 5 { fail no_passkey("the device did not check who you are") }
+}
+
+// The passkey that a device just made.
+fn new_passkey(device: Bytes) -> Passkey fails Refusal {
+  if device.byte_count() < 55 || bit_and(device.byte_at(32), 64) == 0 { fail no_passkey("there is no new key") }
+  let start = 55 + device.byte_at(53) * 256 + device.byte_at(54)
+  if start == 55 || start > 55 + 1023 || start > device.byte_count() { fail no_passkey("there is no new key") }
+  Passkey { id: device.copy_bytes(55, start), key: read_key(device.copy_bytes(start, device.byte_count()))? }
+}
+
+// CTAP allows only one way to write each kind of key, so its bytes are compared and nothing has to be parsed.
+fn read_key(b: Bytes) -> worker::Key fails Refusal {
+  let n = b.byte_count()
+  if n >= 77 && hex(b.copy_bytes(0, 10)) == "a5010203262001215820" && hex(b.copy_bytes(42, 45)) == "225820" {
+    worker::P256(b.copy_bytes(10, 42), b.copy_bytes(45, 77))
+  } else if n >= 272 && hex(b.copy_bytes(0, 11)) == "a401030339010020590100" && hex(b.copy_bytes(267, 272)) == "2143010001" {
+    worker::Rsa(b.copy_bytes(11, 267), b.copy_bytes(269, 272))
+  } else {
+    fail no_passkey("this kind of key is not known here")
+  }
+}
+
+fn check_signature(key: worker::Key, device: Bytes, client: Bytes, signature: Bytes) needs worker::Crypto fails Refusal {
+  let form = match key {
+    worker::P256(_, _) => worker::from_der(signature).or(empty_bytes())
+    _ => signature
+  }
+  let signed = device.push_all(worker::Crypto.sha256(client))
+  let right = worker::Crypto.verify(key, signed, form) catch { p => fail Broken("${p}") }
+  if !right { fail no_passkey("its signature is wrong") }
+}
+
+fn key_values(key: worker::Key) -> List<worker::Value> {
+  match key {
+    worker::P256(x, y) => [worker::Text("p256"), worker::Data(x), worker::Data(y)]
+    worker::Rsa(n, e) => [worker::Text("rsa"), worker::Data(n), worker::Data(e)]
+    worker::Ed25519(_) => trap("no passkey here has such a key")
+  }
+}
+
+fn key_from(kind: Str, a: Bytes, b: Bytes) -> worker::Key {
+  match kind {
+    "p256" => worker::P256(a, b)
+    "rsa" => worker::Rsa(a, b)
+    _ => trap("no passkey here is of the kind ${kind}")
+  }
+}
