@@ -114,7 +114,9 @@ fn gotas_in(s: Source) -> List<Gota> {
 fn gota_hash(s: Source, g: Gota) -> Str {
   let start = "${g.folder}/"
   let sources = for i in 0..s.files.len() with all = map().put("gotas.txt", g.list) {
-    if s.files[i].gota == Some(g) { all.put(s.files[i].path.slice(start.size(), s.files[i].path.size()), file_text(s, i)) } else { all }
+    // `join_files` ends each file with a line break of its own.
+    let text = file_text(s, i)
+    if s.files[i].gota == Some(g) { all.put(s.files[i].path.slice(start.size(), s.files[i].path.size()), text.slice(0, text.size() - 1)) } else { all }
   }
   let all = for path in s.embedded.keys() with all = sources {
     let name = if path.starts_with(start) { path.slice(start.size(), path.size()) } else { "" }

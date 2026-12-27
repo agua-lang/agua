@@ -359,13 +359,17 @@ fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
     Use { file: "web/web.agua", text: page, args: run, output: prints },
     Use { file: "web/gotas.txt", text: "", args: run, output: "error[unknown_module]" },
   ]
-  for u in all with failed = 0 {
+  let used = for u in all with failed = 0 {
     Files.write("${folder}/${u.file}", u.text)?
     let ran = agua(under, u.args)?
     let fine = u.output == "" || u.output.ends_with("\n")
     let ok = if fine { ran == Ran { status: 0, output: u.output } } else { ran.status == 2 && ran.output.starts_with(u.output) }
     failed + verdict("gotas: ${u.args[0]} with ${u.file} as ${u.text.split("\n").join(" ")}", ok, ran)
   }
+  // Worked out by another program from the files alone, as the registry does.
+  let right = "text sha256-a97337b07efa67dd79b7a72c73dcb2a7098dcd17b4fddec6fc8d86ce0505c4c1\n"
+  let lock = Files.read("${app}/gotas.lock")?
+  used + verdict("gotas: the lock has the hash of the files", lock.ends_with(right), Ran { status: 0, output: lock })
 }
 
 struct Edit { from: Str, to: Str }
