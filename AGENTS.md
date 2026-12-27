@@ -30,7 +30,9 @@ When two principles conflict, correctness wins over speed, and speed of feedback
    up, but it must never claim something false.
 5. **Concurrency is isolated processes**, after Erlang: each owns its state and handles one message at a time. No shared
    memory, no locks, no unbounded queues, no process without an owner. See [`docs/processes.md`](docs/processes.md).
-6. **Code reloads while it runs**, as well as in Clojure, but an edit that does not check is never loaded.
+6. **Code reloads while it runs**, as well as in Clojure, but an edit that does not check is never loaded. The goal is
+   that an agent can also look into any running program and repair it there, as in Erlang. See
+   [`docs/roadmap.md`](docs/roadmap.md#7-looking-into-a-running-program-and-repairing-it).
 7. **The compiler and linker aim to be the fastest.** Agua writes final executables itself. Measure before and after a
    change to the compiler, and do not claim a comparison nobody ran.
 8. **Compiling is a graph of pure steps.** Each function, type and constant compiles on its own from declared inputs into

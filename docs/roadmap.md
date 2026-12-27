@@ -148,3 +148,45 @@ backend first, and is the first real server written in Agua.
 This needs modules first: today all files of a program share one set of names.
 
 **Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.
+
+## 7. Looking into a running program, and repairing it
+
+An Erlang system can be asked what it is doing while it does it, and new code can be loaded into it without a stop. An agent
+needs this more than a person does: it cannot watch a screen, so it knows only what it can ask for. The aim is an interface
+to every running Agua program through which an agent finds a problem, tries a repair and keeps it.
+
+| | In Erlang | In Agua |
+|---|---|---|
+| What is running | `processes`, `process_info`, `observer` | Processes, layers in place, mailboxes, memory and the calls each one is in |
+| The state of one part | `sys:get_state` | The state of a layer as a typed value. `agua eval` reads it today where the service has an operation for it |
+| What happens in a function | `dbg` | Arguments, results, failures and time of the next calls, up to a given number |
+| Why it crashed | Crash reports | The trap, its calls, the message and the state before it, as an input that `agua test` can repeat |
+| Run code inside | A remote shell | `agua eval`, which works in programs started by `agua dev` |
+| Replace a function | `code:load_file` | What `agua dev` does for each edit, for any program that was built to allow it |
+
+What we want to do differently from Erlang:
+
+- **A repair is checked first.** The compiler checks it against the source and the types of the program that is running, as
+  `agua dev` does. The program therefore has to say exactly which source it was built from.
+- **A repair can be tried before it counts.** The input that crashed runs through the new function first, and the old
+  function stays ready so that one command brings it back.
+- **A repair is never forgotten.** The program lists what differs from the source it was built from, because the next start
+  would lose a repair that nobody wrote into the source.
+- **Looking and changing are two permissions.** In Erlang, whoever has the cookie can do everything. Here nothing listens
+  unless the program was built for it, and reading state is a permission too, since state can hold secrets.
+- **Looking cannot bring the program down.** Every question has a limit on how much it returns and how long it takes.
+- **Answers are data**, with the same fields each time, and a tool for people can be built on them.
+
+It is one interface, used by `agua` on the command line, by editors and by programs written in Agua, where it is a service
+like any other and shows up in `needs`.
+
+Replacing functions needs calls that go through entries, which make a program larger and slower. So it is a choice when
+building, and a program built without it stays the same to the byte. Native apps on iPhones may not load
+machine code, and Cloudflare Workers may not load new WebAssembly, so there an agent can look but not replace.
+
+First come programs started by `agua dev`, which already have entries and `agua eval`: list what is running, read any state,
+and follow calls. [Processes](#3-processes-from-erlang) add mailboxes and a safe moment for each swap. Released programs
+come last. Still open: what entries cost in size and speed, and how an agent proves who it is over a network.
+
+**Done when** an agent that gets only the address of a running program finds a planted bug, repairs it without a restart,
+and leaves the same repair in the source.
