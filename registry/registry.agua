@@ -164,7 +164,10 @@ fn confirm_page(r: Request) -> Response needs worker::Database, worker::Crypto, 
   let ready = match action {
     SavePasskey => fail Refused(400, "There is no such action.")
     Join => s.account == None
-    Found(_) => true
+    Found(org) => {
+      check_free(org)?
+      true
+    }
     FinishRecovery => new_passkey_of(account_in(s)?)?.id != empty_bytes()
     _ => account_in(s)?.id > 0
   }

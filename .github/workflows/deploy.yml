@@ -45,10 +45,9 @@ jobs:
             | .workers_dev = false
             | .routes = [{ pattern: "agua-lang.org", custom_domain: true }]
             | .observability = { enabled: true }
-            | .vars = { ORIGIN: "https://agua-lang.org", GITHUB_CLIENT_ID: env.OAUTH_CLIENT_ID, KEEPERS: "agua-lang" }' wrangler.jsonc > settings.json
+            | .vars = { ORIGIN: "https://agua-lang.org", GITHUB_CLIENT_ID: env.OAUTH_CLIENT_ID }' wrangler.jsonc > settings.json
           mv settings.json wrangler.jsonc
-          mkdir migrations
-          cp ../../registry/schema.sql migrations/0001_schema.sql
+          cp -r ../../registry/migrations migrations
       - name: Deploy
         working-directory: build/registry
         env:

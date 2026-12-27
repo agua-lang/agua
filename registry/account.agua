@@ -2,10 +2,7 @@
 // each time, so neither a stolen cookie nor a stolen GitHub account can publish.
 
 struct Account { id: Int, name: Str, email: Str }
-struct Session { id: Bytes, github: Int, login: Str, email: Str, names: List<Named>, account: Option<Account> }
-
-// A person or an organization on GitHub.
-struct Named { github: Int, login: Str }
+struct Session { id: Bytes, github: Int, login: Str, email: Str, account: Option<Account> }
 
 fn hours() -> Int { 3600 }
 
@@ -25,7 +22,7 @@ fn sign_in() -> Response needs worker::Crypto, Process {
   let secret = worker::to_base64url(worker::Crypto.random(32))
   let hash = worker::to_base64url(worker::Crypto.sha256(bytes_of(secret)))
   let query = [
-    "client_id=${encoded(setting("GITHUB_CLIENT_ID"))}", "redirect_uri=${encoded("${address()}/signed-in")}", "scope=user%3Aemail%20read%3Aorg",
+    "client_id=${encoded(setting("GITHUB_CLIENT_ID"))}", "redirect_uri=${encoded("${address()}/signed-in")}", "scope=user%3Aemail",
     "state=${hash}", "code_challenge=${hash}", "code_challenge_method=S256",
   ]
   go_to("https://github.com/login/oauth/authorize?${query.join("&")}", [kept_cookie("start", secret, 600)])
@@ -58,18 +55,16 @@ fn signed_in(r: Request) -> Response needs worker::Database, worker::Http, worke
     Some(id) => id
     None => fail Broken("GitHub gave a user without a number")
   }
-  let own = Named { github, login: json::text_field(user, "login").or("") }
-  let names = [own] ++ administered(get_json("https://api.github.com/user/memberships/orgs?state=active&per_page=100", bearer)?)
   let secret_session = worker::to_base64url(worker::Crypto.random(32))
   let values = [
     worker::Data(worker::Crypto.sha256(bytes_of(secret_session))), worker::Number(github),
-    worker::Text(own.login), worker::Text(email), worker::Text(written_names(names)), worker::Number(now() + 8 * hours()),
+    worker::Text(json::text_field(user, "login").or("")), worker::Text(email), worker::Number(now() + 8 * hours()),
   ]
   change([
     statement("DELETE FROM intents WHERE expires < ?", [worker::Number(now())]),
     statement("DELETE FROM sessions WHERE expires < ?", [worker::Number(now())]),
     statement("DELETE FROM uses WHERE day < ?", [worker::Number(now() / 86400)]),
-    statement("INSERT INTO sessions (id, github, login, email, names, expires) VALUES (?, ?, ?, ?, ?, ?)", values),
+    statement("INSERT INTO sessions (id, github, login, email, expires) VALUES (?, ?, ?, ?, ?)", values),
   ], "Please sign in again.")?
   go_to("/gotas/you", [kept_cookie("start", "", 0), kept_cookie("session", secret_session, 8 * hours())])
 }
@@ -84,44 +79,6 @@ fn first_email(all: json::Json) -> Str {
   }
 }
 
-// The organizations on GitHub that this person runs. Being a member of one is not enough to take its name here.
-fn administered(all: json::Json) -> List<Named> {
-  match all {
-    json::Items(memberships) => for m in memberships with out = [] {
-      let organization = json::field(m, "organization").or(json::Nothing)
-      match json::int_field(organization, "id") {
-        Some(github) => if json::text_field(m, "role") == Some("admin") && json::text_field(m, "state") == Some("active") {
-          out.push(Named { github, login: json::text_field(organization, "login").or("") })
-        } else {
-          out
-        }
-        None => out
-      }
-    }
-    _ => []
-  }
-}
-
-fn written_names(all: List<Named>) -> Str { (for n in all with out = [] { out.push("${n.github}:${n.login}") }).join(" ") }
-
-fn read_names(text: Str) -> List<Named> {
-  for one in text.split(" ") with out = [] {
-    let middle = one.find_text(":", 0).or(0)
-    match one.slice(0, middle).parse_int() {
-      Some(github) => out.push(Named { github, login: one.slice(middle + 1, one.size()) })
-      None => out
-    }
-  }
-}
-
-test "names from GitHub" {
-  let one = "{\"state\":\"active\",\"role\":\"ROLE\",\"organization\":{\"login\":\"NAME\",\"id\":5}}"
-  let all = json::parse("[${one.split("ROLE").join("admin").split("NAME").join("run")},${one.split("ROLE").join("member").split("NAME").join("in")}]")?
-  assert administered(all) == [Named { github: 5, login: "run" }]
-  let some = [Named { github: 1, login: "ada" }, Named { github: 5, login: "run-1" }]
-  assert read_names(written_names(some)) == some && read_names("") == []
-}
-
 test "only a confirmed address counts" {
   let all = json::parse("[{\"email\":\"a@a\",\"primary\":false,\"verified\":true},{\"email\":\"b@b\",\"primary\":true,\"verified\":true}]")?
   assert first_email(all) == "b@b"
@@ -134,14 +91,14 @@ fn session_of(r: Request) -> Option<Session> needs worker::Database, worker::Cry
     None
   } else {
     let id = worker::Crypto.sha256(bytes_of(secret))
-    let sql = "SELECT s.github, s.login, s.email, a.id, a.name, a.email, s.names FROM sessions s LEFT JOIN accounts a ON a.github = s.github WHERE s.id = ? AND s.expires > ?"
+    let sql = "SELECT s.github, s.login, s.email, a.id, a.name, a.email FROM sessions s LEFT JOIN accounts a ON a.github = s.github WHERE s.id = ? AND s.expires > ?"
     let found = rows(sql, [worker::Data(id), worker::Number(now())])?
     if found == [] {
       None
     } else {
       let row = found[0]
       let account = if row[3] == worker::Null { None } else { Some(Account { id: as_int(row[3]), name: as_text(row[4]), email: as_text(row[5]) }) }
-      Some(Session { id, github: as_int(row[0]), login: as_text(row[1]), email: as_text(row[2]), names: read_names(as_text(row[6])), account })
+      Some(Session { id, github: as_int(row[0]), login: as_text(row[1]), email: as_text(row[2]), account })
     }
   }
 }
@@ -211,7 +168,11 @@ fn action_of(all: Map<Str, Str>) -> Action fails Refusal {
     "save-passkey" => SavePasskey
     "recover" => Recover
     "finish-recovery" => FinishRecovery
-    "found" => Found(org)
+    "found" => {
+      let name = lower(org.trim())
+      if !is_org_name(name) { fail Refused(422, "An organization's name has at most 39 letters from a to z, digits and single hyphens between them.") }
+      Found(name)
+    }
     "add-member" => AddMember(org, lower(given(all, "person").trim()))
     "remove-member" => RemoveMember(org, given(all, "person"))
     "trust" => {
@@ -252,7 +213,7 @@ fn sentence(action: Action, owner: Str) -> Str {
     SavePasskey => "Make the new passkey"
     Recover => "Make a passkey that replaces all others of ${owner} in ${recovery_days()} days. Until then you can stop this, and everyone who shares an organization with you hears of it"
     FinishRecovery => "Remove all old passkeys of ${owner} and use the new one"
-    Found(org) => "Create the organization ${lower(org)}"
+    Found(org) => "Create the organization ${org}"
     AddMember(org, person) => "Let ${person} publish everything of ${org}, and add or remove its members"
     RemoveMember(org, person) => "Remove ${person} from ${org}"
     Trust(gota, p) => "Let the pipeline ${p.workflow} of ${p.repository} on ${shown_provider(p.provider)} offer releases of ${full(gota)}"
@@ -423,24 +384,23 @@ fn organizations_of(a: Account) -> List<Str> needs worker::Database fails Refusa
   for row in rows(sql, [worker::Number(a.id)])? with all = [] { all.push(as_text(row[0])) }
 }
 
-// Only names that GitHub says are theirs, so nobody can pose as someone else. If the name passed to another owner on GitHub,
-// the organization that had it here first keeps it, and the new one gets a number behind it.
+// Whoever comes first gets the name. Two that differ only in their hyphens would be mixed up, so the second is refused.
+fn check_free(org: Str) needs worker::Database fails Refusal {
+  let alike = rows("SELECT name FROM organizations WHERE replace(name, '-', '') = replace(?, '-', '')", [worker::Text(org)])?
+  if alike != [] {
+    let name = as_text(alike[0][0])
+    fail Refused(409, if name == org { "${org} is taken. One of its members can add you, or choose another name." } else { "${org} looks too much like ${name}, which exists already. Please choose another name." })
+  }
+}
+
 fn found(s: Session, org: Str) needs worker::Database, worker::Crypto, Clock fails Refusal {
   let a = account_in(s)?
-  let mine = for n in s.names with mine = None { if n.login == org { Some(n) } else { mine } }
-  let named = match mine {
-    Some(n) => n
-    None => fail Refused(403, "An organization has your name on GitHub, or that of an organization you run there.")
-  }
-  if rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(named.github)])? != [] {
-    fail Refused(409, "This organization is here already. One of its members can add you.")
-  }
-  let taken = rows("SELECT id FROM organizations WHERE name = ?", [worker::Text(lower(org))])? != []
-  let name = if taken { "${lower(org)}-${named.github}" } else { lower(org) }
+  check_free(org)?
+  count_use("organization ${s.github}", 5)?
   change([
-    logged("${now()} organization ${name} github:${named.github}", "", [])?,
-    statement("INSERT INTO organizations (github, name, created) VALUES (?, ?, ?)", [worker::Number(named.github), worker::Text(name), worker::Number(now())]),
-    statement("INSERT INTO members (organization, account) VALUES ((SELECT id FROM organizations WHERE github = ?), ?)", [worker::Number(named.github), worker::Number(a.id)]),
+    logged("${now()} organization ${org} github:${s.github}", "", [])?,
+    statement("INSERT INTO organizations (name, created) VALUES (?, ?)", [worker::Text(org), worker::Number(now())]),
+    statement("INSERT INTO members (organization, account) VALUES ((SELECT id FROM organizations WHERE name = ?), ?)", [worker::Text(org), worker::Number(a.id)]),
   ], moved_on())?
 }
 

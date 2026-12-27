@@ -9,9 +9,9 @@ from then on it never changes. There are no publishing tokens, so none can be st
 ## Publishing
 
 1. Sign in with GitHub.
-2. Create an organization, which also makes your first passkey. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
-   organization you run there, so nobody can take the name of someone else. If yours is missing, allow the app under
-   "Third-party access" in the settings of the organization on GitHub, then sign in again.
+2. Create an organization, which also makes your first passkey. Every gota belongs to one, as in `agua-lang/json`. You
+   choose its name, and whoever comes first gets it. So a name does not show who is behind it: the page of a gota says which
+   repository it comes from. A name that differs from another one only in its hyphens is refused.
 3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.
 4. The pipeline [offers a version](#from-a-pipeline) with `agua offer`.
 5. The members get an email, and one of them reads what changed since the last version and publishes it.
@@ -48,6 +48,7 @@ in the setting `KEEPERS` can block, each with a passkey. It cannot be undone, an
 |---|---|
 | Offers of one gota that wait | 5 |
 | New offers of one organization in a day | 50 |
+| New organizations of one person in a day | 5 |
 | Things that one person starts to confirm in a day | 200 |
 | Requests from one address in a minute | 600, where an offer counts as 20 and a picture or a sign-in as 10 |
 | One request | 16 MiB |
@@ -134,7 +135,8 @@ notices if anything before it changes.
 ```sh
 agua build registry --worker -o build/registry
 cd build/registry
-npx wrangler d1 execute registry --local --file ../../registry/schema.sql
+cp -r ../../registry/migrations migrations
+npx wrangler d1 migrations apply registry --local
 npx wrangler dev
 ```
 
@@ -152,13 +154,12 @@ It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` a
 ## Putting it online
 
 [`deploy.yml`](../.github/workflows/deploy.yml) deploys every push to `main`, after the tests pass. Nobody deploys from their own
-machine. It creates the tables from `schema.sql` once, so a later change to them needs a migration of its own.
+machine. It also runs the files in `registry/migrations` that the database has not seen, so a change to its tables is a new file there.
 
 What it needs exists already, made by hand and only once. The token of the workflow cannot reach the files, so whoever steals it
 cannot unlock them:
 
-- On GitHub, an OAuth app that belongs to the organization `agua-lang`. GitHub hides an organization from apps that it neither owns
-  nor allowed, and then nobody can take its name here.
+- On GitHub, an OAuth app that belongs to the organization `agua-lang`.
 - On Cloudflare, a D1 database and an R2 bucket, both called `registry`. The bucket has a lock without end on `gotas/`, so nobody can
   delete or replace a file. Email Sending knows `agua-lang.org`.
 - On GitHub, an environment `production` that only `main` can use:
@@ -170,7 +171,7 @@ cannot unlock them:
 | `OAUTH_CLIENT_ID` | Variable | From the OAuth app |
 | `DATABASE_ID` | Variable | The number of the database |
 
-Passkeys and tokens count for one address only, so `ORIGIN` must not change once someone has signed up. Whoever opens the registry
-signs in and creates the organization in `KEEPERS` before telling anyone about it.
+Passkeys and tokens count for one address only, so `ORIGIN` must not change once someone has signed up. Create the
+organization before you name it in `KEEPERS`: anyone can take a name that is still free, and would then look after the registry.
 
 `tests/registry.mjs` plays visitors, pipelines and attackers against it, and runs the commands of `agua` with it.

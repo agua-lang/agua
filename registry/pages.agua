@@ -158,13 +158,7 @@ fn sign_out_button() -> Str { "<form method=\"post\" action=\"/gotas/sign-out\">
 
 // Whoever signed in has an account. The registry writes it down together with their first passkey.
 fn you(s: Session) -> Response needs worker::Database, Clock fails Refusal {
-  let options = for n in s.names with out = "" {
-    let here = rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(n.github)])? != []
-    if here { out } else { "${out}<option>${escaped(n.login)}</option>" }
-  }
-  let create = if options == "" { "" } else {
-    "<h3>Create an organization</h3>\n<p>It has your name on GitHub, or that of an organization you run there. If one is missing, let it allow this site on GitHub and sign in again.</p>\n<form class=\"fields\" method=\"post\" action=\"/gotas/confirm\">${hidden("action", "found")}<label>Name<select name=\"org\">${options}</select></label><button>Create</button></form>"
-  }
+  let create = "<h3>Create an organization</h3>\n<p>Choose any name that is still free, in letters, digits and hyphens. Every gota you publish begins with it, and you cannot change it later.</p>\n<form class=\"fields\" method=\"post\" action=\"/gotas/confirm\">${hidden("action", "found")}<label>Name<input name=\"org\" pattern=\"[A-Za-z0-9]+(-[A-Za-z0-9]+)*\" title=\"Letters, digits, and single hyphens between them\" maxlength=\"39\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required></label><button>Create</button></form>"
   let none = "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>"
   match s.account {
     None => {

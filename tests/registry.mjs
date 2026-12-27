@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, createSign, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -41,10 +41,6 @@ export async function outside(request) {
   }
   const person = people[request.headers.get('authorization')?.slice(7)]
   if (request.url === 'https://api.github.com/user' && person) return json(person)
-  if (url.pathname === '/user/memberships/orgs' && person) {
-    const of = (login, id, role, state = 'active') => ({ state, role, organization: { login, id } })
-    return json(person.login === 'Ada' ? [of('Agua-Lang', 55, 'admin'), of('cloudflare', 56, 'member'), of('invited', 57, 'admin', 'pending')] : [])
-  }
   if (request.url === 'https://api.github.com/user/emails' && person) {
     return json([{ email: `${person.login}@example.com`, primary: true, verified: person.verified ?? true }])
   }
@@ -151,7 +147,7 @@ export async function play(serve, mails, sql, agua) {
   is(await nobody.ask('/signed-in?code=ada&state=x'), 400)
   is(await new Browser(serve).signIn('unsure'), 403, 'no verified email')
   is(await ada.signIn('ada'), 303, '/you')
-  is(await ada.ask('/you'), 200, '<option>Agua-Lang</option>')
+  is(await ada.ask('/you'), 200, '<input name="org"')
   is(await eve.signIn('eve'), 303, '/you')
 
   // A passkey counts for one action, on one page, by someone who was there.
@@ -171,7 +167,7 @@ export async function play(serve, mails, sql, agua) {
   is(await nobody.ask('/@eve'), 404)
   is(await act(eve, stolen, { action: 'found', org: 'eve' }), 303, '/you')
   is(await eve.ask('/@eve'), 200, 'Trust a pipeline')
-  is(await eve.ask('/confirm', { action: 'found', org: 'eve' }), 200, 'Confirm with a passkey')
+  is(await eve.ask('/confirm', { action: 'found', org: 'other' }), 200, 'Confirm with a passkey')
   // Someone else has the login that belonged to an account here.
   const later = new Browser(serve)
   await later.signIn('ada2')
@@ -189,11 +185,15 @@ export async function play(serve, mails, sql, agua) {
   is(await act(ada, stolen, trust), 403, 'not one of yours')
   is(await act(ada, phone, trust, { signed: 'something else' }), 403, 'signature is wrong')
   is(await act(ada, laptop, trust), 404, 'not in an organization')
-  for (const org of ['cloudflare', 'invited', 'eve', 'agua-lang', '']) is(await act(ada, phone, { action: 'found', org }), 403, 'your name on GitHub')
-  is(await act(ada, phone, { action: 'found', org: 'Ada' }), 303, '/you')
-  is(await act(ada, phone, { action: 'found', org: 'Ada' }), 409, 'here already')
+  for (const org of ['', '-ada', 'a--da', 'a_da', 'ada/web', 'аda', 'a'.repeat(40)]) is(await ada.ask('/confirm', { action: 'found', org }), 422, 'single hyphens')
+  for (const org of ['eve', ' EVE ']) is(await ada.ask('/confirm', { action: 'found', org }), 409, 'eve is taken')
+  // Two people want the same free name at once.
+  const wanted = [[ada, phone.answer(await ada.ask('/confirm', { action: 'found', org: 'Ada' }), false)], [later, third.answer(await later.ask('/confirm', { action: 'found', org: 'ada' }), false)]]
+  is(await wanted[0][0].ask('/done', wanted[0][1]), 303, '/you')
+  is(await wanted[1][0].ask('/done', wanted[1][1]), 409, 'ada is taken')
   is(await act(ada, phone, { action: 'found', org: 'Agua-Lang' }), 303, '/you')
-  is(await act(later, third, { action: 'found', org: 'ada' }), 303)
+  is(await later.ask('/confirm', { action: 'found', org: 'agualang' }), 409, 'looks too much like agua-lang')
+  is(await act(later, third, { action: 'found', org: 'ada-3' }), 303)
   is(await later.ask('/@ada-3'), 200, 'Trust a pipeline')
   is(await act(ada, laptop, trust), 303, '/@ada')
   is(await act(ada, phone, { ...trust, gota: 'text', provider: 'gitlab', repository: 'ada/sub/text', workflow: '.gitlab-ci.yml' }), 303)
@@ -328,6 +328,8 @@ export async function play(serve, mails, sql, agua) {
   is(await offer('ada/text/0.1.4', data, token('gitlab')), 200, 'offered already')
   await sql("UPDATE uses SET count = 50 WHERE what = 'offer ada'")
   is(await offer('ada/web/2.0.0', data, token('github')), 429, 'tomorrow')
+  await sql("UPDATE uses SET count = 5 WHERE what = 'organization 3'")
+  is(await act(later, third, { action: 'found', org: 'one-more' }), 429, 'tomorrow')
   await sql("UPDATE uses SET count = 0")
 
   // Who lost every passkey gets in again, but slowly, and everyone hears of it.
@@ -398,7 +400,7 @@ export async function play(serve, mails, sql, agua) {
     last = hash
   }
   assert.deepEqual(entries.map(e => e.split(' ').slice(3, 6).join(' ')), [
-    'organization eve github:2', 'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0', 'block ada/web 1.0.0', 'recovery eve github:2',
+    'organization eve github:2', 'organization ada github:1', 'organization agua-lang github:1', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0', 'block ada/web 1.0.0', 'recovery eve github:2',
   ])
   is(await nobody.ask('/log?after=7'), 200, '8 ')
 
@@ -546,7 +548,8 @@ if (process.argv[2]) {
   writeFileSync(file, readFileSync(resolve(folder, 'worker.js'), 'utf8').replace("import program from './program.wasm'", own))
   const worker = (await import(pathToFileURL(file))).default
   const db = new DatabaseSync(':memory:')
-  db.exec(readFileSync(new URL('../registry/schema.sql', import.meta.url), 'utf8'))
+  const migrations = new URL('../registry/migrations/', import.meta.url)
+  for (const name of readdirSync(migrations).sort()) db.exec(readFileSync(new URL(name, migrations), 'utf8'))
   const [mails, kept, share] = [[], new Map(), new Map()]
   const wait = () => new Promise(done => setImmediate(done))
   const env = {
