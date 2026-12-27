@@ -97,7 +97,7 @@ fn copy_text(b: Bytes, from: Int, to: Int) -> Str
 // A number that is almost certainly different for different bytes. It is not safe against someone who tries.
 fn digest(b: Bytes, seed: Int) -> Int
 
-// Asks the host and waits for its answer. Only the module `worker` can call this, since it has no `needs`.
+// Asks the host and waits for its answer. Only the modules `worker` and `ui` can call this, since it has no `needs`.
 fn ask_host(request: Bytes) -> Bytes
 
 fn bit_and(a: Int, b: Int) -> Int

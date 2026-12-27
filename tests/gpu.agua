@@ -1,0 +1,42 @@
+// What the GPU draws, next to what the CPU does. Nothing in a program can draw with the GPU yet, so `tests/run.agua` asks this
+// one through `agua eval` while it waits here.
+
+enum Msg { Add, Reset }
+
+fn shown() -> ui::Scene<Msg> {
+  let shade = ui::Color { red: 200, green: 30, blue: 90, alpha: 100 }
+  let badge = ui::Look { ..ui::plain(), pad: 9, fill: Some(shade), edge: Some(ui::rgb(0, 90, 0)), radius: 13, size: Some(20) }
+  let page = ui::Look { ..ui::plain(), pad: 16, fill: Some(ui::rgb(240, 242, 246)), ink: Some(ui::rgb(28, 32, 40)) }
+  let buttons = ui::Row(8, [ui::Button("Add", Add), ui::Space, ui::Button("Reset", Reset)])
+  // The text at the end is wider than the screen, so its shapes leave it.
+  let view = ui::Box(page, ui::Column(16, [ui::Box(badge, ui::Text("Añ~ 3")), ui::Text("the quick brown fox jumps over"), buttons, ui::Row(300, [ui::Text("cut"), ui::Text("off")])]))
+  ui::lay_out(view, ui::Screen { width: 211, height: 230, scale: 3 }, None)
+}
+
+// "alike", or how the images differ. Edges may differ a little, as the CPU counts 16 points in a pixel, but nothing else may
+// by more than a rounding.
+fn compare(gpu: ui::Image, cpu: ui::Image) -> Str {
+  let n = cpu.pixels.byte_count()
+  if gpu.width != cpu.width || gpu.pixels.byte_count() != n {
+    "the sizes differ"
+  } else {
+    let all = for i in 0..n with all = (Apart { most: 0, count: 0 }) {
+      let d = gpu.pixels.byte_at(i) - cpu.pixels.byte_at(i)
+      let size = if d < 0 { -d } else { d }
+      Apart { most: if size > all.most { size } else { all.most }, count: if size > 1 { all.count + 1 } else { all.count } }
+    }
+    if all.most <= 32 && all.count * 200 <= n { "alike" } else { "${all.count} of ${n} values differ, by up to ${all.most}" }
+  }
+}
+struct Apart { most: Int, count: Int }
+
+test "the comparison sees a pixel that is wrong" {
+  let right = ui::draw(shown())
+  let wrong = ui::Image { ..right, pixels: right.pixels.set_bytes(3000, 0, 3) }
+  assert compare(right, right) == "alike" && compare(wrong, right) != "alike"
+}
+
+fn main() needs Console {
+  Console.print("ready")
+  let _ = Console.read_line()
+}

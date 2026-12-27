@@ -467,7 +467,7 @@ fn is_builtin(name: Str) -> Bool {
     "find_text", "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
     "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest", "ask_host",
     "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_text_type",
-    "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_syscall", "rt_library", "rt_library_long",
+    "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_call_far", "rt_syscall", "rt_library", "rt_library_long",
     "rt_on",
   ]
   known.contains(name)
@@ -1050,7 +1050,7 @@ fn infer_call(at: Span, short: Str, args: List<Expr>) -> TExpr needs Checking fa
       Some(sig) => {
         let names = Checking.names()
         // The runtime reaches the system without saying so, and is only there in native programs.
-        let hidden = sig.span.start >= names.runtime || name == "ask_host" && names.home != worker_home()
+        let hidden = sig.span.start >= names.runtime || name == "ask_host" && !is_built_in(names.home)
         if hidden && at.start < names.user { fail oops("unknown_name", at, "there is no function `${name}`") }
         for n in sig.uses { use_service(n, at)? }
         let targs = fresh_types(sig.tparams)

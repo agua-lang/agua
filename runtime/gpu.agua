@@ -1,0 +1,95 @@
+// The part of the module `ui` that draws with the GPU of the system. It follows `ui.agua`, whose `draw` says how an image has
+// to look. Only macOS and iOS have it so far, through Metal in `macos.agua`.
+//
+// Each shape becomes a record of 12 numbers of 4 bytes, and each character of a line one of its own. The GPU draws all of them
+// at once, in order. A request is the word `draw`, the width, the height, how many records there are, the records, and the
+// program for the GPU. The answer is an empty text and 4 bytes for each pixel, or a text that says what went wrong.
+
+// Nothing in Agua can need this yet, so it stays private until there are windows.
+fn draw_on_gpu<M>(scene: Scene<M>) -> Image fails Str {
+  let width = scene.screen.width * scene.screen.scale
+  let height = scene.screen.height * scene.screen.scale
+  // The most that every GPU with Metal can draw into.
+  if width > 16384 || height > 16384 { fail "a GPU cannot draw an image of ${width} by ${height} pixels" }
+  let shapes = records(scene)
+  let start = empty_bytes().push_bytes(4, 8).push_text("draw").push_bytes(width, 8).push_bytes(height, 8)
+  let answer = ask_host(start.push_bytes(shapes.byte_count() / 48, 8).push_all(shapes).push_text(metal_program()).push_bytes(0, 1))
+  let problem = answer.number_at(0, 8)
+  if problem > 0 { fail answer.copy_text(8, 8 + problem) }
+  Image { width, pixels: for i in 0..width * height with b = empty_bytes() { b.push_bytes(answer.number_at(8 + 4 * i, 3), 3) } }
+}
+
+fn records<M>(scene: Scene<M>) -> Bytes {
+  let scale = scene.screen.scale
+  let all = Rect { x: 0, y: 0, w: scene.screen.width, h: scene.screen.height }
+  let page = box_record(empty_bytes(), scaled(all, scale), 0, 0, rgb(255, 255, 255))
+  for s in scene.shapes with out = page {
+    match s {
+      Panel(r, radius, c) => box_record(out, scaled(r, scale), radius * scale, 0, c)
+      Edge(r, radius, c) => box_record(out, scaled(r, scale), radius * scale, scale, c)
+      Line(x, y, text, size, c) => {
+        let w = advance(size) * scale
+        let letters = text.chars()
+        for i in 0..letters.len() with out = out {
+          let code = if letters[i].size() == 1 { letters[i].byte(0) } else { 0 }
+          let start = record(out, x * scale + i * w, y * scale, w, size * scale, 0, 0, 1, c)
+          start.push_bytes(ink_rows(code, 0), 4).push_bytes(ink_rows(code, 5), 4).push_bytes(ink_rows(code, 10), 4).push_bytes(0, 4)
+        }
+      }
+    }
+  }
+}
+
+fn box_record(out: Bytes, r: Rect, radius: Int, line: Int, c: Color) -> Bytes {
+  let least = smaller(r.w, r.h) / 2
+  record(out, r.x, r.y, r.w, r.h, smaller(radius, least), smaller(line, least), 0, c).push_bytes(0, 8).push_bytes(0, 8)
+}
+
+fn record(out: Bytes, x: Int, y: Int, w: Int, h: Int, radius: Int, line: Int, kind: Int, c: Color) -> Bytes {
+  let placed = out.push_bytes(x, 4).push_bytes(y, 4).push_bytes(w, 4).push_bytes(h, 4)
+  let color = c.red + 256 * c.green + 65536 * c.blue + 16777216 * c.alpha
+  placed.push_bytes(radius, 4).push_bytes(line, 4).push_bytes(kind, 4).push_bytes(color, 4)
+}
+
+// Five rows of a character from `first` on, with 6 bits for each. The leftmost pixel of the first row is the lowest bit.
+fn ink_rows(code: Int, first: Int) -> Int requires first >= 0 {
+  for i in 0..30 with bits = 0 {
+    let row = first + i / 6
+    if row < 13 && is_ink(code, i % 6, row) { bits + shift_left(1, i) } else { bits }
+  }
+}
+
+// `cover` is how much of a pixel a box covers, from how far the middle of the pixel is from the edge.
+fn metal_program() -> Str {
+  [
+    "#include <metal_stdlib>",
+    "using namespace metal;",
+    "struct Shape { int x, y, w, h, radius, line, kind; uint color; uint rows[4]; };",
+    "struct Corner { float4 at [[position]]; uint i [[flat]]; };",
+    "vertex Corner shape_corner(uint v [[vertex_id]], uint i [[instance_id]],",
+    "    device const Shape *all [[buffer(0)]], constant int4 &screen [[buffer(1)]]) {",
+    "  Shape s = all[i];",
+    "  float2 at = float2(s.x, s.y) + float2(v & 1, v >> 1) * float2(s.w, s.h);",
+    "  float2 p = at / float2(screen.xz) * 2.0f - 1.0f;",
+    "  return { float4(p.x, -p.y, 0.0f, 1.0f), i };",
+    "}",
+    "float cover(float2 at, float2 start, float2 size, float radius) {",
+    "  float2 out = abs(at - start - size / 2.0f) - size / 2.0f + radius;",
+    "  return saturate(0.5f + radius - length(max(out, float2(0.0f))) - min(max(out.x, out.y), 0.0f));",
+    "}",
+    "fragment float4 shape_pixel(Corner in [[stage_in]], device const Shape *all [[buffer(0)]]) {",
+    "  device const Shape &s = all[in.i];",
+    "  float4 color = unpack_unorm4x8_to_float(s.color);",
+    "  if (s.kind == 1) {",
+    "    int2 cell = (int2(in.at.xy) - int2(s.x, s.y)) * int2(6, 13) / int2(s.w, s.h);",
+    "    color.a *= float(s.rows[cell.y / 5] >> (cell.y % 5 * 6 + cell.x) & 1);",
+    "  } else {",
+    "    float2 start = float2(s.x, s.y), size = float2(s.w, s.h);",
+    "    float part = cover(in.at.xy, start, size, s.radius);",
+    "    if (s.line > 0) part -= cover(in.at.xy, start + s.line, size - 2.0f * s.line, max(s.radius - s.line, 0));",
+    "    color.a *= saturate(part);",
+    "  }",
+    "  return color;",
+    "}",
+  ].join("\n")
+}

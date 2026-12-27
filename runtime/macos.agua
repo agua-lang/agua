@@ -169,5 +169,151 @@ fn rt_system_267(_folder: Int, _path: Int, at: Int, n: Int) -> Int {
   rt_give_back(size, 8)
   if done < 0 { -36 } else { rt_c_size(at, 0) }
 }
-fn rt_system_9000() -> Int { -38 }
-fn rt_system_9001() -> Int { -38 }
+
+// ---- Drawing with Metal ----
+
+// Calls the function at an address with up to six arguments.
+fn rt_call_far(f: Int, a: Int, b: Int, c: Int, d: Int, e: Int, g: Int) -> Int
+// Calls a function of any library that is loaded.
+fn rt_loaded(name: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int {
+  rt_call_far(rt_symbol(name + 32), a, b, c, d, e, f)
+}
+// Sends a message to an object, which is how the libraries of Apple are used. Nothing answers with 0.
+fn rt_send(to: Int, message: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
+  rt_loaded(rt_ptr("objc_msgSend"), to, rt_loaded(rt_ptr("sel_registerName"), message + 32, 0, 0, 0, 0, 0), a, b, c, d)
+}
+fn rt_class_of(name: Int) -> Int { rt_loaded(rt_ptr("objc_getClass"), name + 32, 0, 0, 0, 0, 0) }
+fn rt_told(to: Int, message: Int, a: Int) { let _ = rt_send(to, message, a, 0, 0, 0) }
+fn rt_ns_text(at: Int) -> Int { rt_send(rt_class_of(rt_ptr("NSString")), rt_ptr("stringWithUTF8String:"), at, 0, 0, 0) }
+// The first of the images that something draws into.
+fn rt_first_color(of: Int) -> Int {
+  rt_send(rt_send(of, rt_ptr("colorAttachments"), 0, 0, 0, 0), rt_ptr("objectAtIndexedSubscript:"), 0, 0, 0, 0)
+}
+
+// `gpu.agua` says what a request and its answer are. The answer waits at the address in global 124: a text if something went
+// wrong, or 0, then the image that Metal drew, its width and its height.
+fn rt_system_9000(at: Int, _n: Int) -> Int {
+  // "draw", and not a request for worker.js
+  if rt_load(at) != 4 || rt_low(at + 8) != 2002874980 {
+    -38
+  } else {
+    let kept = rt_alloc(32)
+    rt_store(rt_global(124), kept)
+    rt_store(kept + 8, 0)
+    rt_store(kept + 16, rt_load(at + 12))
+    rt_store(kept + 24, rt_load(at + 20))
+    let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Metal.framework/Metal") + 32, 2, 0, 0, 0, 0)
+    let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Foundation.framework/Foundation") + 32, 2, 0, 0, 0, 0)
+    let pool = rt_loaded(rt_ptr("objc_autoreleasePoolPush"), 0, 0, 0, 0, 0, 0)
+    let gpu = rt_loaded(rt_ptr("MTLCreateSystemDefaultDevice"), 0, 0, 0, 0, 0, 0)
+    let problem = if gpu == 0 { rt_ptr("this system has no GPU for Metal") } else { rt_metal(gpu, at + 12, kept) }
+    rt_store(kept, problem)
+    rt_told(gpu, rt_ptr("release"), 0)
+    let _ = rt_loaded(rt_ptr("objc_autoreleasePoolPop"), pool, 0, 0, 0, 0, 0)
+    8 + (if problem != 0 { rt_load(problem + 16) } else { rt_load(at + 12) * rt_load(at + 20) * 4 })
+  }
+}
+// Writes the answer to `at`.
+fn rt_system_9001(at: Int) -> Int {
+  let kept = rt_load(rt_global(124))
+  let problem = rt_load(kept)
+  if problem != 0 {
+    rt_store(at, rt_load(problem + 16))
+    rt_copy(at + 8, problem + 32, rt_load(problem + 16))
+    rt_rel(problem)
+  } else {
+    rt_store(at, 0)
+    // From the left, the top and the front, then the width, the height and the depth. ARM64 passes this by its address.
+    let region = rt_alloc(48)
+    for i in 0..3 { rt_store(region + 8 * i, 0) }
+    rt_store(region + 24, rt_load(kept + 16))
+    rt_store(region + 32, rt_load(kept + 24))
+    rt_store(region + 40, 1)
+    let image = rt_load(kept + 8)
+    let _ = rt_send(image, rt_ptr("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), at + 8, rt_load(kept + 16) * 4, region, 0)
+    rt_told(image, rt_ptr("release"), 0)
+    rt_give_back(region, 48)
+  }
+  rt_give_back(kept, 32)
+  0
+}
+
+// What is wrong, from an object that says so.
+fn rt_metal_problem(error: Int) -> Int {
+  let text = rt_send(rt_send(error, rt_ptr("localizedDescription"), 0, 0, 0, 0), rt_ptr("UTF8String"), 0, 0, 0, 0)
+  if text == 0 { rt_ptr("Metal does not say what went wrong") } else { rt_text(text, rt_c_size(text, 0)) }
+}
+
+// Translates the program for the GPU, then draws. The size of the image is at `at`, with the number of records and them after it.
+fn rt_metal(gpu: Int, at: Int, kept: Int) -> Int {
+  let error = rt_alloc(8)
+  rt_store(error, 0)
+  let count = rt_load(at + 16)
+  let code = rt_send(gpu, rt_ptr("newLibraryWithSource:options:error:"), rt_ns_text(at + 24 + 48 * count), 0, error, 0)
+  let problem = if code == 0 {
+    rt_metal_problem(rt_load(error))
+  } else {
+    let plan = rt_send(rt_class_of(rt_ptr("MTLRenderPipelineDescriptor")), rt_ptr("new"), 0, 0, 0, 0)
+    let corner = rt_send(code, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_corner") + 32), 0, 0, 0)
+    let pixel = rt_send(code, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_pixel") + 32), 0, 0, 0)
+    rt_told(plan, rt_ptr("setVertexFunction:"), corner)
+    rt_told(plan, rt_ptr("setFragmentFunction:"), pixel)
+    let colors = rt_first_color(plan)
+    // Red, green, blue and alpha with 8 bits each. What is new counts by its alpha, and what was there by the rest.
+    rt_told(colors, rt_ptr("setPixelFormat:"), 70)
+    rt_told(colors, rt_ptr("setBlendingEnabled:"), 1)
+    rt_told(colors, rt_ptr("setSourceRGBBlendFactor:"), 4)
+    rt_told(colors, rt_ptr("setDestinationRGBBlendFactor:"), 5)
+    let ready = rt_send(gpu, rt_ptr("newRenderPipelineStateWithDescriptor:error:"), plan, error, 0, 0)
+    let problem = if ready == 0 { rt_metal_problem(rt_load(error)) } else { rt_metal_draw(gpu, ready, at, kept) }
+    rt_told(ready, rt_ptr("release"), 0)
+    rt_told(pixel, rt_ptr("release"), 0)
+    rt_told(corner, rt_ptr("release"), 0)
+    rt_told(plan, rt_ptr("release"), 0)
+    problem
+  }
+  rt_told(code, rt_ptr("release"), 0)
+  rt_give_back(error, 8)
+  problem
+}
+
+fn rt_metal_draw(gpu: Int, ready: Int, at: Int, kept: Int) -> Int {
+  let count = rt_load(at + 16)
+  let sheet = rt_send(
+    rt_class_of(rt_ptr("MTLTextureDescriptor")), rt_ptr("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
+    70, rt_load(at), rt_load(at + 8), 0,
+  )
+  // Metal draws into it, and the program reads it.
+  rt_told(sheet, rt_ptr("setUsage:"), 4)
+  rt_told(sheet, rt_ptr("setStorageMode:"), 0)
+  let image = rt_send(gpu, rt_ptr("newTextureWithDescriptor:"), sheet, 0, 0, 0)
+  let shapes = rt_send(gpu, rt_ptr("newBufferWithBytes:length:options:"), at + 24, 48 * count, 0, 0)
+  let queue = rt_send(gpu, rt_ptr("newCommandQueue"), 0, 0, 0, 0)
+  let problem = if image == 0 || shapes == 0 || queue == 0 {
+    rt_ptr("the GPU has no room for this image")
+  } else {
+    let work = rt_send(queue, rt_ptr("commandBuffer"), 0, 0, 0, 0)
+    let pass = rt_send(rt_class_of(rt_ptr("MTLRenderPassDescriptor")), rt_ptr("renderPassDescriptor"), 0, 0, 0, 0)
+    let colors = rt_first_color(pass)
+    rt_told(colors, rt_ptr("setTexture:"), image)
+    // The first record covers all of the image, so what was there does not matter.
+    rt_told(colors, rt_ptr("setLoadAction:"), 0)
+    rt_told(colors, rt_ptr("setStoreAction:"), 1)
+    let steps = rt_send(work, rt_ptr("renderCommandEncoderWithDescriptor:"), pass, 0, 0, 0)
+    rt_told(steps, rt_ptr("setRenderPipelineState:"), ready)
+    let _ = rt_send(steps, rt_ptr("setVertexBuffer:offset:atIndex:"), shapes, 0, 0, 0)
+    let _ = rt_send(steps, rt_ptr("setVertexBytes:length:atIndex:"), at, 16, 1, 0)
+    let _ = rt_send(steps, rt_ptr("setFragmentBuffer:offset:atIndex:"), shapes, 0, 0, 0)
+    // Two triangles with four corners for each record.
+    let _ = rt_send(steps, rt_ptr("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4, 0, 4, count)
+    rt_told(steps, rt_ptr("endEncoding"), 0)
+    rt_told(work, rt_ptr("commit"), 0)
+    rt_told(work, rt_ptr("waitUntilCompleted"), 0)
+    // 4 says that all of it is done.
+    if rt_send(work, rt_ptr("status"), 0, 0, 0, 0) == 4 { 0 } else { rt_metal_problem(rt_send(work, rt_ptr("error"), 0, 0, 0, 0)) }
+  }
+  rt_told(queue, rt_ptr("release"), 0)
+  rt_told(shapes, rt_ptr("release"), 0)
+  if problem == 0 { rt_store(kept + 8, image) } else { rt_told(image, rt_ptr("release"), 0) }
+  problem
+}

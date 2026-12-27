@@ -234,6 +234,7 @@ layer Wasm(
   }
   fn call_guarded() { trap("WebAssembly cannot leave a guarded call yet") }
   fn call_at() { become code = w_results(w_place(w_get(code, 1), 0).push_bytes(273, 3)) }
+  fn call_far() { trap("WebAssembly calls no functions of Apple") }
   fn give_up() { trap("WebAssembly cannot leave a guarded call yet") }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {

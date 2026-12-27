@@ -96,6 +96,8 @@ service Machine {
   fn call_guarded()
   // Calls the function at the address in register 0 with the argument in 1.
   fn call_at()
+  // The same with registers 1 to 6. Only the systems of Apple need it.
+  fn call_far()
   // Returns 0 from the guarded call whose place in the stack is kept at the address in register 0.
   fn give_up()
 
@@ -300,6 +302,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
   fn call_guarded() { become code = code.push_bytes(26406967031973973, 7) }
   // xchg rax, rcx; call rcx
   fn call_at() { become code = code.push_bytes(3523187016, 4) }
+  fn call_far() { trap("x86-64 calls no functions of Apple") }
   // mov rsp, [rax]; sub rsp, 8; xor eax, eax; ret
   fn give_up() { become code = code.push_bytes(2511848408648520, 7).push_bytes(12828721, 3) }
 
@@ -701,6 +704,11 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
   }
   // mov x9, x0; mov x0, x1; blr x9
   fn call_at() { become code = a_word(a_word(a_word(code, 2852127721), 2852193248), 3594453280) }
+  fn call_far() {
+    // mov x16, x0; then the arguments from x0 on; blr x16
+    let moved = for i in 0..6 with out = a_regs(code, 2852126720, 16, 31, 0) { a_regs(out, 2852126720, i, 31, i + 1) }
+    become code = a_word(moved, 3594453504)
+  }
   fn give_up() {
     // ldr x10, [x0]; mov sp, x10; ldp x29, x9, [sp]; mov x0, 0; br x9
     let moved = a_word(a_word(a_word(code, 4181721098), 2432696671), 2839554045)

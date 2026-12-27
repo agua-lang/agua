@@ -36,7 +36,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "compiler", "site", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "tests/gpu.agua", "compiler", "site", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   for path in paths with failed = 0 {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
@@ -515,6 +515,15 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
   ]
   session(under, "live", "a running program keeps its state through edits", steps)?
     + session(under, "screen", "a waiting program learns about edits", redrawn)?
+    + graphics(under)?
+}
+
+// Only code that `agua` writes itself can draw with the GPU so far, so `agua eval` does it.
+fn graphics(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let on_mac = Process.platform() == "macos-arm64"
+  let answer = if on_mac { "alike\n" } else { "trap: this system cannot do that\n  at a service of `worker`, or drawing with a GPU\n" }
+  let ask = "compare(ui::draw_on_gpu(shown()) catch { problem => trap(problem) }, ui::draw(shown()))"
+  session(under, "gpu", if on_mac { "the GPU draws what the CPU does" } else { "a system without Metal says so" }, [See("ready"), Ask(ask, answer), Say("done")])?
 }
 
 // Runs a program from `tests` under `agua dev`, and goes through the steps.
