@@ -214,37 +214,42 @@ struct Edit { from: Str, to: Str }
 
 // After every edit, a build that uses what earlier builds left must give the same program as one that starts over.
 fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let edits = [
-    Edit { from: "", to: "" },
-    Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
-    Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
-    Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },
-    Edit { from: "where balance >= 0", to: "where balance >= -1" },
-    Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
-    Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
-    Edit { from: "short by", to: "lacks" },
-    Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
-    Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
-  ]
-  let file = "${under.folder}/program.agua"
-  let mine = "${under.folder}/with-cache"
-  let fresh = "${under.folder}/without-cache"
-  let start = Files.read("examples/bank.agua")?
-  let first = Edited { text: start, failed: 0 }
-  let without = Under { ..under, agua: "env" }
-  let done = for e in edits with s = first {
-    let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
-    Files.write(file, text)?
+  // Builds through clang do not use the cache.
+  if !Process.platform().starts_with("linux") {
+    0
+  } else {
+    let edits = [
+      Edit { from: "", to: "" },
+      Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
+      Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
+      Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },
+      Edit { from: "where balance >= 0", to: "where balance >= -1" },
+      Edit { from: "{ owner: Str, balance: Int }", to: "{ balance: Int, owner: Str }" },
+      Edit { from: "  Overdrawn(Int),\n  UnknownOwner(Str),", to: "  UnknownOwner(Str),\n  Overdrawn(Int)," },
+      Edit { from: "short by", to: "lacks" },
+      Edit { from: "nobody is called", to: "none of \${name.size()} letters is" },
+      Edit { from: "sum + account.balance + 0", to: "sum + account.balance + 1" },
+    ]
+    let file = "${under.folder}/program.agua"
+    let mine = "${under.folder}/with-cache"
+    let fresh = "${under.folder}/without-cache"
+    let start = Files.read("examples/bank.agua")?
+    let first = Edited { text: start, failed: 0 }
+    let without = Under { ..under, agua: "env" }
+    let done = for e in edits with s = first {
+      let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
+      Files.write(file, text)?
+      let built = agua(under, ["build", file, "-o", mine])?
+      let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
+      let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
+        && Process.run(["cmp", "-s", mine, fresh]) == 0
+      Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
+    }
+    let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
     let built = agua(under, ["build", file, "-o", mine])?
-    let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
-    let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
-      && Process.run(["cmp", "-s", mine, fresh]) == 0
-    Edited { text, failed: s.failed + verdict("the cache keeps up with: ${e.to.split("\n").join(" ")}", ok, built) }
+    let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
+    done.failed + verdict("a damaged cache is ignored", ok, built)
   }
-  let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
-  let built = agua(under, ["build", file, "-o", mine])?
-  let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
-  done.failed + verdict("a damaged cache is ignored", ok, built)
 }
 struct Edited { text: Str, failed: Int }
 
