@@ -769,6 +769,8 @@ static I host_Clock_pause(I ms, Type *t, Type *e) {
   while (nanosleep(&ts, &ts) && errno == EINTR) {}
   return 0;
 }
+static I host_Edits_loaded(Type *t, Type *e) { return 0; }
+static P host_Edits_next(I seen, Type *t, Type *e) { return seen == 0 ? mkdata(t, 0) : some(t, 0); }
 static P host_Process_args(Type *t, Type *e) {
   P out = mklist(t, 0, host_argc);
   for (int i = 1; i < host_argc; i++) out = rt_push(out, (I)mkstr(host_argv[i], strlen(host_argv[i])), t);

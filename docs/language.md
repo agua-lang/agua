@@ -135,12 +135,17 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
 | `Clock` | `now_ms() -> Int`, `pause(ms)` |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+| `Edits` | `loaded() -> Int`, `next(seen) -> Option<Int>` |
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
 `Files.write_at` changes a part of a file that exists.
 
 `Process.run` waits for a program and returns its exit status: 127 if it could not start, 128 + n if signal n ended it.
 `Process.start` returns the number of the new program at once. `Process.ended` gives its exit status, or `None` while it runs.
+
+`Edits` tells a program about the edits that `agua dev` loads into it. `loaded` counts them, and `next` waits until the count is
+no longer `seen`. In a released program the count stays 0, and `next(0)` is `None` at once.
+[Hot reloading](reloading.md#telling-the-program) shows how to use it.
 
 You can declare your own with `service`. A `layer` implements a service, and `provide` puts it in place for a block. A
 layer can hold state, which `become` replaces and the block can read.

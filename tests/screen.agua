@@ -1,0 +1,17 @@
+// Draws again after every edit, as a user interface would. tests/run.agua edits it while it runs.
+
+service View {
+  fn draw(n: Int) -> Str
+}
+layer Page(title: Str) for View {
+  fn draw(n: Int) -> Str { "${title} ${n}" }
+}
+
+fn show(n: Int, seen: Int) needs Console, Edits, View {
+  Console.print("${View.draw(n)} of ${seen}")
+  match Edits.next(seen) {
+    Some(now) => show(n + 1, now)
+    None => ()
+  }
+}
+fn main() needs Console, Edits { provide Page("page") { show(0, Edits.loaded()) } }

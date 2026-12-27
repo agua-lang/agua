@@ -277,15 +277,37 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
     Say("kiwi"), See("kiwi for 4 |"),
     Say("plum"), See("fig\", price: 3, tag: None }, Item { name: \"kiwi\", price: 4, tag: None }, Item { name: \"plum\", price: 4, tag: Some(1) }]"),
   ]
-  let folder = under.folder
+  let redrawn = [
+    See("page 0 of 0"),
+    Change("\"\${title} \${n}", "\"\${title}: \${n}"), See("page: 1 of 1"),
+    // Looking inside is not an edit, and does not wait for one.
+    Ask("Edits.loaded()", "1\n"), Ask("Edits.next(1)", "None\n"), Ask("View.draw(7)", "page: 7\n"),
+    Change("\"\${title}: \${n}", "\"\${title}: \${n}\${more}"), See("there is no `more` here"),
+    // The layer has its new state before anyone hears of the edit.
+    Change("Page(title: Str)", "Page(title: Str, more: List<Int>)"), Change("Page(\"page\")", "Page(\"page\", [])"), See("page: 2[] of 2"),
+    // So does the loop that waits.
+    Change("show(n: Int, seen: Int)", "show(n: Int, seen: Int, all: List<Int>)"), Change("show(n + 1, now)", "show(n + 1, now, all.push(now))"),
+    Change("of \${seen}", "of \${seen} \${all}"), Change("show(0, Edits.loaded())", "show(0, Edits.loaded(), [])"), See("page: 3[] of 3 []"),
+    // Code that was waiting finishes as it was, so this edit still draws, and only the one after it ends the loop.
+    Change("show(n + 1, now, all.push(now))", "Console.print(\"bye \${now}\")"), See("page: 4[] of 4 [4]"),
+    Change("\"\${title}: \${n}", "\"\${title}; \${n}"), See("bye 5"),
+  ]
+  session(under, "live", "a running program keeps its state through edits", steps)?
+    + session(under, "screen", "a waiting program learns about edits", redrawn)?
+}
+
+// Runs a program from `tests` under `agua dev`, and goes through the steps.
+fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/${name}"
+  let _ = Process.run(["mkdir", folder])
   let file = "${folder}/live.agua"
-  Files.write(file, Files.read("tests/live.agua")?)?
+  Files.write(file, Files.read("tests/${name}.agua")?)?
   // Something has to keep the pipe open between two lines.
   let start = [
-    "AGUA_CACHE=\$1/cache; export AGUA_CACHE; mkfifo \"\$1/in\"; sleep 60 >\"\$1/in\" & echo \$! >\"\$1/holder\"",
+    "AGUA_CACHE=\$2/cache; export AGUA_CACHE; mkfifo \"\$1/in\"; sleep 60 >\"\$1/in\" & echo \$! >\"\$1/holder\"",
     "(\"\$0\" dev \"\$1/live.agua\" <\"\$1/in\" >\"\$1/live\" 2>&1; echo \"status \$?\" >>\"\$1/live\") &",
   ].join("\n")
-  let _ = Process.run(["sh", "-c", start, under.agua, folder])
+  let _ = Process.run(["sh", "-c", start, under.agua, folder, under.folder])
   let failed = for step in steps with failed = 0 {
     let problem = match step {
       Change(from, to) => {
@@ -303,15 +325,15 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
         if ran.output == answer { "" } else { "`${text}` gave ${ran.output}" }
       }
     }
-    if problem == "" { failed } else { failed + verdict("a running program takes edits", false, Ran { status: 1, output: problem }) }
+    if problem == "" { failed } else { failed + verdict(title, false, Ran { status: 1, output: problem }) }
   }
   // Not every system lets a program write to memory that it runs. Linux does, so it needs a check.
   let look = "test -d /proc || exit 0; maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
-  let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, folder])?
+  let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, under.folder])?
   let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
   let ended = appears(folder, "status 0")
-  failed + verdict("a running program keeps its state through edits", failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
-    + verdict("a running program never writes to its code", apart.status == 0, apart)
+  failed + verdict(title, failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
+    + verdict("${name} never writes to its code", apart.status == 0, apart)
 }
 
 fn appears(folder: Str, text: Str) -> Bool needs Process {

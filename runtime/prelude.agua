@@ -49,6 +49,14 @@ service Process {
   fn temp_dir() -> Str
 }
 
+// The edits that `agua dev` loads into this program while it runs.
+service Edits {
+  // How many were loaded so far. Always 0 without `agua dev`.
+  fn loaded() -> Int
+  // Waits until `loaded` is no longer `seen`, and returns it. `None` says that no edit can come, as in a released program.
+  fn next(seen: Int) -> Option<Int>
+}
+
 fn len<T>(xs: List<T>) -> Int
 fn push<T>(xs: List<T>, x: T) -> List<T>
 fn set<T>(xs: List<T>, index: Int, x: T) -> List<T>

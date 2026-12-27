@@ -59,6 +59,44 @@ A layer in place gets the same treatment: its state is converted, and a new laye
 that provides it still sees the old state when it reads that directly, and an operation that is running finishes on the
 old one.
 
+## Telling the program
+
+New code runs the next time it is called, so a web server answers its next request with it and needs to do nothing. What is
+already on a screen, in a cache or in a browser stays old until something makes it again. For that a program can ask the
+service `Edits`:
+
+```rust
+fn show(state: State, seen: Int) needs Edits, View {
+  View.draw(state)
+  match Edits.next(seen) {
+    Some(now) => show(state, now)
+    None => ()
+  }
+}
+```
+
+- **It is a number and not an event**, so nobody can miss an edit. If one loads while `draw` runs, `next` returns at once.
+  Several parts of a program can each remember the number they saw, and a cache can make it part of its key.
+- **It only knows about edits.** It says nothing about input, screens or requests, so any kind of program can use it.
+- **The new state comes first.** Layers in place have moved to their new types before the number changes. An edit that was
+  refused does not count, and neither does `agua eval`.
+- **Whoever waits finishes in the code it had**, and calls the new code from there.
+- **Released programs keep the same meaning.** No edit can come, so `next` is `None` and the loop ends. A program that does
+  not use `Edits` is the same to the byte as before.
+- **Tests can provide a layer for it**, like for every service.
+
+| | How a program hears of new code | What we do differently |
+|---|---|---|
+| [ClojureScript](https://shadow-cljs.github.io/docs/UsersGuide.html#_lifecycle_hooks) | The tool calls functions marked `:dev/after-load`, which usually draw again | No code runs behind the program's back |
+| [Clojure](https://github.com/clojure/tools.namespace) | `refresh` calls the function named in `:after`. Ring's `wrap-reload` loads changed files before each request | The same for requests, without a wrapper |
+| [Erlang](https://www.erlang.org/doc/apps/stdlib/sys.html) | A release upgrade suspends a process and calls its `code_change` to convert the state | The compiler writes the conversion |
+| [Phoenix](https://github.com/phoenixframework/phoenix_live_reload) | A message over a WebSocket makes the browser load the page again | A web framework can build this on `Edits` |
+
+A program can wait for one thing at a time, so one that waits for a line of input does not hear of an edit until the line
+comes. [Processes](processes.md) will solve this for every kind of input: one process waits for edits and sends a message
+to the one that draws. On phones and in browsers the system calls the program, so there the part that loads the code can
+ask for a new drawing, with the same number.
+
 ## Looking inside, like a REPL
 
 `agua eval FILE 'EXPRESSION'` runs an expression inside the running program and prints its value. It is checked first, as if
@@ -90,6 +128,7 @@ About 5 ms of that is the wait until `agua dev` looks at the files again, which 
 - **Faster edits in large programs.** All files are read and parsed again for each edit. The aim is 10 ms.
 - **Old code that is still running stays old** in a `for` loop, in a function that calls itself with more than 8 parameters
   or with an `ensures`, and in a caller that waits for a loop to end.
+- **Waiting for an edit and for something else** at the same time, which needs processes.
 - **Conversions of generic types**, and conversions that the author writes.
 - **Old images stay in memory** until the program ends.
 - **Windows**, as the next part says.

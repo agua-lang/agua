@@ -3,7 +3,7 @@
 enum Bad { Worse(Int) }
 fn many(a: Int, b: Str, c: Int, d: Str, e: Int, f: List<Int>, g: Int, h: Str, i: Str, j: Int) -> Str requires j > 0 { "${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}" }
 fn spin(a: Int, b: Str, c: Int, d: Str, e: Int, f: List<Int>, g: Int, h: Str, i: Str, j: Int) -> Str { if a == 0 { h ++ i ++ b } else { spin(a - 1, i, c, b, e, f.push(a), g, d, h, j) } }
-fn main() needs Console, Files, Process, Clock fails Bad {
+fn main() needs Console, Files, Process, Clock, Edits fails Bad {
   Console.print(many(1, "b", 2, "d", 3, [4, 5], 6, "h" ++ "x", "i", 7))
   Console.print(spin(5, "1", 0, "2", 0, [], 0, "3", "4", 1))
   Console.print("${7 / -2} ${-7 % 3} ${1 - 9223372036854775807} ${-9223372036854775807 - 1} ${shift_left(1, 63)} ${shift_right(-1, 60)} ${shift_left(1, 64)}")
@@ -40,6 +40,7 @@ fn main() needs Console, Files, Process, Clock fails Bad {
   Files.replace("/proc/nope/file", data) catch { NotFound(p) => Console.print(p), _ => Console.print("other") }
   Console.print("${Process.variable("AGUA_TEST_NOPE")} ${Process.variable("AGUA_CACHE") != None}")
   Console.print("${Process.program().starts_with("/")}")
+  Console.print("${Edits.loaded()} ${Edits.next(0)} ${Edits.next(3)}")
   Console.print("${Process.args()} ${Clock.now_ms() > 1700000000000} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()}")
   Console.print_error("err")
   fail Worse(3)

@@ -1229,6 +1229,14 @@ fn host_Clock_pause(ms: Int) {
 // A signal ends the pause early, and leaves the rest of it in `time`.
 fn rt_pause(time: Int) { if rt_syscall(35, time, time, 0, 0, 0, 0) == -4 { rt_pause(time) } }
 
+fn host_Edits_loaded() -> Int { rt_edits() }
+fn host_Edits_next(seen: Int, t: Int) -> Int {
+  let now = rt_next_edit(seen)
+  if now < 0 { rt_none(t) } else { rt_some(t, now) }
+}
+fn rt_edits() -> Int { 0 }
+fn rt_next_edit(seen: Int) -> Int { if seen == 0 { -1 } else { 0 } }
+
 fn rt_c_size(at: Int, n: Int) -> Int { if rt_load_byte(at + n) == 0 { n } else { rt_c_size(at, n + 1) } }
 fn host_Process_args(t: Int) -> Int {
   let stack = rt_load(rt_global(1))
@@ -1640,15 +1648,17 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
 // Global 126 has the address of the shared page, and 127 of what a live program keeps.
 //
 // What a live program keeps, in words: 0 how many images it loaded, 1 the folder, 2 whether it is evaluating, 3 a place in
-// the stack, 4 the number of the image with the expression, 5 what finds functions of the system.
+// the stack, 4 the number of the image with the expression, 5 what finds functions of the system,
+// 6 how many of the images were edits.
 
 // The first image is the program itself, at `at`. `find` is the address of a function that finds others of the system, or 0.
 fn rt_live_start(at: Int, words: Int, find: Int) {
   rt_change(at, words)
   // The folder is where the program itself is, as `program`.
   let path = rt_load(rt_load(rt_global(1)) + 8)
-  let s = rt_alloc(48)
+  let s = rt_alloc(56)
   rt_store(s, 0)
+  rt_store(s + 48, 0)
   rt_store(s + 8, rt_text(path, rt_c_size(path, 0) - 8))
   rt_store(s + 16, 0)
   rt_store(s + 40, find)
@@ -1713,7 +1723,7 @@ fn rt_load_images(s: Int) {
       let move = at + rt_load(at + 48) + i * 48
       for k in 0..896 { rt_move_layers(rt_global(128) + k * 8, at, move) }
     }
-    if rt_load(at + 24) != 0 { rt_evaluate(s, at, n) }
+    if rt_load(at + 24) != 0 { rt_evaluate(s, at, n) } else { rt_store(s + 48, rt_load(s + 48) + 1) }
     rt_load_images(s)
   }
 }
@@ -1782,7 +1792,7 @@ fn rt_answer(s: Int, kind: Int, text: Int) {
   rt_rel(name)
 }
 
-// These two take the place of `rt_stop` and `rt_read_line`.
+// These take the place of `rt_stop`, `rt_read_line`, `rt_edits` and `rt_next_edit`.
 fn rt_live_stop(message: Int, at: Int) {
   let s = rt_load(rt_global(127))
   let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("trap: ")), message)
@@ -1809,6 +1819,21 @@ fn rt_wait_for_input() {
   // After the wait, so a line sent once an edit is loaded always meets the new code.
   if rt_load(rt_load(rt_global(126))) != 0 { rt_reload() }
   if ready == 0 || ready == -4 { rt_wait_for_input() }
+}
+
+fn rt_live_edits() -> Int { rt_load(rt_load(rt_global(127)) + 48) }
+fn rt_live_next_edit(seen: Int) -> Int {
+  let now = rt_live_edits()
+  if now != seen {
+    now
+  } else if rt_load(rt_load(rt_global(127)) + 16) != 0 {
+    // Nothing loads while an expression runs.
+    -1
+  } else {
+    host_Clock_pause(10)
+    if rt_load(rt_load(rt_global(126))) != 0 { rt_reload() }
+    rt_live_next_edit(seen)
+  }
 }
 
 // ---- Searching for counterexamples ----

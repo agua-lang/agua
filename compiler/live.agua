@@ -46,7 +46,9 @@ fn put_wanted(b: Bytes, l: Wanted) -> Bytes {
 
 // The runtime functions that work differently in a live program.
 fn live_items(items: Map<Str, Item>) -> Map<Str, Item> {
-  items.put("rt_stop", must(items.lookup("rt_live_stop"))).put("rt_read_line", must(items.lookup("rt_live_read_line")))
+  for name in ["stop", "read_line", "edits", "next_edit"] with items = items {
+    items.put("rt_${name}", must(items.lookup("rt_live_${name}")))
+  }
 }
 
 // ---- Identities ----
