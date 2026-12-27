@@ -8,8 +8,8 @@ from then on it never changes. There are no publishing tokens, so none can be st
 
 ## Publishing
 
-1. Sign in with GitHub and make a passkey.
-2. Create an organization. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
+1. Sign in with GitHub.
+2. Create an organization, which also makes your first passkey. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
    organization you run there, so nobody can take the name of someone else. If yours is missing, allow the app under
    "Third-party access" in the settings of the organization on GitHub, then sign in again.
 3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.

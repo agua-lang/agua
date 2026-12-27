@@ -134,7 +134,7 @@ export async function play(serve, mails, sql, agua) {
   }
   const act = async (who, device, form, lie) => {
     const page = await who.ask('/confirm', form)
-    return page.status === 200 ? who.ask('/done', device.answer(page, form.action === 'join', lie)) : page
+    return page.status === 200 ? who.ask('/done', device.answer(page, page.text.includes('Your browser makes a passkey'), lie)) : page
   }
   const log = async () => (await nobody.ask('/log')).text.trim().split('\n').filter(Boolean)
   const is = (answer, status, part = '') => {
@@ -151,7 +151,7 @@ export async function play(serve, mails, sql, agua) {
   is(await nobody.ask('/signed-in?code=ada&state=x'), 400)
   is(await new Browser(serve).signIn('unsure'), 403, 'no verified email')
   is(await ada.signIn('ada'), 303, '/you')
-  is(await ada.ask('/you'), 200, 'Create my account')
+  is(await ada.ask('/you'), 200, '<option>Agua-Lang</option>')
   is(await eve.signIn('eve'), 303, '/you')
 
   // A passkey counts for one action, on one page, by someone who was there.
@@ -166,7 +166,12 @@ export async function play(serve, mails, sql, agua) {
   is(await ada.ask('/done', phone.answer(page, true)), 303, '/you')
   is(await ada.ask('/done', phone.answer(page, true)), 409)
   is(await act(ada, laptop, { action: 'join' }), 409)
-  is(await act(eve, stolen, { action: 'join' }), 303, '/you')
+  // Someone new needs no step of its own: the first organization comes with a passkey, which then confirms everything else.
+  is(await act(eve, stolen, { action: 'found', org: 'eve' }, { flags: 0x41 }), 403, 'not accepted')
+  is(await nobody.ask('/@eve'), 404)
+  is(await act(eve, stolen, { action: 'found', org: 'eve' }), 303, '/you')
+  is(await eve.ask('/@eve'), 200, 'Trust a pipeline')
+  is(await eve.ask('/confirm', { action: 'found', org: 'eve' }), 200, 'Confirm with a passkey')
   // Someone else has the login that belonged to an account here.
   const later = new Browser(serve)
   await later.signIn('ada2')
@@ -393,7 +398,7 @@ export async function play(serve, mails, sql, agua) {
     last = hash
   }
   assert.deepEqual(entries.map(e => e.split(' ').slice(3, 6).join(' ')), [
-    'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0', 'block ada/web 1.0.0', 'recovery eve github:2',
+    'organization eve github:2', 'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0', 'block ada/web 1.0.0', 'recovery eve github:2',
   ])
   is(await nobody.ask('/log?after=7'), 200, '8 ')
 

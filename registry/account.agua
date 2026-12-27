@@ -191,7 +191,8 @@ enum Action {
   Block(Which, Str, Str),
 }
 
-fn makes_passkey(action: Action) -> Bool { action == Join || action == SavePasskey || action == Recover }
+// Someone new makes their first passkey while they create an organization, or on its own to be added to one.
+fn makes_passkey(s: Session, action: Action) -> Bool { s.account == None || action == SavePasskey || action == Recover }
 
 // A gota by its full name.
 struct Which { org: Str, name: Str }
@@ -246,7 +247,7 @@ fn is_path(text: Str) -> Bool {
 // What someone reads before they use their passkey.
 fn sentence(action: Action, owner: Str) -> Str {
   match action {
-    Join => "Create the account ${owner} with a new passkey"
+    Join => "Make the first passkey of ${owner}"
     AddPasskey => "Add another passkey to ${owner}"
     SavePasskey => "Make the new passkey"
     Recover => "Make a passkey that replaces all others of ${owner} in ${recovery_days()} days. Until then you can stop this, and everyone who shares an organization with you hears of it"
@@ -305,7 +306,7 @@ fn confirmed(s: Session, all: Map<Str, Str>) -> Confirmed needs worker::Database
   let action = take_intent(s, id)?
   let client = data_in(all, "client")?
   let device = data_in(all, "device")?
-  let making = makes_passkey(action)
+  let making = makes_passkey(s, action)
   check_browser(client, if making { "webauthn.create" } else { "webauthn.get" }, id, origin())?
   check_device(device, worker::Crypto.sha256(bytes_of(host())))?
   if making {

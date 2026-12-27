@@ -156,23 +156,25 @@ fn shown_files(parts: List<Part>) -> Str {
 
 fn sign_out_button() -> Str { "<form method=\"post\" action=\"/gotas/sign-out\"><button class=\"quiet small\">Sign out</button></form>" }
 
+// Whoever signed in has an account. The registry writes it down together with their first passkey.
 fn you(s: Session) -> Response needs worker::Database, Clock fails Refusal {
+  let options = for n in s.names with out = "" {
+    let here = rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(n.github)])? != []
+    if here { out } else { "${out}<option>${escaped(n.login)}</option>" }
+  }
+  let create = if options == "" { "" } else {
+    "<h3>Create an organization</h3>\n<p>It has your name on GitHub, or that of an organization you run there. If one is missing, let it allow this site on GitHub and sign in again.</p>\n<form class=\"fields\" method=\"post\" action=\"/gotas/confirm\">${hidden("action", "found")}<label>Name<select name=\"org\">${options}</select></label><button>Create</button></form>"
+  }
+  let none = "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>"
   match s.account {
     None => {
-      let why = "<p>GitHub says that you are <b>${escaped(s.login)}</b>. Everything you change here is confirmed with a passkey, so nobody can publish in your name with a stolen password or token.</p>"
-      page(200, "Welcome", Some(s), "<h1>Welcome</h1>\n${why}\n${button("Create my account", "", [hidden("action", "join")])}\n${sign_out_button()}")
+      let keys = "<h2>Passkeys</h2>\n<p>You have none yet. Creating an organization makes one, and it confirms every change after that, so nobody can publish in your name with a stolen password or token.</p>\n<p>Does somebody else want to add you to an organization? Then make one now.</p>\n${button("Make a passkey", "quiet", [hidden("action", "join")])}"
+      page(200, s.login, Some(s), "<h1>${escaped(s.login)}</h1>\n${sign_out_button()}\n<h2>Your organizations</h2>\n${none}\n${create}\n${keys}")
     }
     Some(a) => {
       let offers = offers_in("g.organization IN (SELECT organization FROM members WHERE account = ?)", a.id)?
       let list = for org in organizations_of(a)? with out = "" { "${out}<tr><th scope=\"row\"><a href=\"/@${escaped(org)}\">${escaped(org)}</a></th></tr>\n" }
-      let organizations = if list == "" { "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>" } else { "<table class=\"rows\">${list}</table>" }
-      let options = for n in s.names with out = "" {
-        let here = rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(n.github)])? != []
-        if here { out } else { "${out}<option>${escaped(n.login)}</option>" }
-      }
-      let create = if options == "" { "" } else {
-        "<h3>Create an organization</h3>\n<p>It has your name on GitHub, or that of an organization you run there. If one is missing, let it allow this site on GitHub and sign in again.</p>\n<form class=\"fields\" method=\"post\" action=\"/gotas/confirm\">${hidden("action", "found")}<label>Name<select name=\"org\">${options}</select></label><button>Create</button></form>"
-      }
+      let organizations = if list == "" { none } else { "<table class=\"rows\">${list}</table>" }
       let count = passkeys_of(a)?.len()
       let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey you cannot publish." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}\n${recovery(a)?}"
       page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n${sign_out_button()}\n<h2>Waiting for you</h2>\n${offers}\n<h2>Your organizations</h2>\n${organizations}\n${create}\n${keys}")
@@ -248,10 +250,11 @@ fn ceremony(s: Session, action: Action, asked: Str) -> Response needs worker::Da
     }
     None => []
   }
-  let making = makes_passkey(action)
+  let making = makes_passkey(s, action)
   let user = worker::to_base64url(worker::Crypto.sha256(bytes_of("${origin()} ${s.github}")))
   let data = "data-host=\"${escaped(host())}\" data-known=\"${known.join(" ")}\" data-user=\"${if making { user } else { "" }}\" data-name=\"${escaped(owner)}\""
   let inputs = for name in ["client", "device", "signature", "passkey"] with out = hidden("intent", intent) { out ++ hidden(name, "") }
   let form = "<form id=\"passkey\" method=\"post\" action=\"/gotas/done\" ${data}>${inputs}<button>${if making { "Make a passkey" } else { "Confirm with a passkey" }}</button><p class=\"warned\" role=\"alert\"></p></form>"
-  page(200, "Confirm", Some(s), "<h1>Confirm</h1>\n<p>${escaped(sentence(action, owner))}.</p>\n${form}\n<script src=\"/gotas/passkey.js\"></script>")
+  let first = if s.account == None { "<p>Your browser makes a passkey for this. Every change you make here needs it from now on.</p>\n" } else { "" }
+  page(200, "Confirm", Some(s), "<h1>Confirm</h1>\n<p>${escaped(sentence(action, owner))}.</p>\n${first}${form}\n<script src=\"/gotas/passkey.js\"></script>")
 }

@@ -164,6 +164,7 @@ fn confirm_page(r: Request) -> Response needs worker::Database, worker::Crypto, 
   let ready = match action {
     SavePasskey => fail Refused(400, "There is no such action.")
     Join => s.account == None
+    Found(_) => true
     FinishRecovery => new_passkey_of(account_in(s)?)?.id != empty_bytes()
     _ => account_in(s)?.id > 0
   }
@@ -173,15 +174,18 @@ fn confirm_page(r: Request) -> Response needs worker::Database, worker::Crypto, 
 }
 
 fn done(r: Request) -> Response needs worker::Database, worker::Email, worker::Crypto, Console, Clock, Process fails Refusal {
-  let s = session_now(r)?
-  let c = confirmed(s, fields(r.body)?)?
+  let before = session_now(r)?
+  let c = confirmed(before, fields(r.body)?)?
+  let s = if before.account == None {
+    join_registry(before, made_in(c)?)?
+    session_now(r)?
+  } else {
+    before
+  }
   // Whoever still has a passkey did not lose them all.
-  if !makes_passkey(c.action) && c.action != FinishRecovery { stop_recovery(account_in(s)?)? }
+  if c.made == None && c.action != FinishRecovery { stop_recovery(account_in(s)?)? }
   match c.action {
-    Join => {
-      join_registry(s, made_in(c)?)?
-      go_to("/gotas/you", [])
-    }
+    Join => go_to("/gotas/you", [])
     AddPasskey => ceremony(s, SavePasskey, "action=save-passkey")?
     SavePasskey => {
       let a = account_in(s)?
