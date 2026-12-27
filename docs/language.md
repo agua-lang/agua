@@ -220,7 +220,7 @@ A program that is one file has no gotas.
 
 ### From the registry
 
-The [registry](registry.md) is not online yet. To try one that runs on your machine, set `AGUA_REGISTRY` to its address, such
+The [registry](registry.md) is at https://agua-lang.org/gotas. To try one that runs on your machine, set `AGUA_REGISTRY` to its address, such
 as `http://localhost:8787/gotas`.
 
 - `agua add agua-lang/web FOLDER` adds a line to `gotas.txt` and locks the gota. It takes the newest version that has been

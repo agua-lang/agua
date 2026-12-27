@@ -42,7 +42,8 @@ jobs:
           test -n "$DATABASE_ID"
           test -n "$OAUTH_CLIENT_ID"
           jq '.d1_databases[0].database_id = env.DATABASE_ID
-            | .workers_dev = true
+            | .workers_dev = false
+            | .routes = [{ pattern: "agua-lang.org", custom_domain: true }]
             | .observability = { enabled: true }
             | .vars = { ORIGIN: "https://agua-lang.org", GITHUB_CLIENT_ID: env.OAUTH_CLIENT_ID, KEEPERS: "agua-lang" }' wrangler.jsonc > settings.json
           mv settings.json wrangler.jsonc
@@ -62,3 +63,5 @@ jobs:
           wrangler d1 migrations apply registry --remote
           (umask 077 && jq -n '{ GITHUB_CLIENT_SECRET: env.GITHUB_CLIENT_SECRET }' > "$RUNNER_TEMP/secrets.json")
           wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json"
+      # The log comes from the database, so this shows that both answer at the real address.
+      - run: curl -fsS --retry 10 --retry-delay 6 --retry-all-errors -o /dev/null "https://agua-lang.org/gotas/log?after=0"

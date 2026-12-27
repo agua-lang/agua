@@ -1,6 +1,6 @@
 # The registry of gotas
 
-[`registry`](../registry) is a server in Agua for Cloudflare Workers. It is not online yet. It will be a part of
+[`registry`](../registry) is a server in Agua for Cloudflare Workers. It is a part of
 https://agua-lang.org: one Worker serves [the site](../site) and the registry, which is under `/gotas`.
 
 A pipeline can only **offer** a release. It becomes public when a member of its organization confirms it with a passkey, and
@@ -92,7 +92,7 @@ offer:
     - agua test . && agua offer . agua-lang/web "$CI_COMMIT_TAG"
 ```
 
-Neither has run on GitHub or GitLab yet, since the registry is not online.
+Neither has run on GitHub or GitLab yet.
 
 ## What an offer has to be
 
