@@ -313,9 +313,13 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
       }
       if problem == "" { failed } else { failed + verdict("a running program takes edits", false, Ran { status: 1, output: problem }) }
     }
+    // Not every system lets a program write to memory that it runs.
+    let look = "maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
+    let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, folder])?
     let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
     let ended = appears(folder, "status 0")
     failed + verdict("a running program keeps its state through edits", failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
+      + verdict("a running program never writes to its code", apart.status == 0, apart)
   }
 }
 

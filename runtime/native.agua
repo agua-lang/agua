@@ -1571,8 +1571,11 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
 // the stack, 4 the number of the image with the expression.
 
 fn rt_live_page() -> Int { 1073676288 }
+// Where the first image says where its changes are, right after the headers of the file.
+fn rt_live_first() -> Int { 4194536 }
 
 fn rt_live_start() {
+  rt_change(rt_load(rt_live_first()), rt_load(rt_live_first() + 8))
   let folder = rt_variable(rt_environment(), rt_ptr("AGUA_LIVE="))
   let s = rt_alloc(48)
   rt_store(s, 0)
@@ -1589,6 +1592,10 @@ fn rt_live_start() {
 fn rt_live_path(s: Int, name: Int) -> Int {
   let folder = rt_load(s + 8)
   rt_say(rt_say(rt_text(folder + 32, rt_load(folder + 16)), rt_ptr("/")), name)
+}
+
+fn rt_change(changes: Int, n: Int) {
+  for i in 0..n { rt_store(rt_load(changes + i * 16), rt_load(changes + i * 16 + 8)) }
 }
 
 fn rt_reload() {
@@ -1609,13 +1616,12 @@ fn rt_load_images(s: Int) {
     let head = rt_alloc(64)
     let _ = rt_syscall(0, f, head, 16, 0, 0, 0)
     let at = rt_load(head)
-    let mapped = rt_syscall(9, at, rt_load(head + 8), 7, 18, f, 0)
+    let mapped = rt_syscall(9, at, rt_load(head + 8), 5, 18, f, 0)
     rt_give_back(head, 64)
     rt_close(f)
     if mapped != at { rt_die(rt_ptr("cannot load the new code")) }
     rt_store(s, n)
-    let changes = rt_load(at + 16)
-    for i in 0..rt_load(at + 24) { rt_store(rt_load(changes + i * 16), rt_load(changes + i * 16 + 8)) }
+    rt_change(rt_load(at + 16), rt_load(at + 24))
     for i in 0..rt_load(at + 64) {
       let move = rt_load(at + 56) + i * 48
       for k in 0..896 { rt_move_layers(rt_global(128) + k * 8, move) }

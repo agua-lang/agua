@@ -8,22 +8,23 @@ fn live_page() -> Int { 1073676288 }
 
 // ---- What an image builds on ----
 
-// An entry is a jump through an address that comes right after it. `slot` is where that address is.
+// An entry is a jump through an address in a cell. The cells come right after the globals, so that code itself never has
+// to change. `slot` is where the cell is.
 struct Entry { at: Int, slot: Int, key: Bytes }
 
-// `entries` has every entry so far, by the identity of its function. `services` has the identities of services, in the order
-// of their places in the globals. `tables` says where images have the operations of each layer, by its identity. `next` is
-// where the next image goes.
+// `entries` has every entry so far, by the identity of its function, and `cells` says how many there are. `services` has the
+// identities of services, in the order of their places in the globals. `tables` says where images have the operations of
+// each layer, by its identity. `next` is where the next image goes.
 //
 // The rest is only right while `heads`, a mark of all declarations, stays the same: `ids` has the identity of each function
 // by the digest of its key, `current` the functions that have one of the entries, and `places` where the services are.
 struct Live {
-  entries: Map<Int, Entry>, services: List<Int>, tables: Map<Int, List<Int>>, next: Int,
+  entries: Map<Int, Entry>, cells: Int, services: List<Int>, tables: Map<Int, List<Int>>, next: Int,
   heads: Mark, ids: Map<Int, Int>, current: List<Key>, places: Map<Str, Int>,
 }
 
 fn not_live() -> Live {
-  Live { entries: map(), services: [], tables: map(), next: 0, heads: no_mark(), ids: map(), current: [], places: map() }
+  Live { entries: map(), cells: 0, services: [], tables: map(), next: 0, heads: no_mark(), ids: map(), current: [], places: map() }
 }
 
 // `moved` leads old entries to functions that convert what they get. `run` is a function to run as soon as the image loads.
@@ -392,10 +393,18 @@ fn words_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
 
 struct Entering { live: Live, reached: List<Int>, added: Bytes, changes: Bytes }
 
-// The jump at an entry, before its address.
-fn entry_jump(target: Str) -> Bytes {
-  // jmp [rip]; or ldr x16, +8; br x16
-  if target == "linux-arm64" { empty_bytes().push_bytes(1476395088, 4).push_bytes(3592356352, 4) } else { empty_bytes().push_bytes(9727, 6) }
+// How many entries there is room for. Memory that no cell uses costs nothing.
+fn most_cells() -> Int { 524288 }
+
+// A jump to the address in the cell this far from the globals.
+fn put_jump(b: Bytes, target: Str, offset: Int) -> Bytes {
+  if target == "linux-arm64" {
+    // add x16, x28, ..; ldr x16, [x16]; br x16
+    a_word(a_mem(a_add(b, 16, 28, offset), true, 16, 16, 0), 3592356352)
+  } else {
+    // jmp [r15 + ..]
+    x_mem(b, 255, 1, 4, 15, offset)
+  }
 }
 
 fn live_image(
@@ -403,11 +412,11 @@ fn live_image(
 ) -> Image {
   let first = l.live.next == 0
   let base = if first { image_start() } else { l.live.next }
-  let start = base + (if first { elf_size() } else { 80 })
+  // The first image says where its changes are and how many, as the others do in their longer start.
+  let start = base + (if first { elf_size() + 16 } else { 80 })
   let at = places_from(all.placed, start)
   let end = for i in 0..at.len() with end = start { most(end, at[i] + all.placed[i].size) }
   let entries_at = (end + 15) / 16 * 16
-  let jump = entry_jump(target)
   let empty = Entering { live: l.live, reached: at, added: empty_bytes(), changes: empty_bytes() }
   let entered = for i in 0..at.len() with s = empty {
     let name = all.names[i]
@@ -438,13 +447,14 @@ fn live_image(
           }
           None => {
             let here = entries_at + s.added.byte_count()
-            let slot = here + jump.byte_count()
+            let offset = globals_size() + 8 * s.live.cells
+            let slot = globals_start() + offset
             let entry = Entry { at: here, slot, key: empty_bytes().put_key(key) }
-            let added = s.added.push_all(jump).push_bytes(at[i], 8)
+            let added = s.added.put_jump(target, offset)
             let live = Live {
-              ..s.live, entries: s.live.entries.put(id, entry), ids: s.live.ids.put(name.digest, id), current: s.live.current.push(key),
+              ..s.live, entries: s.live.entries.put(id, entry), cells: s.live.cells + 1, ids: s.live.ids.put(name.digest, id), current: s.live.current.push(key),
             }
-            Entering { live, reached: s.reached.set(i, here), added, changes: s.changes }
+            Entering { live, reached: s.reached.set(i, here), added, changes: s.changes.push_bytes(slot, 8).push_bytes(at[i], 8) }
           }
         }
       }
@@ -460,11 +470,13 @@ fn live_image(
   let halves = filled(all.placed, all.targets, at, entered.reached)
   let code = halves.code.push_bytes(0, entries_at - end).push_all(entered.added)
   let live = entered.live
+  let changes_at = entries_at + entered.added.byte_count()
   if first {
-    let program = elf_file(processor_of(target), 7, halves.data, code, globals_size())
+    let head = empty_bytes().push_bytes(changes_at, 8).push_bytes(changes.byte_count() / 16, 8)
+    let size = globals_size() + 8 * most_cells()
+    let program = elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
     Image { program, loaded: Some(Loaded { live: Live { ..live, next: 33554432 }, marking: m, names, seen }) }
   } else {
-    let changes_at = entries_at + entered.added.byte_count()
     let slots = match l.run {
       Some(f) => for s in must(names.sigs.lookup(f)).uses with b = empty_bytes() { b.push_bytes(must(ask.services.lookup(s)) + 128, 8) }
       None => empty_bytes()

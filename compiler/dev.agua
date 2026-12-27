@@ -79,7 +79,11 @@ fn compiled(
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)
   reject(built.diags, source)?
   match built.loaded {
-    Some(loaded) => Compiled { program: built.program, loaded, cache: built.kept.or(cache), kept: built.kept, embedded: source.embedded }
+    Some(loaded) => if loaded.live.cells > most_cells() {
+      fail "there is no room for more functions; start `agua dev` again"
+    } else {
+      Compiled { program: built.program, loaded, cache: built.kept.or(cache), kept: built.kept, embedded: source.embedded }
+    }
     None => fail "the program has no `fn main()`"
   }
 }

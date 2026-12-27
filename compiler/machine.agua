@@ -786,14 +786,14 @@ fn globals_start() -> Int { 1073741824 }
 
 // The file is mapped as it is: these headers, the constants, then the code. Constants are never written to. The globals
 // start out as zeros and take no space in the file.
-fn elf_file(processor: Int, access: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
+fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
   let size = elf_size() + data.byte_count() + code.byte_count()
   let entry = image_start() + elf_size() + data.byte_count()
   let ident = empty_bytes().push_bytes(282584257676671, 8).push_bytes(0, 8)
   let kind = ident.push_bytes(2, 2).push_bytes(processor, 2).push_bytes(1, 4).push_bytes(entry, 8).push_bytes(64, 8)
   let head = kind.push_bytes(0, 8).push_bytes(0, 4).push_bytes(64, 2).push_bytes(56, 2).push_bytes(3, 2).push_bytes(0, 6)
-  // Readable and executable, unless `access` also allows writing; readable and writable; and a stack that cannot be executed.
-  let one = elf_segment(head, 1, access, image_start(), size, size, 65536)
+  // Readable and executable; readable and writable; and a stack that cannot be executed.
+  let one = elf_segment(head, 1, 5, image_start(), size, size, 65536)
   let two = elf_segment(one, 1, 6, globals_start(), 0, globals_size, 65536)
   elf_segment(two, 1685382481, 6, 0, 0, 0, 16).push_all(data).push_all(code)
 }

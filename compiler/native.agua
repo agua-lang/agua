@@ -819,7 +819,7 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
   let start = image_start() + elf_size()
   let at = places_from(all, start)
   let out = filled(all, targets, at, at)
-  elf_file(processor_of(target), 5, out.data, out.code, globals_size())
+  elf_file(processor_of(target), out.data, out.code, globals_size())
 }
 fn processor_of(target: Str) -> Int { if target == "linux-arm64" { 183 } else { 62 } }
 fn globals_size() -> Int { 139264 }

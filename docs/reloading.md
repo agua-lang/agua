@@ -71,7 +71,7 @@ If it traps, only the expression ends.
 - **Entries exist only in programs that `agua dev` starts.** The linker adds them. Released programs keep their direct calls
   and pay nothing.
 - **An edit makes a complete new image of the program**, next to the older ones in memory. Images only share the globals and
-  the entries. That keeps the linker simple, and an image of a small program is a few kilobytes.
+  the entries. An entry jumps to an address that is kept next to the globals, so code never has to change. That keeps the linker simple, and an image of a small program is a few kilobytes.
 - **The program loads it itself**, at the next pass of a function that calls itself, or while it waits for input. It needs
   no debugger rights and never writes over code that is running.
 
@@ -100,7 +100,7 @@ not depend on the system. What does is how a program gets new code into memory, 
 
 | | Linux today | macOS | Windows |
 |---|---|---|---|
-| Memory for new code | Maps the image's file, writable and executable at once | Never both at once on Apple silicon: write first, then make it executable | The same, with `VirtualAlloc` and `VirtualProtect` |
+| Memory for new code | Maps the image's file, executable but not writable | Never both at once on Apple silicon: write first, then make it executable | The same, with `VirtualAlloc` and `VirtualProtect` |
 | Before new code runs | Nothing | Clear the instruction cache | Clear the instruction cache |
 | Where code is | At addresses that the linker picks, below 4 GB | The system picks, above 4 GB | The system picks on ARM64, and can on x86-64 |
 | Word that announces an image | A page in a shared file | The same | A named file mapping |
@@ -109,8 +109,7 @@ not depend on the system. What does is how a program gets new code into memory, 
 
 So most of the work is to stop relying on what only Linux allows. That can be done and tested on Linux first:
 
-1. **Keep addresses apart from code.** The address that an entry jumps through is right after the jump, so that page is both
-   writable and executable. Move those addresses to pages of their own. Then no page is ever both.
+1. **Keep addresses apart from code.** Done: no memory of a running program is both writable and executable.
 2. **Let code run at any address.** Code and constants contain full addresses now. Code has to count from where it is, and
    whoever loads an image has to fill in the addresses in its constants. The native backend for macOS needs this too.
 3. **Start and watch programs without a shell.** `Process` gets operations to start a program without waiting for it, to ask
