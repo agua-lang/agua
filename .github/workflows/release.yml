@@ -32,7 +32,7 @@ jobs:
 
   check:
     name: Look for something to release
-    if: github.repository == 'pepicrft/agua' && github.ref == 'refs/heads/main'
+    if: github.repository == 'agua-lang/agua' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -41,11 +41,11 @@ proved      withdraw
 
 ## Try it
 
-Install the latest [release](https://github.com/pepicrft/agua/releases) with [mise](https://mise.jdx.dev). There are
+Install the latest [release](https://github.com/agua-lang/agua/releases) with [mise](https://mise.jdx.dev). There are
 binaries for Linux on x86-64 and ARM64, and for macOS on Apple silicon. Then try an example from this repository:
 
 ```sh
-mise use -g github:pepicrft/agua
+mise use -g github:agua-lang/agua
 agua run examples/bank.agua
 agua test examples/bank.agua
 ```

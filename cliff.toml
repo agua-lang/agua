@@ -17,7 +17,7 @@ body = """
 {%- endfor %}
 {% endfor %}
 {% if version and previous.version %}
-**All changes**: https://github.com/pepicrft/agua/compare/{{ previous.version }}...{{ version }}
+**All changes**: https://github.com/agua-lang/agua/compare/{{ previous.version }}...{{ version }}
 {% endif %}
 """
 trim = true
