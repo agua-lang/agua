@@ -196,6 +196,26 @@ fn title(page: web::Page) -> Str {
 - Only modules that the code mentions are read, so a mistake or a test in any other folder goes unnoticed. A program that
   is one file has no modules.
 
+## Gotas
+
+A gota is a package: a folder of `.agua` files that a program uses as a module. There is no registry yet, so gotas come from
+folders on the same machine. The program lists them in `gotas.txt`, next to its `.agua` files:
+
+```
+# name, folder, and the services it may use
+web ../web needs Clock, Console
+text ../text
+```
+
+- **A gota uses only the services after `needs`.** If any of its functions needs another one, the program does not compile.
+- A gota sees the other gotas in a `gotas.txt` of its own, which the program has to list too. It sees no module of the
+  program, folders inside it are not modules, and it can only `embed` files from its own folder.
+- `agua lock FOLDER` writes the hash of each gota into `gotas.lock`. `agua build` refuses a gota that changed since then or
+  was never locked. The other commands take a gota as it is, so that you can work on it and a program together.
+- `agua test` and `agua prove` leave out the tests and contracts of gotas. Run them on the folder of the gota.
+
+A program that is one file has no gotas.
+
 ## Tests
 
 A test has no access to the outside world, so it must `provide` every service it uses. A test with parameters runs with

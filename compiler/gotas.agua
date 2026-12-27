@@ -1,0 +1,176 @@
+// Gotas, the packages of Agua. For now they come from folders on the same machine.
+//
+// The file `gotas.txt` in the folder of a program lists them, one on each line:
+//
+//   web ../web needs Clock, Console
+//
+// A gota becomes the module of that name. It can use the services after `needs` and no others. `gotas.lock` holds the hash
+// of each gota, and `agua build` refuses one that is different.
+
+struct Grant { name: Str, folder: Str, allowed: List<Str> }
+
+fn read_grants(path: Str, text: Str) -> List<Grant> fails Str {
+  let lines = text.split("\n")
+  for i in 0..lines.len() with all = [] {
+    let line = lines[i].trim()
+    if line == "" || line.starts_with("#") {
+      all
+    } else {
+      let next = read_grant(line) catch { problem => fail "${path}:${i + 1}: ${problem}" }
+      if grant_for(all, next.name) != None { fail "${path}:${i + 1}: `${next.name}` is already there" }
+      all.push(next)
+    }
+  }
+}
+
+fn grant_for(all: List<Grant>, name: Str) -> Option<Grant> {
+  for g in all with found = None { if g.name == name { Some(g) } else { found } }
+}
+
+fn read_grant(line: Str) -> Grant fails Str {
+  let words = for w in line.split(" ") with out = [] { if w == "" { out } else { out.push(w) } }
+  let name = words[0]
+  if words.len() < 2 || words.len() == 3 || words.len() > 3 && words[2] != "needs" {
+    fail "a line is a name, a folder and what it may use, as in `web ../web needs Clock, Console`"
+  }
+  if word_end(name, 0) != name.size() || is_capital(name.byte(0)) || is_digit(name.byte(0)) {
+    fail "`${name}` cannot be the name of a module, which starts with a lowercase letter"
+  }
+  if words[1].starts_with("/") { fail "write the folder from here, as in `../${name}`, so that it works on other machines" }
+  let rest = for i in 3..words.len() with rest = "" { rest ++ words[i] }
+  let allowed = if rest == "" { [] } else { rest.split(",") }
+  for n in allowed {
+    if !host_services().contains(n) { fail "there is no service `${n}`; a gota can need ${host_services().join(", ")}" }
+  }
+  Grant { name, folder: without_slash(words[1]), allowed }
+}
+
+test "a list of gotas" {
+  let some = read_grants("gotas.txt", "# ours\n\nweb  ../web/ needs Clock,Files , Console\ntext lib/text\n")?
+  assert some == [
+    Grant { name: "web", folder: "../web", allowed: ["Clock", "Files", "Console"] },
+    Grant { name: "text", folder: "lib/text", allowed: [] },
+  ]
+  for wrong in ["web", "web ../web needs", "web ../web Clock Files", "Web ../web", "web /web", "web ../web needs Disk", "a b\na c"] {
+    let problem = said(wrong)
+    assert problem.starts_with("gotas.txt:")
+  }
+}
+
+fn said(text: Str) -> Str {
+  let problem = nothing_wrong(text) catch { message => message }
+  problem
+}
+
+fn nothing_wrong(text: Str) -> Str fails Str {
+  let _ = read_grants("gotas.txt", text)?
+  ""
+}
+
+fn grants_of(folder: Str, names: List<Str>) -> List<Grant> needs Files fails Str {
+  if names.contains("gotas.txt") {
+    let path = "${folder}/gotas.txt"
+    read_grants(path, Files.read(path) catch { e => fail "cannot read ${path}: ${explain(e)}" })?
+  } else {
+    []
+  }
+}
+
+fn read_gota(program: Str, g: Grant, all: List<Grant>) -> List<Written> needs Files fails Str {
+  let folder = "${program}/${g.folder}"
+  let names = Files.list(folder) catch { e => fail "cannot read the gota `${g.name}`: ${explain(e)}" }
+  let own = grants_of(folder, names)?
+  let uses = for o in own with uses = [] {
+    if grant_for(all, o.name) == None {
+      fail "the gota `${g.name}` uses the gota `${o.name}`; add a line for `${o.name}` to ${program}/gotas.txt too"
+    }
+    uses.push(o.name)
+  }
+  let list = if names.contains("gotas.txt") {
+    Files.read("${folder}/gotas.txt") catch { e => fail "cannot read ${folder}/gotas.txt: ${explain(e)}" }
+  } else {
+    ""
+  }
+  let gota = Gota { name: g.name, folder, list, allowed: g.allowed, uses }
+  let files = for f in read_folder(folder, names, "${g.name}::")? with out = [] { out.push(Written { ..f, gota: Some(gota) }) }
+  if files.len() == 0 { fail "the gota `${g.name}` has no .agua files in ${folder}" }
+  files
+}
+
+// ---- The lock ----
+
+// The gotas that a program uses.
+fn gotas_in(s: Source) -> List<Gota> {
+  for f in s.files with out = [] {
+    match f.gota {
+      Some(g) => if out.contains(g) { out } else { out.push(g) }
+      None => out
+    }
+  }
+}
+
+// The hash of everything in a gota that can become part of a program. Lock files hold it, so it cannot change.
+fn gota_hash(s: Source, g: Gota) -> Str {
+  let start = "${g.folder}/"
+  let sources = for i in 0..s.files.len() with all = map().put("gotas.txt", g.list) {
+    if s.files[i].gota == Some(g) { all.put(s.files[i].path.slice(start.size(), s.files[i].path.size()), file_text(s, i)) } else { all }
+  }
+  let all = for path in s.embedded.keys() with all = sources {
+    let name = if path.starts_with(start) { path.slice(start.size(), path.size()) } else { "" }
+    if name != "" && stays_inside(name) { all.put(name, must(s.embedded.lookup(path))) } else { all }
+  }
+  let bytes = for name in sort_strs(all.keys()) with b = empty_bytes() {
+    let text = must(all.lookup(name))
+    b.push_bytes(name.size(), 8).push_text(name).push_bytes(text.size(), 8).push_text(text)
+  }
+  for word in sha256(bytes, 0, bytes.byte_count()) with out = "" { out ++ hex(word, 8) }
+}
+
+fn hex(n: Int, digits: Int) -> Str {
+  for i in 0..digits with out = "" {
+    let digit = bit_and(shift_right(n, 4 * (digits - 1 - i)), 15)
+    out ++ "0123456789abcdef".slice(digit, digit + 1)
+  }
+}
+
+test "hexadecimal" { assert hex(48879, 8) == "0000beef" }
+
+fn read_lock(program: Str) -> Str needs Files {
+  let text = Files.read("${program}/gotas.lock") catch { _ => "" }
+  text
+}
+
+fn lock_line(name: Str, hash: Str) -> Str { "${name} sha256-${hash}" }
+
+fn check_lock(path: Str, s: Source) needs Files fails Str {
+  let program = without_slash(path)
+  let gotas = gotas_in(s)
+  if gotas != [] {
+    let lines = read_lock(program).split("\n")
+    for g in gotas {
+      if !lines.contains(lock_line(g.name, gota_hash(s, g))) {
+        let known = for l in lines with known = false { known || l.starts_with("${g.name} ") }
+        let problem = if known { "changed since `agua lock`; look at what changed, then" } else { "is not in ${program}/gotas.lock;" }
+        fail "the gota `${g.name}` ${problem} run `agua lock ${program}`"
+      }
+    }
+  }
+}
+
+// Writes down the gotas as they are now.
+fn lock(path: Str) -> Int needs Console, Files fails Str {
+  let program = without_slash(path)
+  let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
+  let grants = grants_of(program, names)?
+  if grants == [] { fail "${program}/gotas.txt lists no gotas" }
+  let before = read_lock(program).split("\n")
+  let lines = for g in grants with lines = [] {
+    let s = join_files(read_gota(program, g, grants)?, false)
+    let line = lock_line(g.name, gota_hash(s, must(gotas_in(s).get(0))))
+    let known = for l in before with known = false { known || l.starts_with("${g.name} ") }
+    Console.print("${if before.contains(line) { "same   " } else if known { "changed" } else { "new    " }}  ${g.name}")
+    lines.push(line)
+  }
+  Files.write("${program}/gotas.lock", lines.join("\n") ++ "\n") catch { e => fail explain(e) }
+  0
+}

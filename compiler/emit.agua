@@ -448,13 +448,13 @@ fn test_main() -> Str needs Writing {
     let guarded = for t in types.push(f.sig.ret) with found = false { found || is_guarded(p, t) }
     let promises = f.pre != [] || f.post != [] || guarded
     // Without effects or type parameters a function can be called with any input, at any time.
-    if f.sig.span.start < Writing.source().user && promises && f.sig.uses == [] && f.sig.tparams == [] {
+    if is_own(Writing.source(), f.sig.span.start) && promises && f.sig.uses == [] && f.sig.tparams == [] {
       cases.push(contract_case(name, f, types))
     } else {
       cases
     }
   }
-  let cases = for t in p.tests with cases = searched { cases.push(test_case(t)) }
+  let cases = for t in p.tests with cases = searched { if is_own(Writing.source(), t.span.start) { cases.push(test_case(t)) } else { cases } }
   emit_jobs()
   let ints = for n in Writing.ints() with out = [] { out.push("${n}") }
   let texts = Writing.texts()

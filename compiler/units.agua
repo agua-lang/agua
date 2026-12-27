@@ -114,8 +114,13 @@ struct TextMarks { head: Mark, whole: Mark }
 
 fn text_marks(source: Source, item: Item) -> TextMarks {
   let at = extent(item)
-  let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8).push_text(file_at(source, at.start).home)
-  let head = mark_of(start.push_text(source.text.slice(at.start, at.head)))
+  let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8)
+  let file = file_at(source, at.start)
+  let seen = match file.gota {
+    Some(g) => start.put_text("${file.home} ${g.uses}")
+    None => start.push_text(file.home)
+  }
+  let head = mark_of(seen.push_text(source.text.slice(at.start, at.head)))
   TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(at.head, at.end))) }
 }
 

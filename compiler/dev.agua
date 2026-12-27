@@ -7,6 +7,7 @@
 struct Running {
   file: Str, folder: Str, id: Int, target: Str, compiler: Mark, files: List<Written>, good: List<Written>, embedded: Map<Str, Str>, cache: Cache,
   loaded: Loaded, behind: List<Behind>, number: Int, refused: Str,
+  missed: Int, // how many times in a row the files could not be read
 }
 
 // An older version that some functions and layers still run, because their state could not move on yet.
@@ -57,7 +58,7 @@ fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process f
   let id = Process.start(["${folder}/program"] ++ args)
   save("${folder}/pid", empty_bytes().push_text("${id}"))?
   let status = follow(Running {
-    file, folder, id, target, compiler, files, good: files, embedded: done.embedded, cache: done.cache, loaded: done.loaded, behind: [], number: 0, refused: "",
+    file, folder, id, target, compiler, files, good: files, embedded: done.embedded, cache: done.cache, loaded: done.loaded, behind: [], number: 0, refused: "", missed: 0,
   })
   clear(folder)
   status
@@ -71,7 +72,7 @@ struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cac
 fn compiled(
   files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
 ) -> Compiled needs Files fails Str {
-  let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more }) }, true)
+  let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more, gota: None }) }, true)
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)
   reject(built.diags, source)?
@@ -101,8 +102,22 @@ fn follow(s: Running) -> Int needs Clock, Console, Files, Process {
 }
 
 fn look_for_edits(s: Running) -> Running needs Console, Files {
-  // A file can be missing for a moment while an editor saves it.
-  let files = read_files(s.file) catch { _ => s.files }
+  let next = read_again(s) catch { message => {
+    // A file can be missing for a moment while an editor saves it.
+    if s.missed == 50 { refuse(s, message) } else { Running { ..s, missed: s.missed + 1 } }
+  } }
+  next
+}
+
+fn read_again(s: Running) -> Running needs Console, Files fails Str { compared(s, read_files(s.file)?) }
+
+fn refuse(s: Running, message: Str) -> Running needs Console {
+  if message != s.refused { Console.print_error("refused    the old code keeps running\n${message}") }
+  Running { ..s, refused: message }
+}
+
+fn compared(before: Running, files: List<Written>) -> Running needs Console, Files {
+  let s = Running { ..before, missed: 0, refused: if before.missed == 50 { "" } else { before.refused } }
   let same = for path in s.embedded.keys() with same = files == s.files {
     let text = Files.read(path) catch { _ => "" }
     same && s.embedded.lookup(path) == Some(text)
@@ -111,10 +126,7 @@ fn look_for_edits(s: Running) -> Running needs Console, Files {
     s
   } else {
     let seen = Running { ..s, files }
-    let next = reload(seen) catch { message => {
-      if message != s.refused { Console.print_error("refused    the old code keeps running\n${message}") }
-      Running { ..seen, refused: message }
-    } }
+    let next = reload(seen) catch { message => refuse(seen, message) }
     next
   }
 }

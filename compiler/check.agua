@@ -13,7 +13,8 @@ struct Names {
   user: Int, // where the prelude and the runtime start, as in `Source`
   runtime: Int,
   home: Str, // the module of what is being checked, as in `File`
-  has_modules: Bool, // or `pub`, and otherwise the three below stay empty
+  has_modules: Bool, // or `pub`, and otherwise what follows stay empty
+  gota: Option<Gota>, // the gota of what is being checked
   sees_all: Bool, // for code that `agua` writes itself, such as an expression for `agua eval`
   modules: Map<Str, Bool>,
   // What the files of a program declare, by its kind and full name, and whether other modules can use it.
@@ -126,7 +127,7 @@ enum Declaring { Declared(Names), Broken(Diag) }
 fn declare_all(items: List<Item>, source: Source) -> Declaring {
   let empty = Names {
     types: map(), variants: map(), sigs: map(), services: map(), layers: map(), user: source.user, runtime: source.runtime,
-    home: "", has_modules: false, sees_all: false, modules: map(), marked: map(),
+    home: "", has_modules: false, gota: None, sees_all: false, modules: map(), marked: map(),
   }
   let declared = declare(items, source, with_marks(items, source, empty)) catch { d => Broken(d) }
   declared
@@ -217,7 +218,7 @@ fn declare(items: List<Item>, source: Source, empty: Names) -> Declaring fails D
 fn names_at(names: Names, source: Source, item: Item) -> Names {
   if names.has_modules {
     let file = file_at(source, extent(item).start)
-    Names { ..names, home: file.home, sees_all: file.path == "(agua)" }
+    Names { ..names, home: file.home, gota: file.gota, sees_all: file.path == "(agua)" }
   } else {
     names
   }
@@ -265,8 +266,15 @@ fn is_open(item: Item) -> Bool {
 // around it. `kind` is "fn", "type", "variant", "service" or "layer".
 fn meant(names: Names, kind: Str, name: Str, at: Span) -> Str fails Diag {
   let home = home_of(name)
+  let unlisted = match names.gota {
+    Some(g) => home != "" && home != names.home && !g.uses.contains(home.slice(0, home.size() - 2))
+    None => false
+  }
   if home == "" && !names.has_modules {
     name
+  } else if unlisted {
+    let help = "a gota only knows the gotas in its own `gotas.txt`; folders inside it are not modules"
+    fail oops_help("unknown_module", at, "the gota `${must(names.gota).name}` does not list `${home.slice(0, home.size() - 2)}`", help)
   } else if home != "" && !names.modules.has(home) {
     let folder = home.slice(0, home.size() - 2)
     let help = "a module is a folder with `.agua` files inside the folder of the program, and `agua` gets that folder and not a file"
@@ -291,6 +299,7 @@ fn check_module_item(item: Item, names: Names) fails Diag {
   match item {
     FuncItem(f) => {
       check_new(names, "fn", f.name, f.span, names.sigs.has(bare(f.name)) || bare(f.name) == "trap")?
+      check_allowed(names, f)?
       if f.open { check_open_sig(names, f.name, f.span, must(names.sigs.lookup(f.name)))? }
     }
     StructItem(n, _, _, _) => check_open_type(names, n)?
@@ -310,6 +319,19 @@ fn check_module_item(item: Item, names: Names) fails Diag {
       }
     }
     TestItem(_, _, _) => ()
+  }
+}
+
+// A gota reaches the outside world only through services that the program allows.
+fn check_allowed(names: Names, f: Func) fails Diag {
+  match names.gota {
+    Some(g) => for s in must(names.sigs.lookup(f.name)).uses {
+      if home_of(s) == "" && !g.allowed.contains(s) {
+        let help = "if you trust it with that, add `${s}` to what `${g.name}` needs in `gotas.txt`"
+        fail oops_help("gota_needs", f.span, "the gota `${g.name}` needs `${s}`, which the program does not allow", help)
+      }
+    }
+    None => ()
   }
 }
 

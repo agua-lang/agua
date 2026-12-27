@@ -71,6 +71,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
 | `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
 | `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-arm64` or `wasm` |
+| `agua lock FOLDER` | Accepts the [gotas](docs/language.md#gotas) of a program as they are now |
 | `agua build FILE --worker` | Writes a folder with a Cloudflare Worker that serves the program |
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 | `agua version` | Prints which release this is, or `dev` |

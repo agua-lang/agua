@@ -15,6 +15,7 @@ fn usage() -> Str {
     "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64, windows-x64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
     "  agua emit  [--test] FILE        print the C a program becomes",
+    "  agua lock  FOLDER               accept the gotas in FOLDER/gotas.txt as they are now",
     "  agua version                    print which release this is",
     "",
     "FILE is one .agua file, or a folder whose .agua files make up one program.",
@@ -59,11 +60,13 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
     0
   } else if verb == "run" && args.len() >= 2 {
     let rest = for i in 2..args.len() with rest = [] { rest.push(args[i]) }
-    run_program(to_program(file, Process.platform())?, rest)?
+    run_program(to_program(file, Process.platform(), false)?, rest)?
   } else if verb == "dev" && args.len() >= 2 {
     dev(file, for i in 2..args.len() with rest = [] { rest.push(args[i]) })?
   } else if verb == "eval" && args.len() == 3 {
     ask_running(file, args[2])?
+  } else if verb == "lock" && args.len() == 2 {
+    lock(file)?
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" && args.len() == 2 {
@@ -125,9 +128,9 @@ fn web_text() -> Str { embed "../runtime/web.agua" }
 fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
 
-struct Written { path: Str, home: Str, text: Str }
+struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
-// The files of a program: one file, or every `.agua` file in a folder, then those of the modules it uses.
+// The files of a program: one file, or every `.agua` file in a folder, then those of the modules and gotas it uses.
 fn read_files(path: Str) -> List<Written> needs Files fails Str {
   if path.ends_with(".agua") {
     [read_file(path, "")?]
@@ -138,13 +141,17 @@ fn read_files(path: Str) -> List<Written> needs Files fails Str {
     if own.len() == 0 { fail "${path} has no .agua files" }
     // Listing a folder does not say what in it is a folder too.
     let others = for n in names with others = [] { if word_end(n, 0) == n.size() { others.push(n) } else { others } }
-    if others == [] { own } else { with_modules(folder, others, own, 0)? }
+    let grants = grants_of(folder, names)?
+    for g in grants {
+      if others.contains(g.name) { fail "${folder}/gotas.txt lists `${g.name}`, but the folder ${folder}/${g.name} is that module" }
+    }
+    if others == [] && grants == [] { own } else { with_modules(folder, others, grants, own, 0)? }
   }
 }
 
 fn read_file(path: Str, home: Str) -> Written needs Files fails Str {
   let text = Files.read(path) catch { e => fail "cannot read ${path}: ${explain(e)}" }
-  Written { path, home, text }
+  Written { path, home, text, gota: None }
 }
 
 fn read_folder(folder: Str, names: List<Str>, home: Str) -> List<Written> needs Files fails Str {
@@ -152,20 +159,30 @@ fn read_folder(folder: Str, names: List<Str>, home: Str) -> List<Written> needs 
 }
 
 // Adds the modules that the files from `i` on mention. A folder that no code mentions is not part of the program.
-fn with_modules(folder: Str, others: List<Str>, files: List<Written>, i: Int) -> List<Written> needs Files fails Str {
+fn with_modules(
+  folder: Str, others: List<Str>, grants: List<Grant>, files: List<Written>, i: Int,
+) -> List<Written> needs Files fails Str {
   if i == files.len() {
     files
   } else {
     let all = for name in modules_in(files[i].text, 0, []) with all = files {
-      let known = for f in all with known = !others.contains(name) { known || f.home == "${name}::" }
-      if known {
+      // A gota does not see the modules of the program.
+      let hidden = match files[i].gota {
+        Some(g) => !g.uses.contains(name)
+        None => false
+      }
+      let known = for f in all with known = hidden { known || f.home == "${name}::" }
+      let grant = grant_for(grants, name)
+      if known || grant == None && !others.contains(name) {
         all
+      } else if grant != None {
+        all ++ read_gota(folder, must(grant), grants)?
       } else {
         let names = Files.list("${folder}/${name}") catch { _ => [] }
         all ++ read_folder("${folder}/${name}", names, "${name}::")?
       }
     }
-    with_modules(folder, others, all, i + 1)?
+    with_modules(folder, others, grants, all, i + 1)?
   }
 }
 
@@ -191,7 +208,7 @@ fn load(path: Str, native: Bool) -> Source needs Files fails Str { join_files(re
 fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [], embedded: map() }
   let user = for f in all with s = empty {
-    Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size(), home: f.home }), text: s.text ++ f.text ++ "\n" }
+    Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size(), home: f.home, gota: f.gota }), text: s.text ++ f.text ++ "\n" }
   }
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
@@ -267,20 +284,28 @@ fn cache_folder() -> Option<Str> needs Process {
   if folder == "" { None } else { Some(folder) }
 }
 
-fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
+// A program that is `locked` only takes gotas that are the ones in its lock file.
+fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process fails Str {
   let files = if target == "worker" { with_server(path, read_files(path)?)? } else { read_files(path)? }
   // The compiler's own bytes say which compiler this is. Without them, or a place to keep it, there is no cache.
   let itself = Files.read_bytes(Process.program()) catch { _ => empty_bytes() }
   let compiler = Mark { a: itself.digest(1), b: itself.byte_count() }
   let slot = if compiler.b == 0 { "" } else { cache_file(path, target).or("") }
-  let given = for f in files with b = empty_bytes().put_mark(compiler).put_text(target) {
-    b.put_text(f.path).put_mark(mark_of(empty_bytes().push_text(f.text)))
+  let has_gotas = for f in files with found = false { found || f.gota != None }
+  let start = empty_bytes().put_mark(compiler).put_text(target)
+  let given = for f in files with b = if locked && has_gotas { start.put_text(read_lock(without_slash(path))) } else { start } {
+    let limits = match f.gota {
+      Some(g) => b.put_text("${g}")
+      None => b
+    }
+    limits.put_text(f.path).put_mark(mark_of(empty_bytes().push_text(f.text)))
   }
   let key = mark_of(given)
   match finished(slot, key) {
     Some(program) => program
     None => {
       let source = join_files(files, true)
+      if locked { check_lock(path, source)? }
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
       let processor = if target == "worker" { "wasm" } else { target }
@@ -331,7 +356,7 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
         "  Files.write(\"response\", server_answer(answer))?",
         "}",
       ].join("\n")
-      files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n" })
+      files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n", gota: None })
     }
     None => fail "${path} has no `fn respond(request: Request) -> Response`"
   }
@@ -339,7 +364,7 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
 
 // A folder that Cloudflare's tools deploy. Its settings are the author's, so they are only written once.
 fn write_worker(file: Str, out: Str) needs Files, Process fails Str {
-  let program = to_program(file, "worker")?
+  let program = to_program(file, "worker", true)?
   save("${out}/program.wasm", program)?
   save("${out}/worker.js", empty_bytes().push_text(worker_text()))?
   let settings = "${out}/wrangler.jsonc"
@@ -353,7 +378,7 @@ fn write_worker(file: Str, out: Str) needs Files, Process fails Str {
 }
 
 fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str {
-  Files.write_program(out, to_program(file, target)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
+  Files.write_program(out, to_program(file, target, true)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
 fn search(file: Str, runs: Str) -> Int needs Files, Process fails Str {
@@ -408,6 +433,7 @@ fn build(file: Str, out: Str, target: Option<Str>) -> Int needs Files, Process f
   if native_targets().contains(direct) {
     write_native(file, out, direct)?
   } else {
+    check_lock(file, load(file, false)?)?
     let c = to_c(file, false)?
     let folder = Process.temp_dir()
     let result = built(c, small("-O2"), folder, out)

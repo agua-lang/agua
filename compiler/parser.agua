@@ -828,8 +828,11 @@ fn folder_of(path: Str, i: Int) -> Str {
   if i == 0 { "" } else if path.byte(i - 1) == 47 { path.slice(0, i) } else { folder_of(path, i - 1) }
 }
 
+fn stays_inside(name: Str) -> Bool { !name.split("/").contains("..") && name.find_text("\\", 0) == None }
+
 // Replaces `embed "name"` by the text of that file, which sits next to the program's.
-fn embed_files(toks: List<Token>, folder: Str, embedded: Map<Str, Str>) -> List<Token> fails Diag {
+fn embed_files(toks: List<Token>, file: File, embedded: Map<Str, Str>) -> List<Token> fails Diag {
+  let folder = folder_of(file.path, file.path.size())
   for t in toks with out = [] {
     let before = if out == [] { t } else { out[out.len() - 1] }
     match t.tok {
@@ -840,6 +843,9 @@ fn embed_files(toks: List<Token>, folder: Str, embedded: Map<Str, Str>) -> List<
           let name = match plain(parts) {
             Some(name) => name
             None => fail oops("cannot_embed", t.span, "`embed` takes the name of a file")
+          }
+          if file.gota != None && !stays_inside(name) {
+            fail oops("cannot_embed", t.span, "a gota can only embed files from its own folder")
           }
           let text = match embedded.lookup(folder ++ name) {
             Some(text) => text
@@ -905,7 +911,7 @@ fn at_home(items: List<Item>, home: Str) -> List<Item> {
 
 fn parse_text(text: Str, start: Int, s: Source) -> Parsed fails Diag {
   let file = file_at(s, start)
-  let toks = embed_files(lex(text, start)?, folder_of(file.path, file.path.size()), s.embedded)?
+  let toks = embed_files(lex(text, start)?, file, s.embedded)?
   Items(at_home(parse(text, start, toks)?, file.home))
 }
 

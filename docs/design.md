@@ -112,6 +112,15 @@ one order, and a module cannot give a built-in name another meaning.
 **Private is the default.** Whatever other modules can use is a promise to them, and `pub` marks the few lines where a change
 can break someone else's code.
 
+## Why a gota cannot do more than the program allows
+
+Every effect is in a signature, so the compiler compares the signatures of a gota with the line in `gotas.txt`. Nothing has
+to be watched while the program runs. This only holds if there is no way around a signature. So a program cannot call the
+functions of the runtime, which reach the system without saying so, and a gota cannot `embed` a file from outside its folder,
+which would read it while compiling.
+
+What remains is what the program allowed: a gota with `Files` can use every file.
+
 ## What is missing
 
 - Functions as values, which `map` and `filter` need

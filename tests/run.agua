@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + modules(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -283,6 +283,54 @@ fn modules(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ran = agua(under, ["run", folder])?
     let ok = if v.output.starts_with("error") { ran.status == 2 && ran.output.starts_with(v.output) } else { ran == Ran { status: 0, output: v.output } }
     failed + verdict("modules: ${v.web.split("\n").join(" ")}", ok, ran)
+  }
+}
+
+// Commands on a program that uses the gotas `web` and `text`, each after one more edit.
+struct Use { file: Str, text: Str, args: List<Str>, output: Str }
+
+fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/gotas"
+  let app = "${folder}/app"
+  let _ = Process.run(["mkdir", "-p", "${app}/store", "${folder}/web", "${folder}/text"])
+  Files.write("${app}/store/store.agua", "pub fn all() -> Int { 1 }")?
+  Files.write("${folder}/secret.txt", "secret")?
+  Files.write("${folder}/web/head.html", "<h1>")?
+  Files.write("${folder}/web/gotas.txt", "text ../text")?
+  Files.write("${folder}/text/text.agua", "pub fn up(s: Str) -> Str { \"^\${s}\" }")?
+  let main = "fn name() -> Str { \"app\" }\nfn main() needs Console, Clock { Console.print(\"\${web::page(name())} \${web::old()}\") }"
+  Files.write("${app}/main.agua", "${main}\ntest \"own\" { assert name() == \"app\" }")?
+  let page = "pub fn page(s: Str) -> Str { text::up(embed \"head.html\") ++ s }\npub fn old() -> Bool needs Clock { Clock.now_ms() > 0 }\ntest \"wrong\" { assert false }\n"
+  Files.write("${folder}/web/web.agua", page)?
+  let list = "web ../web needs Clock\ntext ../text\n"
+  let run = ["run", app]
+  let build = ["build", app, "-o", "${folder}/program"]
+  let prints = "^<h1>app true\n"
+  let all = [
+    Use { file: "app/gotas.txt", text: list, args: run, output: prints },
+    Use { file: "app/gotas.txt", text: "web ../web\ntext ../text\n", args: run, output: "error[gota_needs]" },
+    Use { file: "app/gotas.txt", text: "web ../web needs Clock\n", args: run, output: "the gota `web` uses the gota `text`" },
+    Use { file: "app/gotas.txt", text: list, args: build, output: "the gota `web` is not in" },
+    Use { file: "app/gotas.txt", text: list, args: ["lock", app], output: "new      web\nnew      text\n" },
+    Use { file: "app/gotas.txt", text: list, args: build, output: "" },
+    Use { file: "web/head.html", text: "<h2>", args: build, output: "the gota `web` changed" },
+    Use { file: "web/head.html", text: "<h1>", args: build, output: "" },
+    // Its own test fails, but this is about the program.
+    Use { file: "web/web.agua", text: page, args: ["test", app], output: "ok    own\n\n1 passed, 0 failed\n" },
+    Use { file: "web/web.agua", text: "${page}fn f() needs Files { Files.remove(\"\") catch { _ => () } }", args: run, output: "error[gota_needs]" },
+    Use { file: "web/web.agua", text: "${page}fn f() -> Int { store::all() }", args: run, output: "error[unknown_module]" },
+    Use { file: "web/web.agua", text: "${page}fn f() -> Str { name() }", args: run, output: "error[private_name]" },
+    Use { file: "web/web.agua", text: "${page}fn f() -> Str { embed \"../secret.txt\" }", args: run, output: "error[cannot_embed]" },
+    Use { file: "web/web.agua", text: "${page}fn f() -> Int { rt_syscall(0, 0, 0, 0, 0, 0, 0) }", args: run, output: "error[unknown_name]" },
+    Use { file: "web/web.agua", text: page, args: run, output: prints },
+    Use { file: "web/gotas.txt", text: "", args: run, output: "error[unknown_module]" },
+  ]
+  for u in all with failed = 0 {
+    Files.write("${folder}/${u.file}", u.text)?
+    let ran = agua(under, u.args)?
+    let fine = u.output == "" || u.output.ends_with("\n")
+    let ok = if fine { ran == Ran { status: 0, output: u.output } } else { ran.status == 2 && ran.output.starts_with(u.output) }
+    failed + verdict("gotas: ${u.args[0]} with ${u.file} as ${u.text.split("\n").join(" ")}", ok, ran)
   }
 }
 

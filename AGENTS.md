@@ -49,7 +49,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 ## Working here
 
 - `compiler/` is the compiler, in the order the files run: `source`, `lexer`, `parser`, `check` (which produces the
-  typed tree in `tree`) and `lastuse`. `prove` and `solve` prove contracts on the typed tree. `units` splits a program
+  typed tree in `tree`) and `lastuse`. `gotas` reads packages and locks them. `prove` and `solve` prove contracts on the typed tree. `units` splits a program
   into units, looks them up in the cache and compiles the rest in parallel. For that, `native` and `values` write machine
   code through the layers in `machine`, and link it (`macho` for macOS, `pe` for Windows, `wasm` for WebAssembly, with its layer), while `emit` writes C. `live` makes the images
   that `dev` loads into a running program. `main` is the command line.

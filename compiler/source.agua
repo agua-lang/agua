@@ -6,7 +6,11 @@ struct Span { start: Int, end: Int } where start <= end
 struct Diag { code: Str, msg: Str, span: Span, help: Option<Str> }
 
 // `home` is the module that the file belongs to, with its `::`, or empty for the program itself.
-struct File { path: Str, start: Int, home: Str }
+struct File { path: Str, start: Int, home: Str, gota: Option<Gota> }
+
+// What a program lets a gota do. `allowed` are the services it may use, `uses` the other gotas it knows, and `list` the text
+// of its own `gotas.txt`.
+struct Gota { name: Str, folder: Str, list: Str, allowed: List<Str>, uses: List<Str> }
 
 // All the text of a program: its files, then the prelude.
 struct Source {
@@ -33,9 +37,12 @@ fn home_of(name: Str) -> Str {
 fn bare(name: Str) -> Str { name.slice(home_of(name).size(), name.size()) }
 
 fn file_at(s: Source, at: Int) -> File {
-  let nowhere = File { path: "", start: 0, home: "" }
+  let nowhere = File { path: "", start: 0, home: "", gota: None }
   if at >= s.user { nowhere } else { for f in s.files with found = nowhere { if f.start <= at { f } else { found } } }
 }
+
+// Whether the program itself has this, and not a gota or the prelude. Gotas are tested and proved on their own.
+fn is_own(s: Source, at: Int) -> Bool { at < s.user && file_at(s, at).gota == None }
 
 struct Place { path: Str, line: Int, column: Int }
 
@@ -140,7 +147,7 @@ test "sorting" {
 
 test "a position names its file, line and column" {
   let text = "one\ntwo\nthrée x\n"
-  let files = [File { path: "a", start: 0, home: "" }, File { path: "b", start: 4, home: "web::" }]
+  let files = [File { path: "a", start: 0, home: "", gota: None }, File { path: "b", start: 4, home: "web::", gota: None }]
   let source = Source { files, user: text.size(), runtime: text.size(), text, lines: line_starts(text, 0, [0]), embedded: map() }
   assert place(source, 1) == Place { path: "a", line: 1, column: 2 }
   assert place(source, 15) == Place { path: "b", line: 2, column: 7 }

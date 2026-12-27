@@ -416,7 +416,7 @@ fn cases_of(items: List<Item>, names: Names, source: Source) -> List<Item> {
         let sig = must(names.sigs.lookup(f.name))
         let guarded = for t in types_of(sig.params).push(sig.ret) with found = false { found || has_where(names, t) }
         let promises = f.pre != [] || f.post != [] || guarded
-        let alone = sig.uses == [] && sig.tparams == [] && f.span.start < source.user
+        let alone = sig.uses == [] && sig.tparams == [] && is_own(source, f.span.start)
         if promises && alone { out.push(item) } else { out }
       }
       _ => out
@@ -424,7 +424,7 @@ fn cases_of(items: List<Item>, names: Names, source: Source) -> List<Item> {
   }
   for item in items with out = functions {
     match item {
-      TestItem(_, _, _) => out.push(item)
+      TestItem(n, _, _) => if is_own(source, n.span.start) { out.push(item) } else { out }
       _ => out
     }
   }
