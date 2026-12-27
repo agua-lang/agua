@@ -25,6 +25,8 @@ enum Key {
   PathsKey, // the program's files, for messages
   PlaceKey, // the line where the referring piece starts, times 1024
   ServiceKey(Str), // where the globals hold the layer that implements it now
+  CaseKey(Int, Bool), // runs one of the tests, or only checks its `requires`
+  TestsKey, // everything the search for counterexamples starts from
 }
 
 // `width` is 0 for a jump, which counts from its own end, or the size of the address in bytes. ARM64 splits addresses
@@ -58,6 +60,8 @@ service Machine {
   fn enter_program(globals: Int, limit: Int)
   // Starts a function. With `overflow`, it jumps there when the stack is used up.
   fn open_frame(overflow: Option<Key>)
+  // Counts down the steps that a test may still take, and jumps there when none are left.
+  fn count_step(stop: Key)
   // Sets the frame size of the function being written, in words.
   fn close_frame(words: Int)
   fn leave_frame()
@@ -119,6 +123,9 @@ service Machine {
   fn release_routine(free: Key)
   fn finished() -> Piece
 }
+
+// The global that holds how many steps a test may still take.
+fn steps_global() -> Int { 126 }
 
 // ---- x86-64 ----
 
@@ -216,6 +223,11 @@ layer X64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, fra
       }
       None => ()
     }
+  }
+  fn count_step(stop: Key) {
+    // dec qword [r15 + ..]; js ..
+    become code = x_mem(code, 255, 1, 1, 15, 8 * steps_global()).push_bytes(34831, 2).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: stop, add: 0, width: 0 })
   }
   fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
   fn leave_frame() { become code = code.push_bytes(50121, 2) }
@@ -553,6 +565,13 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
       }
       None => ()
     }
+  }
+  fn count_step(stop: Key) {
+    // ldr x16, [x28, ..]; subs x16, x16, 1; str x16, [x28, ..]; b.pl +8; b ..
+    let counted = a_mem(a_word(a_mem(code, true, 16, 28, 8 * steps_global()), 4043310608), false, 16, 28, 8 * steps_global())
+    become code = a_word(counted, 1409286213)
+    become refs = refs.push(Ref { at: code.byte_count(), to: stop, add: 0, width: -1 })
+    become code = a_word(code, 335544320)
   }
   fn close_frame(words: Int) {
     let size = (words + 1) / 2 * 16

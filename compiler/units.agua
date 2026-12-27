@@ -103,15 +103,15 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
   TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(at.head, at.end))) }
 }
 
-// The layers that an item provides. What only tests provide is not part of a built program.
-fn provided_by(source: Source, item: Item) -> List<Str> {
-  let parts = match item {
-    FuncItem(_) => {
-      let at = extent(item)
-      source.text.slice(at.start, at.end).split("provide ")
-    }
-    _ => []
+// The layers that an item provides. What only tests provide is not part of a program that does not test.
+fn provided_by(source: Source, item: Item, testing: Bool) -> List<Str> {
+  let counts = match item {
+    FuncItem(_) => true
+    TestItem(_, _, _) => testing
+    _ => false
   }
+  let at = extent(item)
+  let parts = if counts { source.text.slice(at.start, at.end).split("provide ") } else { [] }
   for i in 1..parts.len() with out = [] { out.push(parts[i].slice(0, word_end(parts[i], 0))) }
 }
 
@@ -223,6 +223,8 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
     PathsKey => b.push_bytes(13, 1)
     PlaceKey => b.push_bytes(14, 1)
     ServiceKey(name) => b.push_bytes(15, 1).put_text(name)
+    CaseKey(i, asking) => b.push_bytes(16, 1).push_bytes(i, 4).push_bytes(if asking { 1 } else { 0 }, 1)
+    TestsKey => b.push_bytes(17, 1)
   }
 }
 
@@ -350,7 +352,12 @@ fn read_key() -> Key needs Reading {
     12 => HostOpsKey(Reading.text())
     13 => PathsKey
     14 => PlaceKey
-    _ => ServiceKey(Reading.text())
+    15 => ServiceKey(Reading.text())
+    16 => {
+      let i = Reading.number(4)
+      CaseKey(i, Reading.number(1) == 1)
+    }
+    _ => TestsKey
   }
 }
 
@@ -502,7 +509,11 @@ fn asked_name(key: Key) -> Str {
 
 // Compiles a piece that something asked for.
 fn asked(w: Whole, key: Key) -> Bytes {
-  let typed = match w.items.lookup(asked_name(key)) {
+  let item = match key {
+    CaseKey(i, _) => w.cases.or([]).get(i)
+    _ => w.items.lookup(asked_name(key))
+  }
+  let typed = match item {
     Some(item) => check_alone(w.names, w.source, item)
     None => Settled
   }
@@ -555,6 +566,12 @@ fn is_compiled(item: Item) -> Bool {
   }
 }
 
+// The runtime functions that work differently in a program that tests. Its loops stay in one process, since the search
+// goes back to its start from anywhere.
+fn test_items(items: Map<Str, Item>) -> Map<Str, Item> {
+  items.put("rt_stop", must(items.lookup("rt_test_stop"))).put("rt_cores", must(items.lookup("rt_one_core")))
+}
+
 fn by_name(items: List<Item>) -> Map<Str, Item> {
   for item in items with out = map() {
     match item {
@@ -565,13 +582,14 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
   }
 }
 
-// `compiler` stands for the compiler itself, since any change to it can change every unit.
+// `compiler` stands for the compiler itself, since any change to it can change every unit. With `testing`, the program
+// searches for counterexamples instead of running `main`; nothing of that is ever in a cache.
 fn build_program(
-  items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache, live: Option<Wanted>,
+  items: List<Item>, source: Source, target: Str, compiler: Mark, cache: Cache, live: Option<Wanted>, testing: Bool,
 ) -> Built {
   match declare_all(items) {
     Broken(d) => not_built(unread_first(items, source, [d]))
-    Declared(declared) => build_declared(items, declared, source, target, compiler, cache, live)
+    Declared(declared) => build_declared(items, declared, source, target, compiler, cache, live, testing)
   }
 }
 
@@ -579,7 +597,7 @@ struct Results { units: List<Kept>, wrong: Map<Int, Diag> }
 
 fn build_declared(
   items: List<Item>, declared: Names, source: Source, target: Str, compiler: Mark, cache: Cache,
-  live: Option<Wanted>,
+  live: Option<Wanted>, testing: Bool,
 ) -> Built {
   let wheres = check_wheres(items, declared, source)
   let names = wheres.names
@@ -598,7 +616,7 @@ fn build_declared(
   let heads = mark_of(for t in texts with b = wanted { b.put_mark(t.head) })
   let steady = cache.heads == heads && cache.items.len() == n
   let provides = for i in 0..n with out = [] {
-    out.push(if steady && cache.items[i].whole == texts[i].whole { cache.items[i].provides } else { provided_by(source, items[i]) })
+    out.push(if steady && cache.items[i].whole == texts[i].whole { cache.items[i].provides } else { provided_by(source, items[i], testing) })
   }
   let layered = if live == None {
     layered_by(provides, names)
@@ -607,7 +625,10 @@ fn build_declared(
     for name in host_services() with all = layered_by(provides, names) { all.put(name, true) }
   }
   let base = mark_of(for name in sort_strs(layered.keys()) with b = given { b.put_text(name) })
-  let w = Whole { target, live: live != None, names, items: if live == None { by_name(items) } else { live_items(by_name(items)) }, source, layered }
+  let named = by_name(items)
+  let changed = if live != None { live_items(named) } else if testing { test_items(named) } else { named }
+  let cases = if testing { Some(cases_of(items, names, source)) } else { None }
+  let w = Whole { target, live: live != None, names, items: changed, source, layered, cases }
 
   let alike = steady && cache.base == base
   let shape = mark_of(for t in texts with b = given.put_mark(files) { b.put_mark(t.head) })
@@ -635,7 +656,7 @@ fn build_declared(
       Wrong(d) => Results { ..s, wrong: s.wrong.put(i, d) }
     }
   }
-  if results.wrong.keys() != [] || !names.sigs.has("main") {
+  if results.wrong.keys() != [] || !testing && !names.sigs.has("main") {
     let wrong = for i in 0..items.len() with out = [] { out ++ listed(results.wrong.lookup(i)) }
     not_built(unread_first(items, source, wrong))
   } else {
@@ -855,7 +876,8 @@ fn place_piece(g: Gathered, w: Whole, services: Map<Str, Int>, i: Int) -> Gather
       }
     }
   }
-  let is_code = g.names[i].data.byte_at(g.names[i].at) < 7
+  let kind = g.names[i].data.byte_at(g.names[i].at)
+  let is_code = kind < 7 || kind == 16
   let one = placed_at(w, u, Position { unit: found.unit, piece: found.piece, targets: first, is_code, here: next.here })
   Gathered { ..g, ids: next.ids, names: next.names, placed: g.placed.push(one), targets: next.targets }
 }
@@ -963,7 +985,7 @@ test "names survive being written and read" {
   let keys = [
     FuncKeyOf("f", [TyInt, t]), PreKey("g", []), WhereKey(t), LayerOpKey("L", 3), HostOpKey("H", 300), EntryKey, ReleaseKey,
     TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
-    ServiceKey("Log"),
+    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey,
   ]
   for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
 }

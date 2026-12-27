@@ -6,8 +6,11 @@
 
 // What every piece may read. `layered` holds the services that some layer in the program provides; operations of the
 // others go straight to the runtime. `items` holds the functions and layers. `live` says that the program can load new code
-// while it runs.
-struct Whole { target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool> }
+// while it runs. `cases` is what to test, if the program is one that tests.
+struct Whole {
+  target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool>,
+  cases: Option<List<Item>>,
+}
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
 
@@ -234,6 +237,11 @@ fn failure_exit() -> Int needs Gen, Machine {
 
 // ---- Pieces ----
 
+// A test ends after a number of steps, not after some time, so that it always ends in the same way.
+fn count_step() needs Gen, Machine {
+  if Gen.whole().cases != None && !Gen.is_raw() { Machine.count_step(raw("rt_test_too_long")) }
+}
+
 fn write_frame() needs Gen, Machine {
   Machine.close_frame(Gen.deepest() + Gen.extra())
 }
@@ -307,6 +315,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
     Machine.place_label(top)
+    count_step()
     let ret = known_type(f.sig.ret)
     value(f.body, true)
     if f.post != [] {
@@ -387,6 +396,191 @@ fn write_where(w: Whole, t: Ty) needs Machine {
     }
     _ => trap("only named types have a `where`")
   }
+}
+
+// ---- Tests ----
+
+// What the search can check: functions that promise something, then tests. A function without effects or type parameters
+// can be called with any input, at any time.
+fn cases_of(items: List<Item>, names: Names, source: Source) -> List<Item> {
+  let functions = for item in items with out = [] {
+    match item {
+      FuncItem(f) => {
+        let sig = must(names.sigs.lookup(f.name))
+        let guarded = for t in types_of(sig.params).push(sig.ret) with found = false { found || has_where(names, t) }
+        let promises = f.pre != [] || f.post != [] || guarded
+        let alone = sig.uses == [] && sig.tparams == [] && f.span.start < source.user
+        if promises && alone { out.push(item) } else { out }
+      }
+      _ => out
+    }
+  }
+  for item in items with out = functions {
+    match item {
+      TestItem(_, _, _) => out.push(item)
+      _ => out
+    }
+  }
+}
+
+fn has_where(names: Names, t: Ty) -> Bool {
+  match t {
+    TyNamed(n, _) => must(names.types.lookup(n)).invariant != None
+    _ => false
+  }
+}
+
+// Loads the arguments of a call from the list of values whose address is in a slot.
+fn load_arguments(n: Int, from: Int) needs Gen, Machine {
+  for i in 8..n {
+    Machine.load_slot(0, from)
+    Machine.load_at(0, 0, 8 * i)
+    Machine.store_extra(i - 8, 0)
+  }
+  Gen.need_extra(n - 8)
+  for i in 0..(if n < 8 { n } else { 8 }) {
+    Machine.load_slot(i, from)
+    Machine.load_at(i, i, 8 * i)
+  }
+}
+
+// Calls a function with the values at the address in register 0, which keep their owners. Returns 0 when it returned a
+// failure, and otherwise 1. With `asking`, it only says whether the values meet the function's `requires`.
+fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machine {
+  let types = types_of(f.sig.params)
+  let g = generator(w, map(), None, f.sig.span.start, false, f.vars)
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
+    Machine.open_frame(None)
+    let from = Gen.new_slot()
+    Machine.store_slot(from, 0)
+    if asking {
+      load_arguments(types.len(), from)
+      Machine.call_piece(PreKey(name, []))
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.truth(if_less())
+    } else {
+      for i in 0..types.len() {
+        if is_boxed(types[i]) {
+          Machine.load_slot(0, from)
+          Machine.load_at(0, 0, 8 * i)
+          Machine.add_owner()
+        }
+      }
+      load_arguments(types.len(), from)
+      Machine.call_piece(FuncKeyOf(name, []))
+      match f.sig.failure {
+        Some(t) => {
+          let fine = Machine.new_label()
+          let result = Gen.new_slot()
+          Machine.store_slot(result, 0)
+          Machine.copy(0, 1)
+          Machine.apply(OpCompare, Num(0), None)
+          Machine.jump_if(if_equal(), fine)
+          if is_boxed(t) {
+            Machine.load_slot(0, result)
+            Machine.call_piece(ReleaseKey)
+          }
+          Machine.number(0, 0)
+          Machine.leave_frame()
+          Machine.place_label(fine)
+          Machine.load_slot(0, result)
+        }
+        None => ()
+      }
+      if is_boxed(f.sig.ret) { Machine.call_piece(ReleaseKey) }
+      Machine.number(0, 1)
+    }
+    Machine.leave_frame()
+    write_frame()
+  }
+}
+
+fn write_test_case(w: Whole, t: TTest) needs Machine {
+  let g = Fresh { ..generator(w, map(), None, t.span.start, false, t.vars), last: last_uses_in(t.body, map()) }
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
+    Machine.open_frame(Some(raw("rt_overflow")))
+    let from = Gen.new_slot()
+    Machine.store_slot(from, 0)
+    for i in 0..t.params.len() {
+      Machine.load_slot(0, from)
+      Machine.load_at(0, 0, 8 * i)
+      if is_boxed(t.params[i].ty) { Machine.add_owner() }
+      Gen.set_var(t.params[i].id, stash(t.params[i].ty))
+    }
+    value(t.body, false)
+    if known_type(t.body.ty) != TyNever {
+      close_scope(0, TyUnit)
+      Machine.number(0, 1)
+      Machine.leave_frame()
+    }
+    write_colds(0)
+    write_frame()
+  }
+}
+
+struct Literals { ints: Map<Int, Bool>, texts: Map<Str, Bool> }
+
+// The numbers and texts in the program, which random ones would rarely hit.
+fn literals_of(source: Source) -> Literals {
+  let tokens = lex(source.text.slice(0, source.user), 0) catch { _ => [] }
+  for t in tokens with all = (Literals { ints: map(), texts: map() }) {
+    match t.tok {
+      TokInt(n) => Literals { ..all, ints: all.ints.put(n, true) }
+      TokStr(parts) => for p in parts with all = all {
+        match p {
+          PartText(s) => Literals { ..all, texts: all.texts.put(s, true) }
+          _ => all
+        }
+      }
+      _ => all
+    }
+  }
+}
+
+// In words: how many numbers there are and the numbers, the same for texts, then the cases. Each of those has its name, its
+// place, whether it is a contract, how many inputs it takes, the check of its `requires` or 0, the code that runs it, and
+// the types of its inputs.
+fn tests_piece(w: Whole) -> Piece {
+  let all = literals_of(w.source)
+  let ints = all.ints.keys()
+  let texts = all.texts.keys()
+  let cases = w.cases.or([])
+  let numbered = for n in ints with p = word(no_data(), ints.len()) { word(p, n) }
+  let worded = for s in texts with p = word(numbered, texts.len()) { pointer(p, TextKey(s), 0) }
+  for i in 0..cases.len() with p = word(worded, cases.len()) {
+    match cases[i] {
+      FuncItem(f) => {
+        let head = case_head(w, p, f.name, f.span.start, true, f.params.len())
+        let asked = if f.pre == [] { word(head, 0) } else { pointer(head, CaseKey(i, true), 0) }
+        let types = types_of(must(w.names.sigs.lookup(f.name)).params)
+        for t in types with p = pointer(asked, CaseKey(i, false), 0) { pointer(p, TypeKey(t), 0) }
+      }
+      TestItem(n, inputs, _) => {
+        let head = word(case_head(w, p, n.name, n.span.start, false, inputs.len()), 0)
+        let types = match check_alone(w.names, w.source, cases[i]) {
+          TypedTest(t) => for input in t.params with out = [] { out.push(input.ty) }
+          _ => []
+        }
+        for t in types with p = pointer(head, CaseKey(i, false), 0) { pointer(p, TypeKey(t), 0) }
+      }
+      _ => trap("only functions and tests can be tested")
+    }
+  }
+}
+
+fn case_head(w: Whole, p: Piece, name: Str, at: Int, contract: Bool, n: Int) -> Piece {
+  let line = line_at(w.source.lines, at)
+  let column = w.source.text.slice(w.source.lines[line], at).chars().len() + 1
+  let place = line * 1024 + (if column > 1023 { 1023 } else { column })
+  word(word(word(pointer(p, TextKey(name), 0), place), if contract { 1 } else { 0 }), n)
+}
+
+fn write_tests_entry() needs Machine {
+  Machine.enter_program(globals_start(), 6291456)
+  Machine.address(0, TestsKey, 0)
+  Machine.address(1, raw("rt_attempt"), 0)
+  Machine.call_piece(raw("rt_run_tests"))
+  Machine.call_piece(raw("rt_exit"))
 }
 
 fn write_entry(w: Whole) needs Machine {
@@ -472,7 +666,9 @@ fn data_type_piece(w: Whole, t: Ty, name: Str, targs: List<Ty>) -> Piece {
   let labels = decl.field_names.or([])
   // The variants, then the lists and constants they point to.
   let after = 24 + 32 * decl.variants.len()
-  let empty = Tail { piece: word(start, 0), at: after }
+  // Only the search for counterexamples makes values without knowing their type, so only it needs the check here.
+  let checked = w.cases != None && decl.invariant != None
+  let empty = Tail { piece: if checked { pointer(start, WhereKey(t), 0) } else { word(start, 0) }, at: after }
   let heads = for tag in 0..decl.variants.len() with s = empty {
     let v = decl.variants[tag]
     let n = v.fields.len()
@@ -512,6 +708,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
           write_conditions(w, inputs_of(f, by), by, f.pre, f.sig.span.start, f.vars)
         }
         FuncKeyOf(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false)
+        CaseKey(_, asking) => write_contract_case(w, name, f, asking)
         _ => trap("a function has no such piece")
       }
     }
@@ -524,11 +721,12 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
         _ => trap("a layer has no such piece")
       }
     }
+    TypedTest(t) => write_test_case(w, t)
     _ => {
       match key {
         WhereKey(t) => write_where(w, t)
         HostOpKey(name, op) => write_host(w, name, op)
-        EntryKey => write_entry(w)
+        EntryKey => if w.cases == None { write_entry(w) } else { write_tests_entry() }
         ReleaseKey => Machine.release_routine(raw("rt_free"))
         _ => trap("this piece needs its item")
       }
@@ -572,6 +770,7 @@ fn data_piece(w: Whole, key: Key) -> Piece {
         pointer(word(out, line_at(w.source.lines, f.start)), TextKey(f.path), 0)
       }
     }
+    TestsKey => tests_piece(w)
     _ => trap("this has no piece")
   }
 }
@@ -596,6 +795,7 @@ fn is_code(key: Key) -> Bool {
     HostOpKey(_, _) => true
     EntryKey => true
     ReleaseKey => true
+    CaseKey(_, _) => true
     _ => false
   }
 }
@@ -606,6 +806,7 @@ fn origin_of(w: Whole, key: Key) -> Int {
     FuncKeyOf(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     PreKey(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     LayerOpKey(name, _) => line_at(w.source.lines, item_start(w, name))
+    CaseKey(i, _) => line_at(w.source.lines, extent(w.cases.or([])[i]).start)
     WhereKey(TyNamed(name, _)) => {
       line_at(w.source.lines, must(must(w.names.types.lookup(name)).invariant).cond.span.start)
     }

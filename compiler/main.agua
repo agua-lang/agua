@@ -64,9 +64,9 @@ fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" && args.len() == 2 {
-    execute(to_c(file, true)?, ["500"])?
+    search(file, "500")?
   } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
-    execute(to_c(file, true)?, [args[3]])?
+    search(file, args[3])?
   } else if verb == "build" && args.len() == 2 {
     build(file, without_extension(file), if optimize { None } else { Some(target) })?
   } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
@@ -237,7 +237,7 @@ fn to_program(path: Str, target: Str) -> Bytes needs Files, Process fails Str {
       let source = join_files(files, true)
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
-      let built = build_program(items, source, target, compiler, read_cache(old, compiler), None)
+      let built = build_program(items, source, target, compiler, read_cache(old, compiler), None, false)
       reject(built.diags, source)?
       if built.program == empty_bytes() { fail "${path} has no `fn main()`" }
       if slot != "" {
@@ -272,7 +272,21 @@ fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str
 }
 
 fn run_native(file: Str, args: List<Str>) -> Int needs Files, Process fails Str {
-  let program = to_program(file, Process.platform())?
+  run_program(to_program(file, Process.platform())?, args)?
+}
+
+fn search(file: Str, runs: Str) -> Int needs Files, Process fails Str {
+  if is_native() {
+    let source = load(file, true)?
+    let built = build_program(parse_all(source)?, source, Process.platform(), no_mark(), no_cache(), None, true)
+    reject(built.diags, source)?
+    run_program(built.program, [runs])?
+  } else {
+    execute(to_c(file, true)?, [runs])?
+  }
+}
+
+fn run_program(program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str {
   let folder = Process.temp_dir()
   let exe = "${folder}/program"
   let problem = written(exe, program) catch { e => explain(e) }

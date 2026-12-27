@@ -10,7 +10,8 @@
 //
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 and 124 scratch,
-// 125 set in a process that helps with a `parallel for`, 127 see "Loading new code", 128.. services, 1024.. output, 9216.. input.
+// 125 set in a process that helps with a `parallel for`, 126 steps that a test may still take, 127 see "Loading new code"
+// and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -513,8 +514,8 @@ fn rt_stop(message: Int, at: Int) {
 }
 
 // A place is a line, counted from the program's first file, times 1024, plus the column. 0 stands for the prelude.
-fn rt_trap(message: Int, at: Int) {
-  if at == 0 { rt_stop(message, rt_ptr("the prelude")) }
+fn rt_trap(message: Int, at: Int) { rt_stop(message, if at == 0 { rt_ptr("the prelude") } else { rt_place(at) }) }
+fn rt_place(at: Int) -> Int {
   let line = rt_shr(at, 10)
   // The first line and the path of each file alternate.
   let file = for i in 0..rt_load(rt_paths()) with found = rt_paths() + 8 {
@@ -523,7 +524,7 @@ fn rt_trap(message: Int, at: Int) {
   }
   let path = rt_say(rt_say(rt_text(0, 0), rt_load(file + 8)), rt_ptr(":"))
   let lined = rt_say(rt_show_int(path, line - rt_load(file) + 1), rt_ptr(":"))
-  rt_stop(message, rt_show_int(lined, bit_and(at, 1023)))
+  rt_show_int(lined, bit_and(at, 1023))
 }
 
 fn rt_overflow() {
@@ -1715,4 +1716,483 @@ fn rt_wait_for_input() {
   // After the wait, so a line sent once an edit is loaded always meets the new code.
   if rt_load(rt_live_page()) != 0 { rt_reload() }
   if ready == 0 || ready == -4 { rt_wait_for_input() }
+}
+
+// ---- Searching for counterexamples ----
+//
+// Only in programs that `agua test` makes. An input is built from a tape of numbers. Shrinking edits the tape and builds the
+// input again, so one shrinker works for every type. Zero always means the simplest choice.
+//
+// A tape, in words: 0 how many numbers it has, 1 the next one, 2 whether to repeat them, 3.. the numbers.
+//
+// What the search keeps, in words: 0 a place in the stack, 1 whether the code to test is running, 2 the message of the last
+// failure, 3 its place, 4 why the last try ended early: 1 a failure, 2 too many steps, 5 the last random number, 6 the
+// case, 7 how many of its inputs exist, 8 and 9 the program's numbers and texts, 10 and 11 how many of both the input already
+// has, 12 the tape, 13 how many tries shrinking has left, 14 the stack limit, 15 the address of `rt_attempt`, 16.. and 48..
+// numbers and texts in the input, 80.. the inputs. Using those again makes lookups hit and duplicates appear.
+
+fn rt_run_tests(tests: Int, attempt: Int) -> Int {
+  let s = rt_alloc(1152)
+  for i in 0..144 { rt_store(s + i * 8, 0) }
+  rt_store(rt_global(127), s)
+  let texts = tests + 8 + rt_load(tests) * 8
+  let cases = texts + 8 + rt_load(texts) * 8
+  rt_store(s + 16, rt_text(0, 0))
+  rt_store(s + 24, rt_text(0, 0))
+  rt_store(s + 64, tests)
+  rt_store(s + 72, texts)
+  rt_store(s + 112, rt_load(rt_global(0)))
+  rt_store(s + 120, attempt)
+  let runs = rt_load(rt_load(rt_global(1)) + 16)
+  let limit = 0 - rt_parse(runs, rt_c_size(runs, 0), 0)
+  let n = rt_load(cases)
+  if n == 0 {
+    host_Console_print(rt_ptr("nothing to test: write a `test`, or give a function a `requires` or `ensures`"))
+    1
+  } else {
+    let failed = rt_run_cases(cases + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0)
+    let passed = rt_say(rt_show_int(rt_say(rt_text(0, 0), rt_ptr("\n")), n - failed), rt_ptr(" passed, "))
+    host_Console_print(rt_say(rt_show_int(passed, failed), rt_ptr(" failed")))
+    if failed == 0 { 0 } else { 1 }
+  }
+}
+fn rt_run_cases(c: Int, n: Int, limit: Int, tape: Int, spare: Int, failed: Int) -> Int {
+  if n == 0 {
+    failed
+  } else {
+    let passed = rt_run_case(c, if rt_load(c + 24) == 0 { 1 } else { limit }, tape, spare)
+    rt_flush()
+    rt_run_cases(c + 48 + rt_load(c + 24) * 8, n - 1, limit, tape, spare, if passed { failed } else { failed + 1 })
+  }
+}
+
+fn rt_run_case(c: Int, limit: Int, tape: Int, spare: Int) -> Bool {
+  rt_store(rt_load(rt_global(127)) + 40, 0 - 7046029254386353131)
+  rt_search_case(c, limit, tape, spare, 0, 0, 0)
+}
+// Gives up on a `requires` that almost nothing meets, and on a function that keeps running out of steps.
+fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries: Int, steps: Int) -> Bool {
+  if passed < limit && tries < limit * 20 && steps < 400000000 {
+    rt_store(tape + 16, 0)
+    let out = rt_try(c, tape)
+    if out == 1 {
+      if rt_load(c + 24) > 0 { rt_shrink(c, tape, spare) }
+      rt_report(c)
+      false
+    } else {
+      let took = rt_most_steps(c) - rt_load(rt_global(126))
+      rt_search_case(c, limit, tape, spare, if out == 0 { passed + 1 } else { passed }, tries + 1, steps + took)
+    }
+  } else if passed == 0 {
+    let all = rt_ptr("none of the inputs tried could be checked: they broke `requires`, returned a failure or ran too long")
+    rt_say_failed(c, if rt_load(c + 24) == 0 { rt_ptr("ran too long") } else { all }, rt_place(rt_load(c + 8)))
+    false
+  } else {
+    let named = rt_say(rt_say(rt_text(0, 0), rt_ptr("ok    ")), rt_load(c))
+    if rt_load(c + 24) == 0 {
+      host_Console_print(named)
+    } else {
+      let held = rt_say(rt_show_int(rt_say(named, rt_ptr(": held for ")), passed), rt_ptr(" inputs"))
+      host_Console_print(if passed < limit { rt_say(held, rt_ptr(" (few inputs got that far)")) } else { held })
+    }
+    true
+  }
+}
+fn rt_most_steps(c: Int) -> Int { if rt_load(c + 24) == 0 { 2000000000 } else { 2000000 } }
+
+fn rt_say_failed(c: Int, message: Int, place: Int) {
+  host_Console_print(rt_say(rt_say(rt_text(0, 0), rt_ptr("FAIL  ")), rt_load(c)))
+  rt_say_reason(message, place)
+}
+fn rt_say_reason(message: Int, place: Int) {
+  let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("  ")), message)
+  host_Console_print(rt_say(rt_say(start, rt_ptr("\n    at ")), place))
+}
+fn rt_report(c: Int) {
+  let s = rt_load(rt_global(127))
+  let n = rt_load(c + 24)
+  if n == 0 {
+    rt_say_failed(c, rt_load(s + 16), rt_load(s + 24))
+  } else {
+    host_Console_print(rt_say(rt_say(rt_text(0, 0), rt_ptr("FAIL  ")), rt_load(c)))
+    let start = rt_say(rt_text(0, 0), rt_ptr("  counterexample: "))
+    let named = rt_say(if rt_load(c + 16) == 0 { start } else { rt_say(start, rt_load(c)) }, rt_ptr("("))
+    let shown = for i in 0..n with b = named { rt_show(rt_comma(b, i), rt_load(s + 640 + i * 8), rt_load(c + 48 + i * 8)) }
+    host_Console_print(rt_say(shown, rt_ptr(")")))
+    rt_say_reason(rt_load(s + 16), rt_load(s + 24))
+  }
+}
+
+// Runs a case on the input that a tape describes: 0 when it passed, 1 when it failed and 2 when there was nothing to check.
+fn rt_try(c: Int, tape: Int) -> Int {
+  let s = rt_load(rt_global(127))
+  let before = rt_load(s + 48)
+  for i in 0..rt_load(s + 56) { if rt_boxed(rt_load(before + 48 + i * 8)) { rt_rel(rt_load(s + 640 + i * 8)) } }
+  for i in 0..rt_load(s + 88) { rt_rel(rt_load(s + 384 + i * 8)) }
+  rt_store(s + 8, 0)
+  rt_store(s + 32, 0)
+  rt_store(s + 48, c)
+  rt_store(s + 56, 0)
+  rt_store(s + 80, 0)
+  rt_store(s + 88, 0)
+  rt_store(s + 96, tape)
+  rt_store(tape + 8, 0)
+  rt_store(rt_global(126), rt_most_steps(c))
+  let out = rt_call_guarded(rt_load(s + 120), s)
+  if out == 0 {
+    // It may have left from inside a `provide`.
+    for i in 128..1024 { rt_store(rt_global(0) + i * 8, 0) }
+    rt_store(rt_global(0), rt_load(s + 112))
+    if rt_load(s + 8) == 1 && rt_load(s + 32) == 1 { 1 } else { 2 }
+  } else {
+    out - 1
+  }
+}
+fn rt_attempt() -> Int {
+  let s = rt_load(rt_global(127))
+  let c = rt_load(s + 48)
+  for i in 0..rt_load(c + 24) {
+    rt_store(s + 640 + i * 8, rt_make(rt_load(c + 48 + i * 8), 0))
+    rt_store(s + 56, i + 1)
+  }
+  let asking = rt_load(c + 32)
+  let meets = if asking == 0 { 1 } else { rt_call_at(asking, s + 640) }
+  if meets == 0 {
+    3
+  } else {
+    rt_store(s + 8, 1)
+    if rt_call_at(rt_load(c + 40), s + 640) == 0 { 3 } else { 1 }
+  }
+}
+
+fn rt_leave_test(why: Int) {
+  let s = rt_load(rt_global(127))
+  rt_store(s + 32, why)
+  rt_give_up(s)
+}
+fn rt_test_too_long() { rt_leave_test(2) }
+// This one takes the place of `rt_stop`.
+fn rt_test_stop(message: Int, at: Int) {
+  let s = rt_load(rt_global(127))
+  rt_rel(rt_load(s + 16))
+  rt_rel(rt_load(s + 24))
+  rt_store(s + 16, message)
+  rt_store(s + 24, at)
+  rt_leave_test(1)
+}
+// And this one that of `rt_cores`.
+fn rt_one_core() -> Int { 1 }
+fn rt_unhandled(error: Int, t: Int, at: Int) {
+  rt_trap(rt_show(rt_say(rt_text(0, 0), rt_ptr("this failed with ")), error, t), at)
+}
+
+// ---- Making inputs ----
+
+// The rest after dividing a number without a sign.
+fn rt_rest(v: Int, bound: Int) -> Int { bit_and(v, 9223372036854775807) % bound }
+fn rt_roll(bound: Int) -> Int {
+  let s = rt_load(rt_global(127))
+  let a = rt_load(s + 40)
+  let b = bit_xor(a, rt_shl(a, 13))
+  let c = bit_xor(b, rt_shr(b, 7))
+  let d = bit_xor(c, rt_shl(c, 17))
+  rt_store(s + 40, d)
+  rt_rest(d, bound)
+}
+fn rt_tape() -> Int { rt_load(rt_load(rt_global(127)) + 96) }
+
+// The next number: from the tape when it repeats, otherwise `fresh`, which goes on the tape.
+fn rt_choose(fresh: Int) -> Int {
+  let tape = rt_tape()
+  let i = rt_load(tape + 8)
+  if i >= 4096 { rt_leave_test(2) }
+  let v = if rt_load(tape + 16) == 0 { fresh } else if i < rt_load(tape) { rt_load(tape + 24 + i * 8) } else { 0 }
+  rt_store(tape + 24 + i * 8, v)
+  rt_store(tape + 8, i + 1)
+  v
+}
+fn rt_draw(bound: Int) -> Int {
+  rt_rest(rt_choose(if rt_load(rt_tape() + 16) == 0 { rt_roll(bound) } else { 0 }), bound)
+}
+
+// Mostly small numbers, then ones already used or near the program's own, then up to 32 bits.
+fn rt_pick_int() -> Int {
+  let s = rt_load(rt_global(127))
+  let k = rt_roll(8)
+  let ints = rt_load(s + 64)
+  if k == 5 && rt_load(s + 80) > 0 {
+    rt_load(s + 128 + rt_roll(rt_load(s + 80)) * 8)
+  } else if k == 6 && rt_load(ints) > 0 {
+    let near = rt_load(ints + 8 + rt_roll(rt_load(ints)) * 8)
+    near + rt_roll(3) - 1
+  } else {
+    let most = if k == 7 { 4294967296 } else if k < 3 { 10 } else { 100 }
+    rt_roll(2 * most + 1) - most
+  }
+}
+// However it was picked, the tape holds the number itself: 0, -1, 1, -2.. as 0, 1, 2, 3.., so it can shrink.
+fn rt_make_int() -> Int {
+  let s = rt_load(rt_global(127))
+  let n = if rt_load(rt_tape() + 16) == 0 { rt_pick_int() } else { 0 }
+  let v = rt_choose(if n < 0 { rt_shl(0 - n, 1) - 1 } else { rt_shl(n, 1) })
+  let half = rt_shr(v, 1)
+  let made = if bit_and(v, 1) == 1 { 0 - half - 1 } else { half }
+  let seen = rt_load(s + 80)
+  if seen < 32 {
+    rt_store(s + 128 + seen * 8, made)
+    rt_store(s + 80, seen + 1)
+  }
+  made
+}
+
+fn rt_some_char(k: Int) -> Int {
+  match k {
+    0 => rt_ptr("a")
+    1 => rt_ptr("b")
+    2 => rt_ptr("c")
+    3 => rt_ptr("A")
+    4 => rt_ptr("0")
+    5 => rt_ptr("1")
+    6 => rt_ptr("9")
+    7 => rt_ptr(" ")
+    8 => rt_ptr(",")
+    9 => rt_ptr("-")
+    10 => rt_ptr("\n")
+    11 => rt_ptr("\"")
+    12 => rt_ptr("é")
+    _ => rt_ptr("水")
+  }
+}
+fn rt_make_chars(b: Int) -> Int {
+  if rt_load(b + 16) < 24 && rt_draw(5) != 0 { rt_make_chars(rt_say(b, rt_some_char(rt_draw(14)))) } else { b }
+}
+fn rt_make_text() -> Int {
+  let s = rt_load(rt_global(127))
+  let k = rt_draw(8)
+  let seen = rt_load(s + 88)
+  let texts = rt_load(s + 72)
+  if k >= 5 && seen > 0 {
+    rt_keep(rt_load(s + 384 + rt_draw(seen) * 8))
+  } else if k == 4 && rt_load(texts) > 0 {
+    rt_keep(rt_load(texts + 8 + rt_draw(rt_load(texts)) * 8))
+  } else {
+    let made = rt_make_chars(rt_text(0, 0))
+    if seen < 32 {
+      rt_store(s + 384 + seen * 8, rt_keep(made))
+      rt_store(s + 88, seen + 1)
+    }
+    made
+  }
+}
+
+fn rt_make_items(xs: Int, item: Int, most: Int, depth: Int) -> Int {
+  if rt_load(xs + 16) < most && rt_draw(6) != 0 {
+    rt_make_items(rt_push(xs, rt_make(item, depth + 1)), item, most, depth)
+  } else {
+    xs
+  }
+}
+fn rt_make_bytes(b: Int) -> Int {
+  if rt_load(b + 16) < 24 && rt_draw(5) != 0 { rt_make_bytes(rt_push_bytes(b, rt_draw(256), 1)) } else { b }
+}
+fn rt_make_entries(m: Int, t: Int, left: Int, depth: Int) -> Int {
+  if left > 0 && rt_draw(6) != 0 {
+    let key = rt_make(rt_load(t + 8), depth + 1)
+    rt_make_entries(rt_put(m, key, rt_make(rt_load(t + 16), depth + 1)), t, left - 1, depth)
+  } else {
+    m
+  }
+}
+
+fn rt_make(t: Int, depth: Int) -> Int {
+  if depth > 40 { rt_leave_test(2) }
+  match rt_load(t) {
+    0 => rt_make_int()
+    1 => rt_draw(2)
+    2 => 0
+    3 => rt_make_text()
+    4 => rt_make_items(rt_list(t, 0, 4), rt_load(t + 8), if depth < 3 { 12 } else if depth < 6 { 2 } else { 0 }, depth)
+    5 => rt_make_data(t, depth)
+    6 => rt_make_entries(rt_map(t), t, if depth < 3 { 8 } else if depth < 6 { 2 } else { 0 }, depth)
+    _ => rt_make_bytes(rt_empty_bytes(t))
+  }
+}
+
+// How deeply values of a type must nest, so that making them can stop. 9 stands for "too deep".
+fn rt_height(t: Int, fuel: Int) -> Int {
+  if rt_load(t) != 5 {
+    0
+  } else if fuel == 0 {
+    9
+  } else {
+    let best = rt_least_height(t, rt_load(t + 8), fuel - 1, 0, 9)
+    if best >= 9 { 9 } else { best + 1 }
+  }
+}
+fn rt_least_height(t: Int, n: Int, fuel: Int, i: Int, best: Int) -> Int {
+  if i == n || best == 0 {
+    best
+  } else {
+    rt_least_height(t, n, fuel, i + 1, rt_least(best, rt_variant_height(t + 24 + i * 32, fuel)))
+  }
+}
+fn rt_variant_height(v: Int, fuel: Int) -> Int {
+  for i in 0..rt_load(v + 8) with most = 0 {
+    let h = rt_height(rt_load(rt_load(v + 24) + i * 8), fuel)
+    if h > most { h } else { most }
+  }
+}
+
+// Shallow variants come first, so a zero picks one. Deep in a value, only the shallowest are allowed.
+fn rt_make_data(t: Int, depth: Int) -> Int {
+  let n = rt_load(t + 8)
+  let tag = if n == 1 { 0 } else { rt_pick_variant(t, n, depth) }
+  let v = t + 24 + tag * 32
+  let fields = rt_load(v + 8)
+  let made = if fields == 0 {
+    rt_load(v + 24)
+  } else {
+    let p = rt_data(fields, t, tag)
+    for i in 0..fields { rt_store(p + 24 + i * 8, rt_make(rt_load(rt_load(v + 24) + i * 8), depth + 1)) }
+    p
+  }
+  if rt_load(t + 16) != 0 { if rt_call_at(rt_load(t + 16), made) == 0 { rt_leave_test(2) } }
+  made
+}
+fn rt_pick_variant(t: Int, n: Int, depth: Int) -> Int {
+  let heights = rt_alloc(n * 8)
+  for i in 0..n { rt_store(heights + i * 8, rt_variant_height(t + 24 + i * 32, 8)) }
+  let least = for i in 0..n with least = 9 { rt_least(least, rt_load(heights + i * 8)) }
+  let same = for i in 0..n with same = 0 { if rt_load(heights + i * 8) == least { same + 1 } else { same } }
+  let allowed = if depth >= 5 { same } else { n }
+  let tag = rt_variant_at(heights, n, 0, 0, if allowed > 1 { rt_draw(allowed) } else { 0 })
+  rt_give_back(heights, n * 8)
+  tag
+}
+// The variant with number `k` when they are in order of their height.
+fn rt_variant_at(heights: Int, n: Int, h: Int, i: Int, k: Int) -> Int {
+  if i == n {
+    rt_variant_at(heights, n, h + 1, 0, k)
+  } else if rt_load(heights + i * 8) != h {
+    rt_variant_at(heights, n, h, i + 1, k)
+  } else if k == 0 {
+    i
+  } else {
+    rt_variant_at(heights, n, h, i + 1, k - 1)
+  }
+}
+
+// ---- Shrinking ----
+
+// Whether `a` is below `b`, as numbers without a sign.
+fn rt_below(a: Int, b: Int) -> Bool { (a < b) != ((a < 0) != (b < 0)) }
+
+// Whether there is a try left, which this takes.
+fn rt_spend() -> Bool {
+  let left = rt_load(rt_global(127)) + 104
+  rt_store(left, rt_load(left) - 1)
+  rt_load(left) >= 0
+}
+
+fn rt_shrink(c: Int, best: Int, next: Int) {
+  let s = rt_load(rt_global(127))
+  let place = rt_keep(rt_load(s + 24))
+  rt_store(best, rt_load(best + 8))
+  rt_store(s + 104, 4000)
+  rt_shrink_more(c, best, next, place)
+  // Leaves the inputs and the message of the smallest failure.
+  rt_store(best + 16, 1)
+  let _ = rt_try(c, best)
+  rt_rel(place)
+}
+fn rt_shrink_more(c: Int, best: Int, next: Int, place: Int) {
+  let cut = for k in 0..4 with found = false {
+    let size = rt_shr(8, k)
+    rt_cut(c, best, next, place, size, rt_load(best) - size, found)
+  }
+  let lower = rt_lower(c, best, next, place, 0, 0, cut)
+  let found = rt_lower_pairs(c, best, next, place, 0, 1, 0 - 1, lower)
+  if found && rt_load(rt_load(rt_global(127)) + 104) > 0 { rt_shrink_more(c, best, next, place) }
+}
+
+// Keeps `next` if it still fails in the same place.
+fn rt_better(c: Int, best: Int, next: Int, place: Int) -> Bool {
+  rt_store(next + 16, 1)
+  let failed = rt_try(c, next) == 1
+  if failed && rt_same_text(place, rt_load(rt_load(rt_global(127)) + 24)) {
+    rt_store(next, rt_load(next + 8))
+    rt_copy(best, next, 24 + rt_load(next) * 8)
+    true
+  } else {
+    false
+  }
+}
+
+// Deletes runs of numbers.
+fn rt_cut(c: Int, best: Int, next: Int, place: Int, size: Int, i: Int, found: Bool) -> Bool {
+  if i < 0 {
+    found
+  } else if i + size > rt_load(best) {
+    rt_cut(c, best, next, place, size, i - 1, found)
+  } else if !rt_spend() {
+    found
+  } else {
+    let left = rt_load(best) - size
+    rt_copy(next, best, 24 + i * 8)
+    rt_copy(next + 24 + i * 8, best + 24 + (i + size) * 8, (left - i) * 8)
+    rt_store(next, left)
+    let better = rt_better(c, best, next, place)
+    rt_cut(c, best, next, place, size, i - 1, found || better)
+  }
+}
+
+// Then makes each number as small as it can be. When smaller ones do not fail, it closes in on the current one and keeps its
+// parity, which is the sign of an integer.
+fn rt_lower(c: Int, best: Int, next: Int, place: Int, i: Int, to: Int, found: Bool) -> Bool {
+  let now = rt_load(best + 24 + i * 8)
+  if i >= rt_load(best) {
+    found
+  } else if !rt_below(to, now) {
+    rt_lower(c, best, next, place, i + 1, 0, found)
+  } else if !rt_spend() {
+    found
+  } else {
+    rt_copy(next, best, 24 + rt_load(best) * 8)
+    rt_store(next + 24 + i * 8, to)
+    if rt_better(c, best, next, place) {
+      rt_lower(c, best, next, place, i + 1, 0, true)
+    } else {
+      let half = rt_shr(now - to, 1)
+      let closer = if rt_below(2, now - to) { now - bit_and(half, 0 - 2) } else { to + 1 }
+      rt_lower(c, best, next, place, i, closer, found)
+    }
+  }
+}
+
+// And lowers pairs together, for numbers that only fail in relation to each other. `by` is -1 for a new pair.
+fn rt_lower_pairs(c: Int, best: Int, next: Int, place: Int, i: Int, j: Int, by: Int, found: Bool) -> Bool {
+  let n = rt_load(best)
+  if i >= n {
+    found
+  } else if j >= n || j >= i + 16 {
+    rt_lower_pairs(c, best, next, place, i + 1, i + 2, 0 - 1, found)
+  } else {
+    let a = rt_load(best + 24 + i * 8)
+    let b = rt_load(best + 24 + j * 8)
+    let less = if by != 0 - 1 { by } else { bit_and(if rt_below(a, b) { a } else { b }, 0 - 2) }
+    if less == 0 {
+      rt_lower_pairs(c, best, next, place, i, j + 1, 0 - 1, found)
+    } else if !rt_spend() {
+      found
+    } else {
+      rt_copy(next, best, 24 + n * 8)
+      rt_store(next + 24 + i * 8, a - less)
+      rt_store(next + 24 + j * 8, b - less)
+      if rt_better(c, best, next, place) {
+        rt_lower_pairs(c, best, next, place, i, j + 1, 0 - 1, true)
+      } else {
+        rt_lower_pairs(c, best, next, place, i, j, bit_and(rt_shr(less, 1), 0 - 2), found)
+      }
+    }
+  }
 }

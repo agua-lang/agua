@@ -85,7 +85,13 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
   }
   let vacuous = program(under, "test", "fn f(n: Int) -> Int requires n != n ensures result == 0 { 1 }")?
   let ok = vacuous.status == 1 && has_text(vacuous.output, "none of the inputs tried could be checked")
+  let endless = program(under, "test", "test \"t\" { for i in 0..9000000000 {} }\ntest \"next\" { assert true }")?
+  let ended = endless.status == 1 && has_text(endless.output, "ran too long") && has_text(endless.output, "ok    next")
+  let failing = program(under, "test", "fn f() -> Int fails Str { fail \"no\" }\ntest \"t\" { let _ = f()? }")?
+  let said = failing.status == 1 && has_text(failing.output, "this failed with \"no\"")
   missed + verdict("a contract nothing could check does not pass", ok, vacuous)
+    + verdict("a test that does not end is stopped, and the next one runs", ended, endless)
+    + verdict("a test reports a failure that it passes on", said, failing)
 }
 
 // A function or test, and what `agua prove` must say about it: "proved", "can stop" when it is proved but a check in it can

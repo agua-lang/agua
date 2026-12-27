@@ -42,8 +42,9 @@ Next for the native backend:
 
 - **Faster edits.** A build after an edit still reads all files, finds the declarations in them and writes the cache. That is
   about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
-- **macOS**, which needs another file format and a signature. It goes through clang for now.
-- **`agua test`**, whose search is still C, and then removing the C runtime and clang.
+- **macOS**, which needs another file format and a signature. It goes through clang for now. After it, the C runtime and
+  clang can go.
+- **Windows**, which needs its own file format, and a runtime that calls Windows instead of Linux.
 - **Faster code**: values in registers instead of memory, and fewer changes to owner counts. Counting words shows the need.
 - **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
 

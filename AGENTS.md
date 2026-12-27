@@ -51,8 +51,8 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   into units, looks them up in the cache and compiles the rest in parallel. For that, `native` and `values` write machine
   code through the layers in `machine`, and link it, while `emit` writes C. `live` makes the images
   that `dev` loads into a running program. `main` is the command line.
-- `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `agua test`, `--optimize`
-  and macOS.
+- `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `--optimize` and
+  macOS.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
   every check. Run both after changing the compiler or runtime.
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and
