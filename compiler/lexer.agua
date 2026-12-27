@@ -26,7 +26,7 @@ struct Quoted { parts: List<Part>, end: Int }
 fn is_keyword(w: Str) -> Bool {
   match w.size() {
     2 => w == "fn" || w == "if" || w == "in"
-    3 => w == "let" || w == "for"
+    3 => w == "let" || w == "for" || w == "pub"
     4 => w == "enum" || w == "test" || w == "else" || w == "with" || w == "fail" || w == "true"
     5 => w == "layer" || w == "match" || w == "needs" || w == "fails" || w == "where" || w == "catch" || w == "false"
     6 => w == "struct" || w == "assert" || w == "become"
@@ -174,9 +174,18 @@ fn token_at(text: Str, base: Int, i: Int, c: Int) -> Token fails Diag {
     let quoted = string_from(text, base, i, i + 1, [], "")?
     Token { tok: TokStr(quoted.parts), span: span(base + i, base + quoted.end), fresh: false }
   } else if is_word(c) {
-    let end = word_end(text, i)
+    // A name from a module, such as `web::route`, is one token.
+    let first = word_end(text, i)
+    let qualified = first + 2 < text.size() && text.byte(first) == 58 && text.byte(first + 1) == 58 && is_word(text.byte(first + 2))
+    let end = if qualified { word_end(text, first + 2) } else { first }
     let word = text.slice(i, end)
     let at = span(base + i, base + end)
+    if qualified && (is_capital(c) || is_digit(c)) {
+      fail oops("syntax_error", at, "a module is a folder whose name starts with a lowercase letter")
+    }
+    if qualified && text.has_at(end, "::") {
+      fail oops("syntax_error", at, "modules do not nest, so a name has one `::` at most")
+    }
     let tok = if is_digit(c) {
       match word.split("_").join("").parse_int() {
         Some(n) => TokInt(n)
@@ -184,7 +193,7 @@ fn token_at(text: Str, base: Int, i: Int, c: Int) -> Token fails Diag {
       }
     } else if is_keyword(word) {
       TokWord(word)
-    } else if is_capital(c) {
+    } else if is_capital(if qualified { text.byte(first + 2) } else { c }) {
       TokUpper(word)
     } else {
       TokLower(word)
@@ -269,6 +278,11 @@ test "tokens" {
   ]
   assert toks[1].span == Span { start: 9, end: 11 }
   assert toks[4].fresh && !toks[3].fresh
+}
+
+test "names from modules" {
+  let toks = lex("web::route(web::Page { x:y })", 0)?
+  assert toks[0].tok == TokLower("web::route") && toks[2].tok == TokUpper("web::Page") && toks[4].tok == TokLower("x")
 }
 
 test "bodies are left out" {

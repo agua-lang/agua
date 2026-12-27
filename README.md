@@ -75,7 +75,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 | `agua version` | Prints which release this is, or `dev` |
 
-`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program. Native builds use all cores and keep what
+`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program, with a module in each folder inside it. Native builds use all cores and keep what
 they compiled in `~/.cache/agua`; set `AGUA_CACHE` to another folder, or to nothing to turn this off.
 
 The [language guide](docs/language.md) covers all of the syntax. The [design notes](docs/design.md) explain what Agua

@@ -10,6 +10,12 @@ struct Names {
   sigs: Map<Str, Sig>,
   services: Map<Str, List<Operation>>,
   layers: Map<Str, LayerHead>,
+  home: Str, // the module of what is being checked, as in `File`
+  has_modules: Bool, // or `pub`, and otherwise the three below stay empty
+  sees_all: Bool, // for code that `agua` writes itself, such as an expression for `agua eval`
+  modules: Map<Str, Bool>,
+  // What the files of a program declare, by its kind and full name, and whether other modules can use it.
+  marked: Map<Str, Bool>,
 }
 
 enum Slot { VarSlot(Int), StateSlot(Int) }
@@ -115,15 +121,18 @@ enum Outcome {
 enum Declaring { Declared(Names), Broken(Diag) }
 
 // Bodies rely on every signature, so these come first.
-fn declare_all(items: List<Item>) -> Declaring {
-  let empty = Names { types: map(), variants: map(), sigs: map(), services: map(), layers: map() }
-  let declared = declare(items, empty) catch { d => Broken(d) }
+fn declare_all(items: List<Item>, source: Source) -> Declaring {
+  let empty = Names {
+    types: map(), variants: map(), sigs: map(), services: map(), layers: map(), home: "", has_modules: false, sees_all: false,
+    modules: map(), marked: map(),
+  }
+  let declared = declare(items, source, with_marks(items, source, empty)) catch { d => Broken(d) }
   declared
 }
 
 fn check(items: List<Item>, source: Source) -> Checked {
   let nothing = Program { types: map(), sigs: map(), funcs: map(), services: map(), layers: map(), tests: [] }
-  match declare_all(items) {
+  match declare_all(items, source) {
     Broken(d) => Checked { program: nothing, diags: unread_first(items, source, [d]) }
     Declared(names) => {
       let program = Program { ..nothing, types: names.types, sigs: names.sigs, services: names.services }
@@ -148,7 +157,7 @@ fn with_outcome(so_far: Checked, one: Outcome) -> Checked {
 
 // Every mistake in a program, in the order of its text.
 fn mistakes_in(items: List<Item>, source: Source) -> List<Diag> {
-  match declare_all(items) {
+  match declare_all(items, source) {
     Broken(d) => unread_first(items, source, [d])
     Declared(names) => {
       let found = parallel for item in items {
@@ -183,7 +192,7 @@ fn unreadable(item: Item, source: Source) -> Option<Diag> fails Diag {
 
 // Checks one item, given what all of them declare.
 fn check_alone(names: Names, source: Source, item: Item) -> Outcome {
-  provide Checker(names, nowhere(), [], [], map(), 0, 0, []) {
+  provide Checker(names_at(names, source, item), nowhere(), [], [], map(), 0, 0, []) {
     let outcome = check_unread(item, source) catch { d => Failed(d) }
     outcome
   }
@@ -191,11 +200,144 @@ fn check_alone(names: Names, source: Source, item: Item) -> Outcome {
 
 // ---- Declarations ----
 
-fn declare(items: List<Item>, empty: Names) -> Declaring fails Diag {
+fn declare(items: List<Item>, source: Source, empty: Names) -> Declaring fails Diag {
   let named_types = for item in items with names = empty { declare_type_name(item, names)? }
-  let types = for item in items with names = named_types { declare_type(item, names)? }
-  let services = for item in items with names = types { declare_service(item, names)? }
-  Declared(for item in items with names = services { declare_value(item, names)? })
+  let types = for item in items with names = named_types { declare_type(item, names_at(names, source, item))? }
+  let services = for item in items with names = types { declare_service(item, names_at(names, source, item))? }
+  let all = for item in items with names = services { declare_value(item, names_at(names, source, item))? }
+  if all.has_modules { for item in items { check_module_item(item, names_at(all, source, item))? } }
+  Declared(all)
+}
+
+// ---- Modules ----
+
+// The names, as an item sees them.
+fn names_at(names: Names, source: Source, item: Item) -> Names {
+  if names.has_modules {
+    let file = file_at(source, extent(item).start)
+    Names { ..names, home: file.home, sees_all: file.path == "(agua)" }
+  } else {
+    names
+  }
+}
+
+fn with_marks(items: List<Item>, source: Source, empty: Names) -> Names {
+  let needed = for f in source.files with needed = false { needed || f.home != "" }
+    || (for item in items with needed = false { needed || is_open(item) })
+  if !needed {
+    empty
+  } else {
+    let modules = for f in source.files with all = map() { if f.home == "" { all } else { all.put(f.home, true) } }
+    let marked = for item in items with all = map() {
+      if extent(item).start >= source.user {
+        all
+      } else {
+        match item {
+          FuncItem(f) => all.put("fn ${f.name}", f.open)
+          StructItem(n, _, _, _) => all.put("type ${n.name}", n.open)
+          EnumItem(n, _, variants) => for v in variants with all = all.put("type ${n.name}", n.open) {
+            all.put("variant ${home_of(n.name)}${v.name}", n.open)
+          }
+          ServiceItem(n, _) => all.put("service ${n.name}", n.open)
+          LayerItem(n, _, _, _) => all.put("layer ${n.name}", n.open)
+          TestItem(_, _, _) => all
+        }
+      }
+    }
+    Names { ..empty, has_modules: true, modules, marked }
+  }
+}
+
+fn is_open(item: Item) -> Bool {
+  match item {
+    FuncItem(f) => f.open
+    StructItem(n, _, _, _) => n.open
+    EnumItem(n, _, _) => n.open
+    ServiceItem(n, _) => n.open
+    LayerItem(n, _, _, _) => n.open
+    TestItem(_, _, _) => false
+  }
+}
+
+// The full name of what `name` stands for here. Code in a module sees the module, then the prelude, and never the program
+// around it. `kind` is "fn", "type", "variant", "service" or "layer".
+fn meant(names: Names, kind: Str, name: Str, at: Span) -> Str fails Diag {
+  let home = home_of(name)
+  if home == "" && !names.has_modules {
+    name
+  } else if home != "" && !names.modules.has(home) {
+    let folder = home.slice(0, home.size() - 2)
+    let help = "a module is a folder with `.agua` files inside the folder of the program, and `agua` gets that folder and not a file"
+    fail oops_help("unknown_module", at, "there is no module `${folder}`", help)
+  } else {
+    let limits = "a module can use its own names, and those that other modules mark `pub`"
+    let own = home == "" && names.home != "" && names.marked.has("${kind} ${names.home}${name}")
+    let full = if own { names.home ++ name } else { name }
+    // The program's own names have no `::`, so no module can use them, `pub` or not.
+    if !names.sees_all && names.home != "" && home_of(full) == "" && names.marked.has("${kind} ${full}") {
+      fail oops_help("private_name", at, "`${name}` is outside this module", limits)
+    }
+    if !names.sees_all && home_of(full) != names.home && names.marked.lookup("${kind} ${full}") == Some(false) {
+      fail oops_help("private_name", at, "`${name}` is private to its module", "use something that the module marks `pub`, or mark this")
+    }
+    full
+  }
+}
+
+// What only modules can get wrong: a name that the prelude has too, and a `pub` declaration that mentions a private name.
+fn check_module_item(item: Item, names: Names) fails Diag {
+  match item {
+    FuncItem(f) => {
+      check_new(names, "fn", f.name, f.span, names.sigs.has(bare(f.name)) || bare(f.name) == "trap")?
+      if f.open { check_open_sig(names, f.name, f.span, must(names.sigs.lookup(f.name)))? }
+    }
+    StructItem(n, _, _, _) => check_open_type(names, n)?
+    EnumItem(n, _, variants) => {
+      for v in variants { check_new(names, "variant", home_of(n.name) ++ v.name, v.span, names.variants.has(v.name))? }
+      check_open_type(names, n)?
+    }
+    ServiceItem(n, _) => {
+      check_new(names, "service", n.name, n.span, names.services.has(bare(n.name)))?
+      if n.open { for op in must(names.services.lookup(n.name)) { check_open_sig(names, n.name, n.span, op.sig)? } }
+    }
+    LayerItem(n, _, _, _) => {
+      let head = must(names.layers.lookup(n.name))
+      if n.open {
+        check_open(names, n.name, n.span, "service", [head.implements])?
+        for t in types_of(head.state) { check_open(names, n.name, n.span, "type", type_names(t, []))? }
+      }
+    }
+    TestItem(_, _, _) => ()
+  }
+}
+
+fn check_new(names: Names, kind: Str, name: Str, at: Span, taken: Bool) fails Diag {
+  if names.home != "" && taken && !names.marked.has("${kind} ${bare(name)}") {
+    fail oops("duplicate_name", at, "every program already has `${bare(name)}`")
+  }
+}
+
+fn check_open_type(names: Names, n: Named) fails Diag {
+  check_new(names, "type", n.name, n.span, names.types.has(bare(n.name)))?
+  if n.open {
+    for v in must(names.types.lookup(n.name)).variants {
+      for t in v.fields { check_open(names, n.name, n.span, "type", type_names(t, []))? }
+    }
+  }
+}
+
+fn check_open_sig(names: Names, name: Str, at: Span, sig: Sig) fails Diag {
+  let types = for t in [sig.ret] ++ types_of(sig.params) ++ listed(sig.failure) with all = [] { type_names(t, all) }
+  check_open(names, name, at, "type", types)?
+  check_open(names, name, at, "service", sig.uses)?
+}
+
+fn check_open(names: Names, name: Str, at: Span, kind: Str, used: List<Str>) fails Diag {
+  for u in used {
+    if names.marked.lookup("${kind} ${u}") == Some(false) {
+      fail oops_help("private_name", at, "`${name}` is `pub` but mentions `${u}`, which is not", "mark `${bare(u)}` `pub` too")
+    }
+  }
 }
 
 fn declare_type_name(item: Item, names: Names) -> Names fails Diag {
@@ -207,7 +349,7 @@ fn declare_type_name(item: Item, names: Names) -> Names fails Diag {
 }
 
 fn add_type(names: Names, n: Named, tparams: List<Str>) -> Names fails Diag {
-  if ["Int", "Bool", "Str", "Unit", "List"].contains(n.name) || names.types.has(n.name) {
+  if ["Int", "Bool", "Str", "Unit", "List"].contains(bare(n.name)) || names.types.has(n.name) {
     fail oops("duplicate_name", n.span, "the type `${n.name}` already exists")
   }
   let decl = TypeDecl { tparams, variants: [], field_names: None, invariant: None }
@@ -220,14 +362,15 @@ fn declare_type(item: Item, names: Names) -> Names fails Diag {
       let typed = typed_names(names, fields, tparams, n.span)?
       let labels = for f in typed with out = [] { out.push(f.name) }
       let decl = TypeDecl {
-        tparams, variants: [Variant { name: n.name, fields: types_of(typed) }], field_names: Some(labels), invariant: None,
+        tparams, variants: [Variant { name: bare(n.name), fields: types_of(typed) }], field_names: Some(labels), invariant: None,
       }
       Names { ..names, types: names.types.put(n.name, decl) }
     }
     EnumItem(n, tparams, variants) => {
       for i in 0..variants.len() with names = names {
         let v = variants[i]
-        if names.variants.has(v.name) {
+        let full = home_of(n.name) ++ v.name
+        if names.variants.has(full) {
           fail oops("duplicate_name", v.span, "the variant `${v.name}` already exists")
         }
         let fields = for a in v.args with out = [] { out.push(to_type(names, a, tparams)?) }
@@ -235,7 +378,7 @@ fn declare_type(item: Item, names: Names) -> Names fails Diag {
         let bigger = TypeDecl { ..decl, variants: decl.variants.push(Variant { name: v.name, fields }) }
         Names {
           ..names,
-          variants: names.variants.put(v.name, VariantRef { owner: n.name, tag: i }),
+          variants: names.variants.put(full, VariantRef { owner: n.name, tag: i }),
           types: names.types.put(n.name, bigger),
         }
       }
@@ -273,9 +416,6 @@ fn op_index(ops: List<Operation>, name: Str) -> Option<Int> {
 fn declare_value(item: Item, names: Names) -> Names fails Diag {
   match item {
     FuncItem(f) => {
-      for n in f.uses {
-        if !names.services.has(n.name) { fail oops("unknown_name", n.span, "there is no service `${n.name}`") }
-      }
       let sig = signature(names, f)?
       if f.name == "trap" || names.sigs.has(f.name) {
         fail oops("duplicate_name", f.span, "the function `${f.name}` already exists")
@@ -283,7 +423,8 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
       if f.body == None && !is_builtin(f.name) { fail oops("syntax_error", f.span, "`${f.name}` has no body") }
       Names { ..names, sigs: names.sigs.put(f.name, sig) }
     }
-    LayerItem(n, state, implements, _) => {
+    LayerItem(n, state, named, _) => {
+      let implements = meant(names, "service", named, n.span)?
       if !names.services.has(implements) {
         fail oops("unknown_name", n.span, "there is no service `${implements}`")
       }
@@ -318,7 +459,11 @@ fn signature(names: Names, f: Func) -> Sig fails Diag {
     Some(t) => Some(to_type(names, t, f.tparams)?)
     None => None
   }
-  let uses = for n in f.uses with out = [] { out.push(n.name) }
+  let uses = for n in f.uses with out = [] {
+    let name = meant(names, "service", n.name, n.span)?
+    if !names.services.has(name) { fail oops("unknown_name", n.span, "there is no service `${n.name}`") }
+    out.push(name)
+  }
   let pre = for e in f.pre with out = [] { out.push(e.span) }
   Sig { tparams: f.tparams, params, ret, uses, failure, has_body: f.body != None, span: f.span, pre }
 }
@@ -331,8 +476,9 @@ fn typed_names(names: Names, params: List<Param>, tparams: List<Str>, at: Span) 
 }
 
 fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
+  let name = if tparams.contains(t.name) { t.name } else { meant(names, "type", t.name, t.span)? }
   let args = for a in t.args with out = [] { out.push(to_type(names, a, tparams)?) }
-  let arity = match t.name {
+  let arity = match name {
     "Int" => 0
     "Bool" => 0
     "Str" => 0
@@ -352,7 +498,7 @@ fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
   if args.len() != arity {
     fail oops("type_mismatch", t.span, "`${t.name}` takes ${arity} type arguments, not ${args.len()}")
   }
-  match t.name {
+  match name {
     "Int" => TyInt
     "Bool" => TyBool
     "Str" => TyStr
@@ -377,8 +523,9 @@ fn check_item(item: Item) -> Outcome needs Checking fails Diag {
         if f.name == "main" { check_main(f, sig)? }
         Checking.begin(Spot { ..nowhere(), uses: sig.uses, failure: sig.failure })
         let typed = check_function(f, sig)?
-        for n in f.uses {
-          if !Checking.used(n.name) {
+        for i in 0..f.uses.len() {
+          let n = f.uses[i]
+          if !Checking.used(sig.uses[i]) {
             let help = "remove it, so the signature says exactly what the function can do"
             fail oops_help("unused_need", n.span, "`${f.name}` never uses `${n.name}`", help)
           }
@@ -796,7 +943,9 @@ fn infer_name(at: Span, name: Str) -> TExpr needs Checking fails Diag {
       }
     }
     None => {
-      if Checking.names().sigs.has(name) {
+      let names = Checking.names()
+      let full = meant(names, "fn", name, at)?
+      if names.sigs.has(full) {
         let help = "call it, as in `${name}(..)`; functions are not values yet"
         fail oops_help("unknown_name", at, "`${name}` is a function", help)
       }
@@ -805,8 +954,9 @@ fn infer_name(at: Span, name: Str) -> TExpr needs Checking fails Diag {
   }
 }
 
-fn infer_variant(at: Span, name: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
+fn infer_variant(at: Span, short: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
   let names = Checking.names()
+  let name = meant(names, "variant", short, at)?
   match names.variants.lookup(name) {
     None => fail oops("unknown_name", at, "there is no variant `${name}`")
     Some(v) => {
@@ -824,9 +974,10 @@ fn index_of(names: List<Str>, name: Str) -> Int {
   for i in 0..names.len() with found = -1 { if found < 0 && names[i] == name { i } else { found } }
 }
 
-fn infer_struct(at: Span, name: Str, base: Option<Expr>, fields: List<FieldValue>) -> TExpr
+fn infer_struct(at: Span, short: Str, base: Option<Expr>, fields: List<FieldValue>) -> TExpr
   needs Checking fails Diag
 {
+  let name = meant(Checking.names(), "type", short, at)?
   let decl = match Checking.names().types.lookup(name) {
     Some(d) => if d.field_names == None { fail oops("unknown_name", at, "there is no struct `${name}`") } else { d }
     None => fail oops("unknown_name", at, "there is no struct `${name}`")
@@ -861,7 +1012,8 @@ fn sets(fields: List<TField>, index: Int) -> Bool {
   for f in fields with found = false { found || f.index == index }
 }
 
-fn infer_call(at: Span, name: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
+fn infer_call(at: Span, short: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
+  let name = meant(Checking.names(), "fn", short, at)?
   if name == "trap" {
     typed(at, TyNever, KCall("trap", [], check_args("`trap`", args, [TyStr], at)?))
   } else {
@@ -878,7 +1030,8 @@ fn infer_call(at: Span, name: Str, args: List<Expr>) -> TExpr needs Checking fai
   }
 }
 
-fn infer_op(at: Span, name: Str, op: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
+fn infer_op(at: Span, short: Str, op: Str, args: List<Expr>) -> TExpr needs Checking fails Diag {
+  let name = meant(Checking.names(), "service", short, at)?
   match Checking.names().services.lookup(name) {
     None => fail oops("unknown_name", at, "there is no service `${name}`")
     Some(ops) => {
@@ -894,7 +1047,8 @@ fn infer_op(at: Span, name: Str, op: Str, args: List<Expr>) -> TExpr needs Check
   }
 }
 
-fn infer_layer_state(at: Span, name: Str, field: Str) -> TExpr needs Checking fails Diag {
+fn infer_layer_state(at: Span, short: Str, field: Str) -> TExpr needs Checking fails Diag {
+  let name = meant(Checking.names(), "layer", short, at)?
   let near = for p in Checking.provided() with found = false { found || p.by == name }
   if !near {
     let help = "read `${name}.${field}` directly inside `provide ${name} { .. }`"
@@ -1009,7 +1163,8 @@ fn infer_loop(at: Span, l: Loop) -> TExpr needs Checking fails Diag {
   } }
 }
 
-fn infer_provide(at: Span, name: Str, args: List<Expr>, body: Expr) -> TExpr needs Checking fails Diag {
+fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr) -> TExpr needs Checking fails Diag {
+  let name = meant(Checking.names(), "layer", short, at)?
   match Checking.names().layers.lookup(name) {
     None => fail oops("unknown_name", at, "there is no layer `${name}`")
     Some(head) => {
@@ -1059,8 +1214,9 @@ fn check_pat(p: Pat, want: Ty) -> TPat needs Checking fails Diag {
     IntPat(n) => literal(p, PInt(n), TyInt, want)?
     BoolPat(b) => literal(p, PBool(b), TyBool, want)?
     StrPat(s) => literal(p, PStr(s), TyStr, want)?
-    VariantPat(name, args) => {
+    VariantPat(short, args) => {
       let names = Checking.names()
+      let name = meant(names, "variant", short, p.span)?
       match names.variants.lookup(name) {
         None => fail oops("unknown_name", p.span, "there is no variant `${name}`")
         Some(v) => {
@@ -1110,11 +1266,12 @@ fn uncovered(rows: List<List<TPat>>, query: List<TPat>) -> Option<List<Str>> nee
     match first {
       PVariant(name, _, _) => {
         let names = Checking.names()
-        let decl = must(names.types.lookup(must(names.variants.lookup(name)).owner))
+        let owner = must(names.variants.lookup(name)).owner
+        let decl = must(names.types.lookup(owner))
         for i in 0..decl.variants.len() with found = None {
           let v = decl.variants[i]
           let any = for _ in v.fields with any = [] { any.push(PAny) }
-          if found == None { uncovered_by(rows, PVariant(v.name, i, any), tail_of(query)) } else { found }
+          if found == None { uncovered_by(rows, PVariant(home_of(owner) ++ v.name, i, any), tail_of(query)) } else { found }
         }
       }
       PBool(_) => {

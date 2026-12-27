@@ -61,6 +61,8 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   every check. Run both after changing the compiler or runtime.
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and
   only then use it in the compiler.
+- A folder inside a program is a module. The parser gives its items their full names, `meant` in `check` finds what a name
+  stands for, and `named_in` in `units` must look names up in the same way, or the cache serves old code.
 - To add a runtime function, declare it in `runtime/prelude.agua`, write `rt_NAME` in both `runtime/native.agua` and
   `runtime/runtime.c`, and list it in `is_builtin` in `compiler/check.agua`.
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.

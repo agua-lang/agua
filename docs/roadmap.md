@@ -145,7 +145,8 @@ backend first, and is the first real server written in Agua.
 - **Compatibility is checked.** Signatures say what a caller relies on, so the registry can refuse a minor version that
   removes a function, adds a failure or asks for more in `requires`.
 
-This needs modules first: today all files of a program share one set of names.
+A gota becomes a [module](language.md#modules) of the program that uses it, so its names cannot clash with others. First come
+gotas from a folder on the same machine, with the services each may use and the lockfile.
 
 **Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.
 

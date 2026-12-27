@@ -112,21 +112,6 @@ fn explain(e: FileError) -> Str {
 
 // ---- Reading a program ----
 
-// The files of a program: one file, or every `.agua` file in a folder.
-fn files_of(path: Str) -> List<Str> needs Files fails Str {
-  if path.ends_with(".agua") {
-    [path]
-  } else {
-    let folder = without_slash(path)
-    let names = Files.list(folder) catch { e => fail "cannot read ${path}: ${explain(e)}" }
-    let found = for n in names with found = [] {
-      if n.ends_with(".agua") { found.push("${folder}/${n}") } else { found }
-    }
-    if found == [] { fail "${path} has no .agua files" }
-    found
-  }
-}
-
 fn without_slash(path: Str) -> Str {
   if path.ends_with("/") { without_slash(path.slice(0, path.size() - 1)) } else { path }
 }
@@ -140,13 +125,65 @@ fn web_text() -> Str { embed "../runtime/web.agua" }
 fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
 
-struct Written { path: Str, text: Str }
+struct Written { path: Str, home: Str, text: Str }
 
+// The files of a program: one file, or every `.agua` file in a folder, then those of the modules it uses.
 fn read_files(path: Str) -> List<Written> needs Files fails Str {
-  for file in files_of(path)? with out = [] {
-    let text = Files.read(file) catch { e => fail "cannot read ${file}: ${explain(e)}" }
-    out.push(Written { path: file, text })
+  if path.ends_with(".agua") {
+    [read_file(path, "")?]
+  } else {
+    let folder = without_slash(path)
+    let names = Files.list(folder) catch { e => fail "cannot read ${path}: ${explain(e)}" }
+    let own = read_folder(folder, names, "")?
+    if own.len() == 0 { fail "${path} has no .agua files" }
+    // Listing a folder does not say what in it is a folder too.
+    let others = for n in names with others = [] { if word_end(n, 0) == n.size() { others.push(n) } else { others } }
+    if others == [] { own } else { with_modules(folder, others, own, 0)? }
   }
+}
+
+fn read_file(path: Str, home: Str) -> Written needs Files fails Str {
+  let text = Files.read(path) catch { e => fail "cannot read ${path}: ${explain(e)}" }
+  Written { path, home, text }
+}
+
+fn read_folder(folder: Str, names: List<Str>, home: Str) -> List<Written> needs Files fails Str {
+  for n in names with out = [] { if n.ends_with(".agua") { out.push(read_file("${folder}/${n}", home)?) } else { out } }
+}
+
+// Adds the modules that the files from `i` on mention. A folder that no code mentions is not part of the program.
+fn with_modules(folder: Str, others: List<Str>, files: List<Written>, i: Int) -> List<Written> needs Files fails Str {
+  if i == files.len() {
+    files
+  } else {
+    let all = for name in modules_in(files[i].text, 0, []) with all = files {
+      let known = for f in all with known = !others.contains(name) { known || f.home == "${name}::" }
+      if known {
+        all
+      } else {
+        let names = Files.list("${folder}/${name}") catch { _ => [] }
+        all ++ read_folder("${folder}/${name}", names, "${name}::")?
+      }
+    }
+    with_modules(folder, others, all, i + 1)?
+  }
+}
+
+// Every word before a `::`. Finding too many, as in a comment, does no harm.
+fn modules_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
+  match text.find_text("::", i) {
+    Some(at) => {
+      let name = text.slice(word_start(text, at), at)
+      modules_in(text, at + 2, if name == "" || out.contains(name) { out } else { out.push(name) })
+    }
+    None => out
+  }
+}
+
+fn word_start(text: Str, i: Int) -> Int { if i > 0 && is_word(text.byte(i - 1)) { word_start(text, i - 1) } else { i } }
+
+test "modules that a text mentions" {
+  assert modules_in("web::a(db::B { x: web::c() }) ::", 0, []) == ["web", "db"]
 }
 
 fn load(path: Str, native: Bool) -> Source needs Files fails Str { join_files(read_files(path)?, native) }
@@ -154,7 +191,7 @@ fn load(path: Str, native: Bool) -> Source needs Files fails Str { join_files(re
 fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [], embedded: map() }
   let user = for f in all with s = empty {
-    Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size() }), text: s.text ++ f.text ++ "\n" }
+    Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size(), home: f.home }), text: s.text ++ f.text ++ "\n" }
   }
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
@@ -294,7 +331,7 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
         "  Files.write(\"response\", server_answer(answer))?",
         "}",
       ].join("\n")
-      files.push(Written { path: "(agua)", text: "${server_text()}\n${main}\n" })
+      files.push(Written { path: "(agua)", home: "", text: "${server_text()}\n${main}\n" })
     }
     None => fail "${path} has no `fn respond(request: Request) -> Response`"
   }

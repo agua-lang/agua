@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + modules(under)? + cache(under)? + reloading(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -241,6 +241,47 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal"), ran)
+}
+
+// A program with a module, and what its next version prints or which mistake it makes. The versions share a cache, so each
+// also checks that nothing from the version before is left.
+struct Version { main: Str, web: Str, output: Str }
+
+fn modules(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/modules"
+  let _ = Process.run(["mkdir", "-p", "${folder}/web", "${folder}/other"])
+  Files.write("${folder}/other/broken.agua", "nobody mentions this folder")?
+  let calls = "fn main() needs Console { Console.print(\"\${name()} \${web::go(2)}\") }\nfn name() -> Str { \"program\" }"
+  let summed = [
+    "fn main() needs Console { provide web::Sum(1) { Console.print(\"\${shown(web::Big(web::Bag.add(4)))} \${web::Sum.total}\") } }",
+    "enum Size { Big(Str) }",
+    "fn shown(size: web::Size) -> Str { match size { web::Small => \"small\", web::Big(n) => \"big \${n}\" } }",
+  ].join("\n")
+  let bag = [
+    "pub enum Size { Small, Big(Int) }",
+    "pub service Bag { fn add(n: Int) -> Int }",
+    "pub layer Sum(total: Int) for Bag { fn add(n: Int) -> Int { become total = total + n; total + n } }",
+  ].join("\n")
+  let all = [
+    Version { main: calls, web: "pub fn go(n: Int) -> Str { name() ++ \"\${n}\" }\nfn name() -> Str { \"web\" }", output: "program web2\n" },
+    Version { main: calls, web: "pub fn go(n: Int) -> Str { name() ++ \"\${n}\" }\nfn name() -> Str { \"net\" }", output: "program net2\n" },
+    Version { main: calls, web: "pub fn go(n: Int) -> Str { name() ++ \"\${n}\" }", output: "error[private_name]" },
+    Version { main: "pub ${calls.split("\nfn").join("\npub fn")}", web: "pub fn go(n: Int) -> Str { name() }", output: "error[private_name]" },
+    Version { main: calls, web: "pub fn go(n: Int) -> Int { n }", output: "program 2\n" },
+    Version { main: calls, web: "fn go(n: Int) -> Int { n }", output: "error[private_name]" },
+    Version { main: calls, web: "struct Hidden { n: Int }\npub fn go(n: Int) -> Hidden { Hidden { n } }", output: "error[private_name]" },
+    Version { main: calls, web: "pub fn go(n: Int) -> Int { n }\nfn len(n: Int) -> Int { n }", output: "error[duplicate_name]" },
+    Version { main: calls.split("web::").join("wob::"), web: "pub fn go(n: Int) -> Int { n }", output: "error[unknown_module]" },
+    Version { main: summed, web: bag, output: "big 9 5\n" },
+    Version { main: summed, web: bag.split("Small, Big(Int)").join("Big(Int), Small"), output: "big 9 5\n" },
+  ]
+  for v in all with failed = 0 {
+    Files.write("${folder}/main.agua", v.main)?
+    Files.write("${folder}/web/web.agua", v.web)?
+    let ran = agua(under, ["run", folder])?
+    let ok = if v.output.starts_with("error") { ran.status == 2 && ran.output.starts_with(v.output) } else { ran == Ran { status: 0, output: v.output } }
+    failed + verdict("modules: ${v.web.split("\n").join(" ")}", ok, ran)
+  }
 }
 
 struct Edit { from: Str, to: Str }

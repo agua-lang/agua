@@ -71,7 +71,7 @@ struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cac
 fn compiled(
   files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
 ) -> Compiled needs Files fails Str {
-  let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", text: more }) }, true)
+  let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more }) }, true)
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), false)
   reject(built.diags, source)?

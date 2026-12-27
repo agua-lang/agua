@@ -100,10 +100,21 @@ is almost right. For example, two maps can be equal and still list their keys in
 swap one for the other. Unlike Alien's verifier, this one does not check its reasoning a second time with a small kernel
 yet.
 
+## Why modules work this way
+
+**The full name stands where it is used.** An agent that reads `web::route(path)` knows where the function comes from without
+reading the top of the file, and moving code needs no edit to a list of imports.
+
+**A module does not see the program around it.** Otherwise a name added to the program could change what a module does, and
+a [gota](roadmap.md#6-gotas) could work in one program and break in the next. For the same reason, a name is looked up in
+one order, and a module cannot give a built-in name another meaning.
+
+**Private is the default.** Whatever other modules can use is a promise to them, and `pub` marks the few lines where a change
+can break someone else's code.
+
 ## What is missing
 
 - Functions as values, which `map` and `filter` need
-- Modules: a program can have many files, but they share one set of names
 - Floating-point numbers, and removing a key from a map
 - Layers that use other services
 - A formatter and editor support

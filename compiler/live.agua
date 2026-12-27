@@ -120,6 +120,9 @@ struct Conversion { decls: Map<Str, Str>, text: Str, moved: List<Moved>, layers:
 // `n` tells the names of this conversion from those of others. With `only`, nothing else is converted.
 struct Turn { old: Loaded, new: Loaded, n: Int, only: Option<List<Str>> }
 
+// A name for something new in the program itself, such as `Page_web` for `web::Page`.
+fn flat(name: Str) -> Str { if home_of(name) == "" { name } else { "${bare(name)}_${home_of(name).split("::")[0]}" } }
+
 fn is_asked(t: Turn, name: Str) -> Bool {
   match t.only {
     Some(names) => names.contains(name)
@@ -137,10 +140,10 @@ fn conversion(t: Turn) -> Conversion {
       match done {
         Taken(decls, text) => {
           let all = for n in decls.keys() with all = c.decls { all.put(n, must(decls.lookup(n))) }
-          let state = "${name}StateBefore${t.n}"
+          let state = "${flat(name)}StateBefore${t.n}"
           let had = must(t.old.names.layers.lookup(name)).state.len()
           let has = must(t.new.names.layers.lookup(name)).state.len()
-          let to = MovedLayer { identity: id, title: name, state, to: "state_of_${name}_${t.n}", had, has }
+          let to = MovedLayer { identity: id, title: name, state, to: "state_of_${flat(name)}_${t.n}", had, has }
           Conversion { ..c, decls: all, text: c.text ++ text, layers: c.layers.push(to) }
         }
         Refused(why) => Conversion { ..c, stuck: c.stuck.put(name, why) }
@@ -166,10 +169,10 @@ fn moved_layer(t: Turn, name: Str) -> Taking fails Str {
     out.push("${p.name}: ${value}")
   }
   let wanted = for p in new.state with out = [] { out.push("${p.name}: ${type_text(p.ty)}") }
-  let before = "${name}StateBefore${t.n}"
-  let after = "${name}StateAfter${t.n}"
+  let before = "${flat(name)}StateBefore${t.n}"
+  let after = "${flat(name)}StateAfter${t.n}"
   let structs = "struct ${before} { ${fields.join(", ")} }\nstruct ${after} { ${wanted.join(", ")} }\n"
-  Taken(decls, "${structs}fn state_of_${name}_${t.n}(old: ${before}) -> ${after} { ${after} { ${made.join(", ")} } }\n")
+  Taken(decls, "${structs}fn state_of_${flat(name)}_${t.n}(old: ${before}) -> ${after} { ${after} { ${made.join(", ")} } }\n")
 }
 
 fn moved_loops(t: Turn) -> Conversion {
@@ -185,7 +188,7 @@ fn moved_loops(t: Turn) -> Conversion {
       match done {
         Taken(decls, text) => {
           let all = for n in decls.keys() with all = c.decls { all.put(n, must(decls.lookup(n))) }
-          let to = Moved { identity: id, to: "${name}_before_${t.n}" }
+          let to = Moved { identity: id, to: "${flat(name)}_before_${t.n}" }
           Conversion { ..c, decls: all, text: c.text ++ text, moved: c.moved.push(to) }
         }
         Refused(why) => Conversion { ..c, stuck: c.stuck.put(name, why) }
@@ -224,7 +227,7 @@ fn moved_loop(t: Turn, name: Str) -> Taking fails Str {
     None => ""
   }
   let call = "${name}(${args.join(", ")})${if new.failure == None { "" } else { "?" }}"
-  Taken(decls, "fn ${name}_before_${t.n}(${params.join(", ")})${ret}${needing}${fails_text} { ${call} }\n")
+  Taken(decls, "fn ${flat(name)}_before_${t.n}(${params.join(", ")})${ret}${needing}${fails_text} { ${call} }\n")
 }
 
 fn changed(t: Turn, names: List<Str>) -> List<Str> {
@@ -254,7 +257,7 @@ fn old_type(t: Turn, all: List<Str>, ty: Ty) -> Str {
   match ty {
     TyList(e) => "List<${old_type(t, all, e)}>"
     TyNamed(name, args) => {
-      let own = if all.contains(name) { "${name}Before${t.n}" } else { name }
+      let own = if all.contains(name) { "${flat(name)}Before${t.n}" } else { name }
       let inside = for a in args with out = [] { out.push(old_type(t, all, a)) }
       if args == [] { own } else { "${own}<${inside.join(", ")}>" }
     }
@@ -271,7 +274,7 @@ fn old_decl(t: Turn, all: List<Str>, name: Str) -> Str fails Str {
   }
   if old.tparams != [] || new.tparams != [] { fail "`${name}` is generic, which has no conversion yet" }
   if (old.field_names == None) != (new.field_names == None) { fail "`${name}` is another kind of type now" }
-  let head = "fn adopt_${name}_${t.n}(old: ${name}Before${t.n}) -> ${name} {"
+  let head = "fn adopt_${flat(name)}_${t.n}(old: ${flat(name)}Before${t.n}) -> ${name} {"
   match old.field_names {
     Some(labels) => {
       let had = for i in 0..labels.len() with out = [] { out.push(TypedName { name: labels[i], ty: old.variants[0].fields[i] }) }
@@ -283,12 +286,12 @@ fn old_decl(t: Turn, all: List<Str>, name: Str) -> Str fails Str {
         let value = carried(t, all, from, to) catch { why => fail "`${name}.${wanted[i]}`: ${why}" }
         out.push("${wanted[i]}: ${value}")
       }
-      "struct ${name}Before${t.n} { ${fields.join(", ")} }\n${head} ${name} { ${made.join(", ")} } }\n"
+      "struct ${flat(name)}Before${t.n} { ${fields.join(", ")} }\n${head} ${name} { ${made.join(", ")} } }\n"
     }
     None => {
       let cases = for v in old.variants with out = [] {
         let types = for f in v.fields with out = [] { out.push(old_type(t, all, f)) }
-        out.push("${v.name}Before${t.n}${if types == [] { "" } else { "(${types.join(", ")})" }}")
+        out.push("${flat(home_of(name) ++ v.name)}Before${t.n}${if types == [] { "" } else { "(${types.join(", ")})" }}")
       }
       let arms = for v in old.variants with out = [] {
         let same = for x in new.variants with found = None { if x.name == v.name { Some(x) } else { found } }
@@ -301,9 +304,9 @@ fn old_decl(t: Turn, all: List<Str>, name: Str) -> Str fails Str {
         let made = for i in 0..names.len() with out = [] { out.push(converted(t, all, names[i], v.fields[i], to.fields[i], 0)?) }
         let left = if names == [] { "" } else { "(${names.join(", ")})" }
         let right = if made == [] { "" } else { "(${made.join(", ")})" }
-        out.push("${v.name}Before${t.n}${left} => ${v.name}${right}")
+        out.push("${flat(home_of(name) ++ v.name)}Before${t.n}${left} => ${home_of(name)}${v.name}${right}")
       }
-      "enum ${name}Before${t.n} { ${cases.join(", ")} }\n${head} match old { ${arms.join(", ")} } }\n"
+      "enum ${flat(name)}Before${t.n} { ${cases.join(", ")} }\n${head} match old { ${arms.join(", ")} } }\n"
     }
   }
 }
@@ -346,7 +349,7 @@ fn converted(t: Turn, all: List<Str>, e: Str, from: Ty, to: Ty, depth: Int) -> S
             let value = converted(t, all, x, args[1], more[1], depth + 1)?
             "(for k${depth} in ${e}.keys() with ${out} = map() { match ${e}.lookup(k${depth}) { Some(${x}) => ${out}.put(${key}, ${value}), None => ${out} } })"
           } else if all.contains(name) {
-            "adopt_${name}_${t.n}(${e})"
+            "adopt_${flat(name)}_${t.n}(${e})"
           } else {
             fail unlike(from, to)
           }
@@ -381,7 +384,7 @@ fn words_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
   if i >= text.size() {
     out
   } else if is_word(text.byte(i)) {
-    let end = word_end(text, i)
+    let end = name_end(text, i)
     words_in(text, end, out.push(text.slice(i, end)))
   } else {
     words_in(text, i + 1, out)
@@ -550,7 +553,7 @@ fn seen_in(source: Source, items: List<Item>, texts: List<TextMarks>) -> Known {
     match items[i] {
       FuncItem(f) => {
         let at = extent(items[i])
-        let again = source.text.slice(at.head, at.end).find_text("${f.name}(", 0) != None
+        let again = source.text.slice(at.head, at.end).find_text("${bare(f.name)}(", 0) != None
         Known { wholes: s.wholes.put(f.name, whole), loops: if again { s.loops.put(f.name, true) } else { s.loops } }
       }
       LayerItem(n, _, _, _) => Known { ..s, wholes: s.wholes.put(n.name, whole) }

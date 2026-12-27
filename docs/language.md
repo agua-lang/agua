@@ -1,7 +1,7 @@
 # Language guide
 
-A program is one file, or a folder of `.agua` files that share their names. It holds functions, types, services, layers
-and tests, in any order. Types and variants start with a capital letter; everything else starts lowercase. A new line
+A program is one file, or a folder of `.agua` files that share their names. Folders inside it are [modules](#modules). It
+holds functions, types, services, layers and tests, in any order. Types and variants start with a capital letter; everything else starts lowercase. A new line
 ends a statement, and `;` does too.
 
 ## Values
@@ -164,6 +164,37 @@ test "greets" {
   }
 }
 ```
+
+## Modules
+
+A folder inside the folder of a program is a module, with names of its own. Other code writes the name of the folder in
+front, as in `web::route`, and there is nothing to import.
+
+```rust
+// shop/web/pages.agua
+pub enum Page { Home, Missing(Str) }
+
+pub fn route(path: Str) -> Page { if path == "/" { Home } else { Missing(clean(path)) } }
+
+fn clean(path: Str) -> Str { path.trim() }
+
+// shop/main.agua
+fn title(page: web::Page) -> Str {
+  match page {
+    web::Home => "Shop"
+    web::Missing(path) => "Nothing at ${path}"
+  }
+}
+```
+
+- `pub` goes before `fn`, `struct`, `enum`, `service` or `layer`, and lets other modules use it. The variants of an enum and
+  the fields of a struct follow their type. What a `pub` declaration mentions has to be `pub` too.
+- Code in a module sees the names of the module, the built-in ones and the `pub` names of other modules. It never sees the
+  program around it, so a module works the same in every program.
+- A module cannot reuse a built-in name, such as `len` or `Some`.
+- Modules do not nest, and their names start with a lowercase letter.
+- Only modules that the code mentions are read, so a mistake or a test in any other folder goes unnoticed. A program that
+  is one file has no modules.
 
 ## Tests
 
