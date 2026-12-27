@@ -58,6 +58,7 @@ agua test examples/bank.agua
 ```
 
 Agua writes executables without a C compiler or linker, and signs those for macOS. You need clang only for `--optimize`.
+To optimize for another system, clang also needs the C library and a linker for it, such as `gcc-aarch64-linux-gnu` on Ubuntu.
 To build Agua itself, see [below](#work-on-the-compiler).
 
 | Command | What it does |
@@ -69,8 +70,8 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua test FILE [--runs N]` | Runs tests, and searches every contract with N inputs (default 500) |
 | `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
-| `agua build FILE --optimize` | Lets clang optimize it: slower to build, faster to run |
-| `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-arm64` or `wasm` |
+| `agua build FILE --optimize` | Lets clang optimize it: slower to build, usually faster to run. Also takes `--target`, except for `windows-x64` and `wasm` |
+| `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-arm64`, `windows-x64` or `wasm` |
 | `agua add ORG/NAME FOLDER` | Uses a [gota](docs/language.md#gotas), a package, from the [registry](https://agua-lang.org/gotas) |
 | `agua lock FOLDER` | Fetches the gotas of a program, and accepts them as they are now |
 | `agua offer FOLDER ORG/NAME VERSION` | Offers a gota to the registry, from a pipeline |

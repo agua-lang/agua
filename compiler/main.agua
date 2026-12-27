@@ -11,7 +11,7 @@ fn usage() -> Str {
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
-    "             [--optimize]         let clang optimize it: slower to build, faster to run",
+    "             [--optimize]         let clang optimize it, for linux-x64, linux-arm64 or macos-arm64",
     "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64, windows-x64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
     "  agua emit  [--test] FILE        print the C a program becomes",
@@ -41,9 +41,8 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
   let optimize = building && line.contains("--optimize")
   let asked = if building { line.split_at("--target") } else { [line] }
   let target = if asked.len() == 2 { asked[1].get(0).or("") } else { Process.platform() }
-  if asked.len() > 1 && (optimize || !native_targets().contains(target)) {
-    fail "--target takes one of ${native_targets().join(", ")}, and not together with --optimize"
-  }
+  if asked.len() > 1 && !native_targets().contains(target) { fail "--target takes one of ${native_targets().join(", ")}" }
+  if optimize && triple_of(target) == None { fail "--optimize works for linux-x64, linux-arm64 and macos-arm64, and not for ${target}" }
   let worker = building && line.contains("--worker")
   if worker && (optimize || asked.len() > 1) { fail "--worker chooses the target itself, so it goes without --target and --optimize" }
   let plain = asked[0] ++ (if asked.len() == 2 { without_first(asked[1]) } else { [] })
@@ -84,9 +83,9 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
     write_worker(file, without_slash(args.get(3).or("${without_extension(without_slash(file))}-worker")))?
     0
   } else if verb == "build" && args.len() == 2 {
-    build(file, without_extension(file) ++ (if target == "windows-x64" { ".exe" } else if target == "wasm" { ".wasm" } else { "" }), if optimize { None } else { Some(target) })?
+    build(file, without_extension(file) ++ (if target == "windows-x64" { ".exe" } else if target == "wasm" { ".wasm" } else { "" }), target, optimize)?
   } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
-    build(file, args[3], if optimize { None } else { Some(target) })?
+    build(file, args[3], target, optimize)?
   } else if verb == "emit" && args.len() == 2 {
     Console.print(to_c(file, false)?)
     0
@@ -455,49 +454,61 @@ fn written(path: Str, program: Bytes) -> Str needs Files fails FileError {
 
 // ---- Running clang ----
 
+// What clang calls the targets that the C runtime is written for.
+fn triple_of(target: Str) -> Option<Str> {
+  match target {
+    "linux-x64" => Some("x86_64-linux-gnu")
+    "linux-arm64" => Some("aarch64-linux-gnu")
+    "macos-arm64" => Some("arm64-apple-macos")
+    _ => None
+  }
+}
+
 // Leaves out unused code, symbols, unwind tables and padding between sections.
-fn small(opt: Str) -> List<Str> needs Process {
-  let shared = [opt, "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables"]
-  if Process.platform().starts_with("linux") {
+fn small(target: Str) -> List<Str> {
+  let shared = ["-O2", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables"]
+  if target.starts_with("linux") {
     shared ++ ["-s", "-no-pie", "-Wl,--gc-sections,--build-id=none,--hash-style=gnu,-z,norelro,-z,noseparate-code"]
   } else {
     shared ++ ["-Wl,-dead_strip,-x"]
   }
 }
 
-fn clang(c: Str, flags: List<Str>, folder: Str, out: Str) needs Files, Process fails Str {
+// Without `--target`, clang builds for this machine with what is installed on it.
+fn clang(c: Str, target: Str, folder: Str, out: Str) needs Files, Process fails Str {
   let file = "${folder}/program.c"
   Files.write(file, c) catch { e => fail "cannot write ${file}: ${explain(e)}" }
+  let foreign = target != Process.platform()
+  let flags = if foreign { ["--target=${must(triple_of(target))}"] ++ small(target) } else { small(target) }
   let status = Process.run(["clang", "-std=gnu11", "-w"] ++ flags ++ [file, "-o", out])
   Files.remove(file) catch { _ => () }
   if status == 127 { fail "cannot run clang, which Agua compiles through" }
+  if status != 0 && foreign { fail "clang could not build for ${target}; it needs the C library and a linker for that system, which Agua needs only for --optimize" }
   if status != 0 { fail "this is a bug in Agua: clang refused the generated code" }
 }
 
-// Without a target, clang optimizes the program for this machine.
-fn build(file: Str, out: Str, target: Option<Str>) -> Int needs Files, Process fails Str {
+fn build(file: Str, out: Str, target: Str, optimize: Bool) -> Int needs Files, Process fails Str {
   if out == file { fail "the output would overwrite ${file}; choose another name with -o" }
-  let direct = target.or("")
-  if native_targets().contains(direct) {
-    write_native(file, out, direct)?
-  } else {
+  if optimize {
     check_lock(without_slash(file), load(file, false)?, true)?
     let c = to_c(file, false)?
     let folder = Process.temp_dir()
-    let result = built(c, small("-O2"), folder, out)
+    let result = built(c, target, folder, out)
     Files.remove(folder) catch { _ => () }
     if result != "" { fail result }
+  } else {
+    write_native(file, out, target)?
   }
   0
 }
 
 // The error message, or nothing.
-fn built(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Process {
-  let done = built_text(c, flags, folder, out) catch { message => message }
+fn built(c: Str, target: Str, folder: Str, out: Str) -> Str needs Files, Process {
+  let done = built_text(c, target, folder, out) catch { message => message }
   done
 }
 
-fn built_text(c: Str, flags: List<Str>, folder: Str, out: Str) -> Str needs Files, Process fails Str {
-  clang(c, flags, folder, out)?
+fn built_text(c: Str, target: Str, folder: Str, out: Str) -> Str needs Files, Process fails Str {
+  clang(c, target, folder, out)?
   ""
 }
