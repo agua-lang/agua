@@ -43,6 +43,7 @@ if (verb === 'run') {
       list: ({ prefix, startAfter = '' }) => later({ objects: [...kept.keys()].filter(k => k.startsWith(prefix) && k > startAfter).sort().map(key => ({ key })) }),
       delete: key => later(kept.delete(key)),
     },
+    LIMITER: { limit: ({ key, delta }) => { const used = kept.get(`limit ${key}`) ?? 0; if (used < 2) kept.set(`limit ${key}`, used + delta); return later({ success: used < 2 }) } },
     EMAIL: { send: message => { console.log(JSON.stringify(message)); return later() } },
   }
   globalThis.fetch = async (url, options) => {
@@ -54,7 +55,7 @@ if (verb === 'run') {
     console.log(method, at, answer.status, answer.headers.get('x-query'), await answer.text())
   }
   if (verb === 'wait') {
-    for (const at of ['/query', '/half', '/conflict', '/bucket', '/http', '/lost', '/email', '/crypto', '/weak', '/trap']) await ask('GET', at)
+    for (const at of ['/query', '/half', '/conflict', '/bucket', '/http', '/lost', '/email', '/limit', '/crypto', '/weak', '/trap']) await ask('GET', at)
     // Two programs that wait at the same time do not get each other's answers.
     const both = await Promise.all(['/echo?one', '/echo?two'].map(at => worker.fetch(new Request('http://agua' + at), env)))
     console.log(await both[0].text(), await both[1].text())
@@ -62,5 +63,9 @@ if (verb === 'run') {
     await ask('GET', '/a?b=1')
     await ask('POST', '/a', 'one\ntwo\n\n')
     await ask('GET', '/trap')
+    for (const more of [0, 1]) {
+      const answer = await worker.fetch(new Request('http://agua/a', { method: 'POST', body: new Uint8Array(16 * 1024 * 1024 + more).fill(65) }), env)
+      console.log(answer.status, (await answer.text()).length)
+    }
   }
 }

@@ -244,7 +244,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let built = agua(under, ["build", "${under.folder}/server.agua", "--worker", "-o", "${under.folder}/server"])?
   let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
-  failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal"), ran)
+  failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "\n201 16777220\n413 17\n"), ran)
     + waiting(under, node)?
 }
 
@@ -253,7 +253,7 @@ fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails
   let folder = "${under.folder}/waiting"
   let built = agua(under, ["build", "tests/worker.agua", "--worker", "-o", folder])?
   let settings = Files.read("${folder}/wrangler.jsonc")?
-  let bound = built.status == 0 && has_text(settings, "DATABASE") && has_text(settings, "BUCKET") && has_text(settings, "EMAIL")
+  let bound = built.status == 0 && has_text(settings, "DATABASE") && has_text(settings, "BUCKET") && has_text(settings, "EMAIL") && has_text(settings, "LIMITER")
   let failed = verdict("a Worker gets the settings for its services", bound, built)
   if agua(node, ["-e", "process.exit(WebAssembly.Suspending ? 0 : 1)"])?.status != 0 {
     Console.print("ok    skipped: this Node is too old for a Worker that waits")
@@ -269,6 +269,7 @@ fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails
       "GET /lost 200 null failed: cannot reach https://lost/",
       "{\"from\":\"a@b.c\",\"to\":\"d@e.f\",\"subject\":\"s\",\"text\":\"t\"}",
       "GET /email 200 null sent",
+      "GET /limit 200 null true false true",
       // SHA-256 of "abc", from the standard.
       "GET /crypto 200 null [true, true, true] [false, false, false, false, false, false] true ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0",
       "GET /weak 200 null failed: an RSA key of 1024 bits is not safe; it needs 2048",

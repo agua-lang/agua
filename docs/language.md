@@ -231,7 +231,7 @@ as `http://localhost:8787`.
 - You can leave `gotas/` out of version control: every command first fetches what is missing, and checks its hash. A build
   needs no network when nothing is missing.
 - `agua lock` also says when there is a newer version, and when one you use was withdrawn. A withdrawn version still builds
-  where it is locked, but nobody can add it.
+  where it is locked, but nobody can add it. One that does harm can be blocked, and then nobody can fetch it any more.
 
 Agua uses curl to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
 
@@ -271,6 +271,8 @@ too, and the visitor gets status 500. `Clock.now_ms` works, and `Process.variabl
 Worker that are texts, but there are no files and no other programs. [`site`](../site) is a small example, and
 [`registry`](../registry) one that uses everything below.
 
+A request of more than 16 MiB gets the answer 413 before the program runs.
+
 ### Databases, files, email and other servers
 
 The module `worker` is part of Agua. A server that declares its services in `needs` can use them, and each call waits for its
@@ -282,6 +284,7 @@ answer while other requests go on:
 | `worker::Bucket` | `read(key) -> Option<Bytes>`, `write(key, data)`, `create(key, data) -> Bool`, `remove(key)`, `list(prefix, after) -> List<Str>` | `BUCKET`, an R2 bucket |
 | `worker::Http` | `send(call) -> Response` | |
 | `worker::Email` | `send(message)` | `EMAIL`, Cloudflare's Email Service |
+| `worker::Limiter` | `allow(key, cost) -> Bool` | `LIMITER`, a rate limit |
 | `worker::Crypto` | `random(count) -> Bytes`, `sha256(data) -> Bytes`, `verify(key, data, signature) -> Bool` | |
 
 ```rust
@@ -298,6 +301,8 @@ fn title(id: Int) -> Option<worker::Value> needs worker::Database fails worker::
 - `Database.change` makes all of its changes or none. `Bucket.create` writes only if the key is new, and says whether it did.
 - `Bucket.list` returns some of the keys after `after`. Ask again with the last one until the list is empty.
 - `Http.send` does not follow redirects.
+- `Limiter.allow` says whether `key` has something left of its share, and then takes `cost` from it. `wrangler.jsonc` says how
+  much each key gets in a minute. Cloudflare counts in each of its locations and not exactly.
 - `Crypto.random` gives bytes that nobody can guess, for tokens and sessions. `digest` is no replacement for `sha256`.
 - `Crypto.verify` takes a `worker::Rsa(modulus, exponent)`, `worker::P256(x, y)` or `worker::Ed25519(x)`, which are the keys of
   `RS256`, `ES256` and `EdDSA`. A wrong signature is `false`. What cannot be a key is `Failed`, and so is an RSA key below

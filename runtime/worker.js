@@ -10,8 +10,22 @@ async function pack(request) {
   const headers = [...request.headers]
   const lines = [request.method, url.pathname, url.search.slice(1), headers.length, ...headers.flat()]
   const head = encoder.encode(lines.join('\n') + '\n')
-  const body = new Uint8Array(await request.arrayBuffer())
-  return joined([head, body])
+  return joined([head, ...await parts(request)])
+}
+
+// A Worker has 128 MB of memory, and a body is copied a few times on its way into the program.
+const largest = 16 * 1024 * 1024
+class TooLarge extends Error {}
+
+async function parts(request) {
+  const all = []
+  let size = 0
+  for await (const part of request.body ?? []) {
+    size += part.length
+    if (size > largest) throw new TooLarge()
+    all.push(part)
+  }
+  return all
 }
 
 function unpack(bytes, method) {
@@ -125,6 +139,10 @@ const operations = {
     const html = r.size() === 1 ? { html: r.text() } : {}
     await bound(env, 'EMAIL').send({ from, to, subject, text: plain, ...html })
     return int(0)
+  },
+  async allow(r, env) {
+    const { success } = await bound(env, 'LIMITER').limit({ key: r.text(), delta: r.size() })
+    return int(success ? 1 : 0)
   },
   async random(r) {
     const all = new Uint8Array(r.size())
@@ -269,7 +287,12 @@ async function run(input, env) {
 
 export default {
   async fetch(request, env) {
-    const { code, response } = await run(await pack(request), env)
+    let input
+    try { input = await pack(request) } catch (e) {
+      if (e instanceof TooLarge) return new Response('Content Too Large', { status: 413 })
+      throw e
+    }
+    const { code, response } = await run(input, env)
     return code === 0 ? unpack(response, request.method) : new Response('Internal Server Error', { status: 500 })
   },
 }

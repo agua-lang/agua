@@ -48,6 +48,12 @@ pub service Email {
   fn send(message: Message) fails Problem
 }
 
+// Cloudflare's rate limits. wrangler.jsonc says how much each key may use in a minute.
+pub service Limiter {
+  // Whether `key` has not used up its share yet. If so, `cost` counts toward it.
+  fn allow(key: Str, cost: Int) -> Bool fails Problem
+}
+
 pub service Crypto {
   // Bytes that nobody can guess.
   fn random(count: Int) -> Bytes
@@ -120,6 +126,10 @@ layer CloudEmail for Email {
     }
     let _ = answered(all)?
   }
+}
+
+layer CloudLimiter for Limiter {
+  fn allow(key: Str, cost: Int) -> Bool fails Problem { answered(asking("allow").add_text(key).push_bytes(cost, 8))?.next_number().number == 1 }
 }
 
 layer CloudCrypto for Crypto {

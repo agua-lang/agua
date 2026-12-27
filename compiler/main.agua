@@ -399,6 +399,7 @@ fn binding_of(service_name: Str, worker: Str) -> Option<Binding> {
     "Database" => Some(Binding { name: "DATABASE", setting: "\"d1_databases\": [{ \"binding\": \"DATABASE\", \"database_name\": \"${worker}\" }]" })
     "Bucket" => Some(Binding { name: "BUCKET", setting: "\"r2_buckets\": [{ \"binding\": \"BUCKET\", \"bucket_name\": \"${worker}\" }]" })
     "Email" => Some(Binding { name: "EMAIL", setting: "\"send_email\": [{ \"name\": \"EMAIL\" }]" })
+    "Limiter" => Some(Binding { name: "LIMITER", setting: "\"ratelimits\": [{ \"name\": \"LIMITER\", \"namespace_id\": \"1\", \"simple\": { \"limit\": 600, \"period\": 60 } }]" })
     _ => None
   }
 }

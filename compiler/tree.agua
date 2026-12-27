@@ -114,7 +114,7 @@ fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edit
 // The module that is part of Agua, and what it offers. Its code is in runtime/worker.agua.
 fn worker_home() -> Str { "worker" ++ "::" }
 fn worker_services() -> List<Str> {
-  for name in ["Database", "Bucket", "Http", "Email", "Crypto"] with all = [] { all.push(worker_home() ++ name) }
+  for name in ["Database", "Bucket", "Http", "Email", "Crypto", "Limiter"] with all = [] { all.push(worker_home() ++ name) }
 }
 
 fn must<T>(found: Option<T>) -> T {
