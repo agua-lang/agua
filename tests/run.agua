@@ -256,7 +256,7 @@ struct Edited { text: Str, failed: Int }
 
 // The compiler builds itself, and the result compiles it to the same C.
 // Edits a program while it runs. It has to keep its state through all of it.
-enum Step { Change(Str, Str), Say(Str), See(Str), Ask(Str, Str) }
+enum Step { Change(Str, Str), Say(Str), See(Str), Ask(Str, Str), Look }
 
 fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError {
   let steps = [
@@ -276,6 +276,7 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
     Ask("Till.total()", "800\n"),
     Say("kiwi"), See("kiwi for 4 |"),
     Say("plum"), See("fig\", price: 3, tag: None }, Item { name: \"kiwi\", price: 4, tag: None }, Item { name: \"plum\", price: 4, tag: Some(1) }]"),
+    Look,
   ]
   let redrawn = [
     See("page 0 of 0"),
@@ -290,6 +291,8 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
     Change("of \${seen}", "of \${seen} \${all}"), Change("show(0, Edits.loaded())", "show(0, Edits.loaded(), [])"), See("page: 3[] of 3 []"),
     // Code that was waiting finishes as it was, so this edit still draws, and only the one after it ends the loop.
     Change("show(n + 1, now, all.push(now))", "Console.print(\"bye \${now}\")"), See("page: 4[] of 4 [4]"),
+    // The program ends after this, and `agua dev` removes its number.
+    Look,
     Change("\"\${title}: \${n}", "\"\${title}; \${n}"), See("bye 5"),
   ]
   session(under, "live", "a running program keeps its state through edits", steps)?
@@ -324,16 +327,18 @@ fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs 
         let ran = agua(under, ["eval", file, text])?
         if ran.output == answer { "" } else { "`${text}` gave ${ran.output}" }
       }
+      Look => {
+        // Not every system lets a program write to memory that it runs. Linux does, so it needs a check.
+        let look = "test -d /proc || exit 0; maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
+        let ran = agua(Under { ..under, agua: "sh" }, ["-c", look, under.folder])?
+        if ran.status == 0 { "" } else { "it can write to its code: ${ran.output}" }
+      }
     }
     if problem == "" { failed } else { failed + verdict(title, false, Ran { status: 1, output: problem }) }
   }
-  // Not every system lets a program write to memory that it runs. Linux does, so it needs a check.
-  let look = "test -d /proc || exit 0; maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
-  let apart = agua(Under { ..under, agua: "sh" }, ["-c", look, under.folder])?
   let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
   let ended = appears(folder, "status 0")
   failed + verdict(title, failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
-    + verdict("${name} never writes to its code", apart.status == 0, apart)
 }
 
 fn appears(folder: Str, text: Str) -> Bool needs Process {
