@@ -1,0 +1,217 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agua</title>
+<style>
+*{margin:0}body{background:#f2f6fa}canvas{display:block;width:100vw;height:100dvh;touch-action:none}svg{display:none;position:absolute;left:36%;width:59%;top:50%;transform:translateY(-44%);fill:#0518ba}.hero svg{display:block}.hero canvas{position:absolute;inset:0;margin:auto;height:min(100dvh,50vw)}canvas.failed{background:linear-gradient(162deg,transparent 47%,#1132dd 47%);border:.7vmin solid #172a88;border-bottom-width:4vmin;border-radius:4vmin;width:70vmin;height:70vmin;position:absolute;inset:0;margin:auto}
+</style>
+<canvas aria-label="A square tumbler with a wave of blue water"></canvas>
+<svg viewBox="0 0 440 141" aria-label="agua" fill-rule="evenodd"><defs>
+<path id="a" d="M5 16 Q20 0 54 0 Q101 0 101 42 V100 H65 V89 Q55 102 32 102 Q0 102 0 73 C0 37 43 47 64 32 C64 20 39 18 18 35 Z M64 52 C58 58 36 56 36 70 C36 84 64 81 64 61Z"/></defs>
+<use href="#a"/><use href="#a" x="338"/>
+<path d="M180 2H217V95Q217 141 161 141Q129 141 113 127L127 106Q137 116 159 116Q180 116 180 96V85Q170 97 150 97Q109 97 109 49Q109 0 151 0Q170 0 180 14ZM180 32Q146 19 146 49T180 65Z M226 2H264V63C264 80 292 76 292 60V2H330V100H293V87Q282 102 259 102Q226 102 226 68Z"/></svg>
+<script>
+const canvas=document.querySelector('canvas'),gl=canvas.getContext('webgl2',{alpha:location.search.includes('clear'),antialias:false});
+const params=new URLSearchParams(location.search),still=params.has('t'),hero=params.has('hero'),clear=params.has('clear');
+if(hero) document.body.className='hero';
+if(clear) document.body.style.background='none';
+if(!gl){canvas.className='failed';document.title='ready'}else{
+const program=gl.createProgram();
+function attach(type,source){const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(program,s)}
+attach(gl.VERTEX_SHADER,`void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0,1);}`);
+attach(gl.FRAGMENT_SHADER,`precision highp float;
+uniform vec2 size;uniform float phase,push,lockup;
+uniform float clear;
+out vec4 frag;
+float aa,cover;
+float S(float a,float b,float x){return smoothstep(0.,1.,(x-a)/(b-a));}
+float G(float x,float r){x/=max(aa,r);return exp(-x*x);}
+float box(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(0.,max(q.x,q.y))-r;}
+float strip(float v,float a,float b,float r){return S(a-r,a+r,v)*S(b+r,b-r,v);}
+// Distances in half-widths. The wall section is swept along a rounded square.
+const float bottom=-.93, lip=.885, wall=.085;
+float corner(vec2 q){return length(max(q,0.))+min(0.,max(q.x,q.y));}
+float plan(vec3 p){return corner(abs(p.xz)-vec2(.729))-.271;}
+float shell(vec3 p,float r){
+ if(p.y>lip)return length(vec2(r+wall*.5,p.y-lip))-wall*.5;
+ float outside=corner(vec2(r,bottom-p.y)+.093)-.093;
+ float voidSpace=corner(vec2(r+wall,bottom+.198+.019*dot(p.xz,p.xz)-p.y)+.142)-.142;
+ return max(outside,-voidSpace);
+}
+float level(vec3 p,float r){
+ float x=p.x,z=p.z;
+ float rise=(.34*cos(phase)+.27*push)*sin(2.34*x+.27*sin(phase)-.056*z);
+ rise+=.071*sin(5.*x+phase*2.+z*.49)+.021*cos(8.*x-phase*3.+z*1.3);
+ return p.y-.098-rise-.026*exp(min(0.,(r+wall)*33.));
+}
+// Distance to the next interface in air (0), glass (1) or water (2).
+float distanceTo(vec3 p,vec3 dir,int medium,out bool freeSurface){
+ float r=plan(p),d=shell(p,r);freeSurface=false;
+ if(medium==1)return -d;
+ if(r<-.035&&p.y>bottom+.15){
+   float w=level(p,r)*(medium==2?-1.:1.);
+   float slope=abs(dir.y)+1.75*abs(dir.x)+.11*abs(dir.z);
+   float alongSide=.729-abs(p.z);
+   float stepLimit=max(-r-wall-.109,alongSide);
+   if(alongSide>0.)slope+=.87*abs(dir.x);
+   w=max(.48*w,min(w/max(.18,slope),stepLimit));
+   // Along a straight side, advancing to the end of the plane is safe.
+   if(p.y>-.46&&p.y<.72&&alongSide>0.)
+     d=max(d,min(min(.72-p.y,p.y+.46),min(alongSide,d/max(abs(dir.x),.001))));
+   if(w<d){freeSurface=true;return w;}
+ }
+ return d;
+}
+float field(vec3 p,bool wet){return wet?level(p,plan(p)):shell(p,plan(p));}
+vec3 normalAt(vec3 p,bool wet){
+ vec2 e=vec2(.00024,0.);
+ return normalize(vec3(field(p+e.xyy,wet)-field(p-e.xyy,wet),field(p+e.yxy,wet)-field(p-e.yxy,wet),field(p+e.yyx,wet)-field(p-e.yyx,wet)));
+}
+vec3 studio(vec3 p,vec3 v){
+ float y=v.y,x=v.x;
+ vec3 sky=mix(vec3(.95,.975,1.),vec3(.65,.74,.87),S(-.18,.49,y+.089*x));
+ // Side flags and softboxes, in studio space.
+ vec3 q=p+v*(2.22-sign(x)*p.x)/max(.0001,abs(x));
+ float flag=strip(q.z+.13*q.y,-3.2,3.38,.24)*S(-1.,-.45,q.y);
+ sky=mix(sky,vec3(.021,.037,.092),flag);
+ sky+=vec3(1.,1.,1.05)*strip(q.z-.19*q.y,-1.3,-.21,.17)*S(-.84,.08,q.y);
+ sky+=vec3(1.1)*strip(q.z+.07*q.y,1.38,1.94,.07)*S(-1.1,.31,q.y);
+ sky=mix(sky,vec3(.045,.061,.105),S(.57,.77,v.z));
+ sky+=vec3(1.)*S(.48,.66,y)*S(.3,.63,v.z);
+ vec2 panel=p.xy+v.xy*(3.-p.z)/max(.01,v.z);
+ sky=mix(sky,vec3(.013,.02,.049),S(.26,.38,y)*S(.09,-.14,v.z));
+ sky+=vec3(1.6)*strip(y,.68,.81,.014)*S(-.18,-.44,v.z);
+ if(y<-.0001){
+  vec2 a=p.xz+v.xz*((bottom-p.y)/y);
+  float d=box(a,vec2(.95,.96),.23);
+  vec3 floorCol=mix(vec3(.79,.865,.97),vec3(1.),S(-5.,1.2,a.y-.21*a.x));
+  floorCol-=vec3(.65,.46,.23)*G(max(d,0.),.42);
+  floorCol-=vec3(.54,.54,.46)*G(a.y+1.48,.77)*G(a.x-.36,.89)*S(1.31,.81,abs(a.x));
+  floorCol+=vec3(.34,.46,.63)*G(a.y+2.21,.51)*G(a.x+.67,.69)*G(a.x,.99);
+  floorCol+=vec3(.66,1.34,.54)*G(a.y+3.66,1.72)*G(a.x+.41,.51);
+  floorCol+=vec3(.54,.59,.46)*G(d+.37,.26);
+  floorCol-=vec3(.41,.42,.31)*G(d,.06);
+  float f=a.y-1.34+.19*a.x*a.x-.12*a.x;
+  floorCol+=vec3(.26,.41,.91)*G(f,.17)*G(a.x,1.13);
+  floorCol+=vec3(.72,.84,1.)*G(f+.082*sin(6.*a.x+phase),.046)*G(a.x-.63,.71);
+  floorCol+=vec3(.28,.44,.88)*G(f+.165,.027)*G(a.x-.91,.54);
+  sky=mix(sky,floorCol,S(-6.,-2.,a.y)*S(3.8,2.,abs(a.x)));
+ }
+ // Slim key and fill in front of the tabletop.
+ sky+=vec3(12.)*strip(panel.x+.014*panel.y,-.854,-.78,.017)*G(panel.y+.45,.63)*S(.82,.97,v.z);
+ sky+=vec3(11.)*strip(panel.x-.014*panel.y,.751,.796,.013)*G(panel.y+.56,.65)*S(.82,.97,v.z);
+ sky+=vec3(1.7)*strip(panel.x+.016*panel.y,-.706,-.62,.012)*G(panel.y+.34,.76)*S(.82,.97,v.z);
+ vec2 rear=p.xy+v.xy*(-2.6-p.z)/min(-.01,v.z);
+ sky=mix(sky,vec3(.03,.042,.088),S(1.17,1.28,rear.y)*S(-.75,-.95,v.z));
+ sky+=vec3(.08,1.,.85)*G(rear.x-.39,.49)*G(rear.y+.23,.19)*S(-.93,-.99,v.z)*S(1.15,.85,abs(rear.x));
+ sky*=1.-vec3(.5,.36,.1)*G(rear.y+.77-.16*rear.x,.29)*G(rear.x-.55,.76)*S(-.93,-.99,v.z)*S(1.15,.89,abs(rear.x));
+ vec3 topFlag=vec3(.025,.042,.089)+vec3(.65,.73,.82)*G(y+.58,.081)+.49*G(p.x+.5,.16);
+ sky=mix(sky,topFlag,strip(y,-.93,-.31,.06)*S(-.08,-.4,v.z)*S(.14,.79,p.y));
+ return sky;
+}
+float ior(int m){return m==1?1.5:m==2?1.33:1.;}
+vec3 background(vec2 uv,vec3 p,vec3 ray){
+ vec3 backdrop=mix(vec3(.95,.975,1.),vec3(.785,.852,.95),S(.72,2.8,uv.y));
+ float floorMask=S(-.26,-.69,uv.y)*S(2.2,1.3,abs(uv.x));
+ if(floorMask==0.)return backdrop;
+ return mix(backdrop,studio(p,ray),floorMask);
+}
+vec3 trace(vec2 uv){
+ cover=1.-clear;
+ vec3 eye=vec3(.22,3.06,20.);
+ vec3 aim=normalize(-eye),right=normalize(cross(aim,vec3(0,1,0)));
+ vec3 ray=normalize(-eye+uv.x*right+uv.y*cross(right,aim));
+ vec3 p=eye+ray*((1.002-eye.z)/ray.z);
+ if(abs(uv.x)>1.1||abs(uv.y)>1.16)return background(uv,p,ray);
+ vec3 color=vec3(0.),through=vec3(1.);
+ int m=0;
+ for(int j=0;j<5;j++){
+  bool wet=false,hit=false;
+  vec3 start=p;
+  float travel=0.;
+  for(int i=0;i<68;i++){
+   float t=distanceTo(p,ray,m,wet);
+   if(t<.00022){hit=true;break;}
+   p+=t*ray;travel+=t;
+   if((p.y<bottom-.001&&ray.y<0.)||(p.y>.929&&ray.y>0.)||abs(p.z)>1.002||(abs(p.x)>1.002&&ray.x*p.x>0.))break;
+  }
+  if(m==2)through*=exp(-vec3(1.5,.6,.03)*travel);
+  if(m==1)through*=exp(-vec3(.19,.099,.04)*travel);
+  if(!hit){if(j==0)return background(uv,start,ray);p=start;break;}
+  cover=1.;
+  vec3 n=normalAt(p,wet);
+  if(dot(n,ray)>0.)n=-n;
+  int next=wet?(m==2?0:2):(m!=1?1:((plan(p)<-.036&&p.y>bottom+.13&&level(p,plan(p))<0.)?2:0));
+  float eta=ior(m)/ior(next);
+  vec3 transmitted=refract(ray,n,eta),mirror=reflect(ray,n);
+  if(dot(transmitted,transmitted)<.5){ray=mirror;p+=n*.001;}
+  else{
+   float f=(1.-eta)/(1.+eta);f*=f;
+   f+=(1.-f)*pow(clamp(1.+dot(n,eta>1.?transmitted:ray),0.,1.),5.);
+   vec3 ref=min(studio(p,mirror),vec3(j==0?14.:1.7));
+   if(wet)ref=ref*vec3(.045,.84,1.49)+vec3(.0,.43,.86);
+   color+=through*f*ref;
+   through*=1.-f;ray=transmitted;p-=n*.001;m=next;
+  }
+ }
+ return color+through*min(vec3(1.72),studio(p,ray));
+}
+uniform int samples;
+void main(){float scale=min(size.x,size.y)*mix(.383,.254,lockup);aa=.65/scale;
+ vec2 p=(gl_FragCoord.xy-size*vec2(mix(.5,.181,lockup),.5))/scale-vec2(0,.05);
+ vec3 color=vec3(0.);
+ float alpha=0.;
+ // The sides and foot contain many subpixel reflections.
+ int count=(samples>3&&(abs(p.x)>.76||abs(p.y)>.74)&&abs(p.x)<1.07&&abs(p.y)<1.15)?12:samples;
+ vec2 offset=count==1?vec2(0):vec2(-.375,.125);
+ for(int k=0;k<12;k++){
+  if(k==4)offset=vec2(-.155,-.194);
+  if(k==8)offset=vec2(-.439,-.379);
+  vec3 light=clamp(trace(p+offset/scale),0.,1.);
+  color+=light*cover;alpha+=cover;
+  if(k+1>=count)break;
+  offset=vec2(offset.y,-offset.x);
+ }
+ color/=float(count);alpha/=float(count);
+ float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+ frag=vec4(clamp(color+(noise-.5)*.009,0.,1.)*step(.001,alpha),alpha);}`);
+gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+let time=Number(params.get('t'))||0,last=0,tilt=0,speed=0,raf=0;
+const motion=matchMedia('(prefers-reduced-motion: reduce)'),U=name=>gl.getUniformLocation(program,name);
+let budget=540000,slow=0,fast=0,rays=1,late=0,capped=false;
+const paused=()=>still||motion.matches;
+function draw(){
+ gl.uniform2f(U('size'),canvas.width,canvas.height);
+ gl.uniform1i(U('samples'),paused()?4:rays);
+ gl.uniform1f(U('lockup'),+hero);gl.uniform1f(U('clear'),+clear);
+ gl.uniform1f(U('phase'),Math.PI*2*(time%4)/4);
+ gl.uniform1f(U('push'),tilt);
+ gl.drawArrays(gl.TRIANGLES,0,3);
+ if(paused()){gl.finish();document.title='ready'}
+ else if(document.title!=='ready')document.title='ready';
+}
+function frame(now){
+ const elapsed=last?(now-last)/1000:0;last=now;
+ slow=elapsed>.049?slow+1:0;
+ // Smooth the edges where the device has time to spare, and stop for good if it does not.
+ fast=elapsed>0&&elapsed<.021?fast+1:0;
+ if(fast>=30&&!capped)rays=3;
+ if(rays>1&&elapsed>.03&&++late>5){rays=1;capped=true}
+ if(slow>=5&&budget>105000){budget=Math.max(105000,budget*.57);slow=0;resize()}
+ time+=elapsed;
+ // Exact damped oscillator, independent of frame cadence.
+ const dt=Math.min(elapsed,2),c=Math.cos(5.5*dt),s=Math.sin(5.5*dt),decay=Math.exp(-1.6*dt);
+ const displacement=decay*(tilt*c+(speed+1.6*tilt)*s/5.5);
+ speed=decay*(speed*c-(1.6*speed+32.81*tilt)*s/5.5);
+ tilt=Math.max(-.55,Math.min(.55,displacement));
+ draw();raf=requestAnimationFrame(frame);
+}
+function resize(){
+ const ratio=Math.min(2,devicePixelRatio,Math.sqrt((paused()?4200000:budget)/(canvas.clientWidth*canvas.clientHeight)));
+ canvas.width=Math.round(canvas.clientWidth*ratio);canvas.height=Math.round(canvas.clientHeight*ratio);
+ gl.viewport(0,0,canvas.width,canvas.height);
+}
+function reset(){
+ cancelAnimationFrame(raf);last=0;if(document.hidden)return;
+ resize();draw();if(!paused())raf=requestAnimationFrame(frame);
+}
+function stir(e){if(still||motion.matches)return;let force=e.type==='pointerdown'?(e.clientX/innerWidth-.5)*9+1:e.movementX*.034;speed=Math.max(-5,Math.min(5,speed+force))}
+canvas.onpointermove=canvas.onpointerdown=stir;onresize=reset;document.onvisibilitychange=reset;motion.onchange=reset;reset();
+}</script></html>

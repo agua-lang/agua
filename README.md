@@ -1,3 +1,10 @@
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/logo.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.webp">
+  <img src="docs/assets/logo.webp" alt="Agua: a square glass with a wave of blue water" width="440">
+</picture>
+
 # Agua
 
 Agua is a pure, compiled language. A function's signature says what it needs, how it can fail and what it promises.
