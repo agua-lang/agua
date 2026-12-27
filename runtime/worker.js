@@ -114,8 +114,14 @@ const operations = {
     return int(0)
   },
   async create(r, env) {
-    const made = await bound(env, 'BUCKET').put(r.text(), r.rest(), { onlyIf: new Headers({ 'if-none-match': '*' }) })
-    return int(made ? 1 : 0)
+    try {
+      const made = await bound(env, 'BUCKET').put(r.text(), r.rest(), { onlyIf: new Headers({ 'if-none-match': '*' }) })
+      return int(made ? 1 : 0)
+    } catch (e) {
+      // A locked bucket refuses to replace a file before it looks at the condition. It never refuses a new one.
+      if (String(e?.message).endsWith('(10069)')) return int(0)
+      throw e
+    }
   },
   async remove(r, env) {
     await bound(env, 'BUCKET').delete(r.text())

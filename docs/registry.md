@@ -10,7 +10,8 @@ from then on it never changes. There are no publishing tokens, so none can be st
 
 1. Sign in with GitHub and make a passkey.
 2. Create an organization. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
-   organization you run there, so nobody can take the name of someone else.
+   organization you run there, so nobody can take the name of someone else. If yours is missing, allow the app under
+   "Third-party access" in the settings of the organization on GitHub, then sign in again.
 3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.
 4. The pipeline [offers a version](#from-a-pipeline) with `agua offer`.
 5. The members get an email, and one of them reads what changed since the last version and publishes it.
@@ -150,16 +151,23 @@ It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` a
 
 ## Opening it
 
-Passkeys and tokens count for one address only, so choose `ORIGIN` for good before anyone signs up. In `build/registry`, after
-building as above:
+Passkeys and tokens count for one address only, so choose `ORIGIN` for good before anyone signs up.
+
+First create the OAuth app in the settings of the organization `agua-lang` on GitHub, and not in those of a person: GitHub
+hides an organization from apps that it neither owns nor allowed, and then nobody can take its name here. Then, in
+`build/registry`, after building as above:
 
 1. Create the database with `npx wrangler d1 create registry` and the bucket with `npx wrangler r2 bucket create registry`, and
    put the database's `database_id` into `wrangler.jsonc`.
 2. Lock the bucket, so that nobody can delete or replace a file: `npx wrangler r2 bucket lock add registry gotas gotas/ --retention-indefinite`.
-3. Let Cloudflare's Email Service send from the name of the server.
+3. Add the name of the server to Cloudflare's Email Sending, which creates the DNS records it needs.
 4. Create the tables with `npx wrangler d1 execute registry --remote --file ../../registry/schema.sql`.
-5. Take `agua-lang.org` from the Pages project that has it now, add it to `wrangler.jsonc` as a custom domain, and add `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` as `vars`.
-6. Run `npx wrangler secret put GITHUB_CLIENT_SECRET`, then `npx wrangler deploy`.
+5. Add `ORIGIN`, `GITHUB_CLIENT_ID` and `KEEPERS` to `wrangler.jsonc` as `vars`, and `"workers_dev": true`. Run
+   `npx wrangler deploy`, then `npx wrangler secret put GITHUB_CLIENT_SECRET`. Look at the pages at the `workers.dev` address.
+   Nobody can sign in there, because GitHub sends people to `ORIGIN`.
+6. Take `agua-lang.org` from the Pages project that has it now and delete its `CNAME` record, because a Worker cannot take a
+   name that has one. Add the name to `wrangler.jsonc` as a custom domain, set `workers_dev` to `false` and deploy again. To go
+   back, remove the custom domain, and give the name and the record back to the Pages project.
 7. Sign in and create the organization in `KEEPERS` before you tell anyone about the registry.
 
 `tests/registry.mjs` plays visitors, pipelines and attackers against it, and runs the commands of `agua` with it.

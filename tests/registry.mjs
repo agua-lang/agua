@@ -559,7 +559,13 @@ if (process.argv[2]) {
     },
     BUCKET: {
       get: async key => { await wait(); const data = kept.get(key); return data ? { arrayBuffer: async () => data.slice().buffer } : null },
-      put: async (key, data) => { await wait(); if (kept.has(key)) return null; kept.set(key, data.slice()); return {} },
+      // The bucket is locked, and a locked file refuses before R2 looks at any condition.
+      put: async (key, data) => {
+        await wait()
+        if (kept.has(key)) throw new Error('put: The object is locked by the bucket policy. (10069)')
+        kept.set(key, data.slice())
+        return {}
+      },
     },
     // Nothing here has an address, except where the limits are tried out.
     LIMITER: { limit: async ({ key, delta }) => {
