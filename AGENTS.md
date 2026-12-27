@@ -49,10 +49,11 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 - `compiler/` is the compiler, in the order the files run: `source`, `lexer`, `parser`, `check` (which produces the
   typed tree in `tree`) and `lastuse`. `prove` and `solve` prove contracts on the typed tree. `units` splits a program
   into units, looks them up in the cache and compiles the rest in parallel. For that, `native` and `values` write machine
-  code through the layers in `machine`, and link it (`macho` for macOS), while `emit` writes C. `live` makes the images
+  code through the layers in `machine`, and link it (`macho` for macOS, `pe` for Windows), while `emit` writes C. `live` makes the images
   that `dev` loads into a running program. `main` is the command line.
 - `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `--optimize`. `native.agua` is
-  written for Linux's system calls. For macOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`.
+  written for Linux's system calls. For macOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`,
+  and for Windows an `rt_windows_NUMBER` in `windows.agua`.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
   every check. Run both after changing the compiler or runtime.
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and

@@ -398,7 +398,7 @@ fn most_cells() -> Int { 524288 }
 
 // A jump to the address in the cell this far from the globals.
 fn put_jump(b: Bytes, target: Str, offset: Int) -> Bytes {
-  if target != "linux-x64" {
+  if target.ends_with("arm64") {
     // add x16, x28, ..; ldr x16, [x16]; br x16
     a_word(a_mem(a_add(b, 16, 28, offset), true, 16, 16, 0), 3592356352)
   } else {
@@ -413,13 +413,14 @@ fn live_image(
   // The first image is a program at a fixed address. The others count from their own start.
   let first = l.live.cells == 0
   let on_mac = target == "macos-arm64"
+  let on_windows = target == "windows-x64"
   let base = if first && !on_mac { image_start() } else { 0 }
   // The first image says where its changes are and how many, as the others do in their longer start.
-  let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else { elf_size() + 16 })
-  // On macOS the entries of the program and what they lead to go between its code and its constants, so there has to be room.
+  let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else if on_windows { 4096 + 16 } else { elf_size() + 16 })
+  // On macOS and Windows the entries of the program and what they lead to go between its code and its constants, so there has to be room.
   let code_end = start + code_size(all.placed)
   let data_at = paged(code_end + 32 * all.placed.len() + 16)
-  let apart = first && on_mac
+  let apart = first && (on_mac || on_windows)
   let at = if apart { places_at(all.placed, data_at, start) } else { places_from(all.placed, start) }
   let end = if apart { code_end } else { for i in 0..at.len() with end = start { most(end, at[i] + all.placed[i].size) } }
   let entries_at = (end + 15) / 16 * 16
@@ -480,7 +481,9 @@ fn live_image(
   if first {
     let head = empty_bytes().push_bytes(changes_at - base, 8).push_bytes(changes.byte_count() / 16, 8)
     let size = globals_size() + 8 * most_cells()
-    let program = if apart {
+    let program = if first && on_windows {
+      win_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
+    } else if on_mac {
       mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
     } else {
       elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)

@@ -340,18 +340,22 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     }
     KBin(op, a, b) => binary_value(op, a, b, e.span)
     KIf(cond, then, other) => {
-      let otherwise = Machine.new_label()
-      branch(cond, false, otherwise)
-      scoped(then, tail)
-      match other {
-        Some(o) => {
-          let end = Machine.new_label()
-          if known_type(then.ty) != TyNever { Machine.jump(end) }
-          Machine.place_label(otherwise)
-          scoped(o, tail)
-          Machine.place_label(end)
+      if asks_for_windows(cond) {
+        if Gen.whole().target == "windows-x64" { scoped(then, tail) } else { scoped(must(other), tail) }
+      } else {
+        let otherwise = Machine.new_label()
+        branch(cond, false, otherwise)
+        scoped(then, tail)
+        match other {
+          Some(o) => {
+            let end = Machine.new_label()
+            if known_type(then.ty) != TyNever { Machine.jump(end) }
+            Machine.place_label(otherwise)
+            scoped(o, tail)
+            Machine.place_label(end)
+          }
+          None => Machine.place_label(otherwise)
         }
-        None => Machine.place_label(otherwise)
       }
     }
     KMatch(subject, cases) => {
@@ -1000,6 +1004,13 @@ fn split_address(e: TExpr) -> Address {
   }
 }
 
+fn asks_for_windows(cond: TExpr) -> Bool {
+  match cond.kind {
+    KCall("rt_on_windows", _, _) => true
+    _ => false
+  }
+}
+
 fn global_of(address: TExpr) -> Option<Int> {
   match address.kind {
     KCall("rt_global", _, args) => constant(args[0])
@@ -1107,9 +1118,10 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "rt_syscall" => {
       arguments(args, 0)
       let n = constant(args[0]).or(0)
-      if Gen.whole().target == "macos-arm64" {
+      let target = Gen.whole().target
+      if !target.starts_with("linux") {
         for i in 0..6 { Machine.copy(i, i + 1) }
-        Machine.call_piece(raw("rt_system_${n}"))
+        Machine.call_piece(raw(if target == "macos-arm64" { "rt_system_${n}" } else { "rt_windows_${n}" }))
       } else {
         Machine.call_system(n)
       }
@@ -1122,6 +1134,17 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
           Machine.call_library(name)
         }
         _ => trap("`rt_library` needs a name")
+      }
+      true
+    }
+    "rt_library_long" => {
+      match args[0].kind {
+        KStr(name) => {
+          value(args[1], false)
+          Machine.copy(1, 0)
+          Machine.call_library_long(name)
+        }
+        _ => trap("`rt_library_long` needs a name")
       }
       true
     }

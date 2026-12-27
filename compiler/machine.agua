@@ -26,7 +26,7 @@ enum Key {
   PlaceKey, // the line where the referring piece starts, times 1024
   ServiceKey(Str), // where the globals hold the layer that implements it now
   CaseKey(Int, Bool), // runs one of the tests, or only checks its `requires`
-  // An address that macOS fills in: of a function in its C library, or of the program's `.globals` or its `.start`.
+  // An address that macOS or Windows fills in: of a function in its library, or of the program's `.globals` or its `.start`.
   LibraryKey(Str),
   TestsKey, // everything the search for counterexamples starts from
 }
@@ -59,7 +59,7 @@ service Machine {
   fn new_label() -> Int
   fn place_label(label: Int)
   // The first instructions of a program: `limit` is how much stack it may use. Without a place for the globals, it is a
-  // program for macOS, which starts as a C function does.
+  // program for macOS, which starts as a C function does, or for Windows.
   fn enter_program(globals: Int, limit: Int)
   // Starts a function. With `overflow`, it jumps there when the stack is used up.
   fn open_frame(overflow: Option<Key>)
@@ -122,6 +122,8 @@ service Machine {
   fn call_system(number: Int)
   // Calls a function of the system's C library with registers 1 to 6.
   fn call_library(name: Str)
+  // The same with the 10 words at the address in register 1.
+  fn call_library_long(name: Str)
   // Adds an owner to the value in register 0.
   fn add_owner()
   // The routine that takes an owner from the value in register 0, if there is one, and jumps to `free` at the last.
@@ -212,7 +214,13 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become last = Start
   }
   fn enter_program(globals: Int, limit: Int) {
-    become code = x_number(code, 15, globals)
+    if globals == 0 {
+      // and rsp, -16; mov r15, [rip + ..]
+      become code = code.push_bytes(4041507656, 4).push_bytes(4033356, 3).push_bytes(0, 4)
+      become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(".globals"), add: 0, width: 0 })
+    } else {
+      become code = x_number(code, 15, globals)
+    }
     become code = x_mem(code, 137, 1, 4, 15, 8)
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
@@ -376,7 +384,22 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = x_regs(code, 139, 1, 7, 1)
     become code = x_regs(code, 135, 1, 2, 6).push_bytes(1295, 2)
   }
-  fn call_library(name: Str) { trap("x86-64 has no `${name}`") }
+  fn call_library(name: Str) {
+    // Windows wants the first four in rcx, rdx, r8 and r9, and the others above 32 bytes that the function may use.
+    let saved = x_mem(x_mem(code.push_bytes(820806472, 4), 137, 1, 8, 4, 32), 137, 1, 9, 4, 40)
+    become code = x_regs(x_regs(saved, 139, 1, 8, 6), 139, 1, 9, 7).push_bytes(5631, 2).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
+    become code = code.push_bytes(818185032, 4)
+  }
+  fn call_library_long(name: Str) {
+    // sub rsp, 80; mov r11, rcx
+    let start = x_regs(code.push_bytes(1357677384, 4), 139, 1, 11, 1)
+    let rest = for i in 4..10 with b = start { x_mem(x_mem(b, 139, 1, 0, 11, 8 * i), 137, 1, 0, 4, 8 * i) }
+    let first = x_mem(x_mem(x_mem(x_mem(rest, 139, 1, 1, 11, 0), 139, 1, 2, 11, 8), 139, 1, 8, 11, 16), 139, 1, 9, 11, 24)
+    become code = first.push_bytes(5631, 2).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
+    become code = code.push_bytes(1355055944, 4)
+  }
   fn add_owner() {
     // cmp qword [rax], 0; jle +3; inc qword [rax]
     become code = code.push_bytes(3703624, 4).push_bytes(894, 2).push_bytes(65352, 3)
@@ -798,6 +821,7 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(a_mem(a_word(a_word(saved, 2415919120), 2432696848), true, 16, 16, 0), 3594453504)
     become code = a_add(code, 31, 31, 16)
   }
+  fn call_library_long(name: Str) { trap("ARM64 has no `${name}`") }
   fn add_owner() {
     // ldr x16, [x0]; cmp x16, 0; b.le +12; add x16, x16, 1; str x16, [x0]
     become code = a_word(a_word(a_mem(code, true, 16, 0, 0), 4043309599), 1409286253)

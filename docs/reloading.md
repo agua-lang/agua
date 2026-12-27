@@ -116,7 +116,7 @@ So most of the work was to stop relying on what only Linux allows. The first thr
    keep fixed addresses, since that makes them smaller on x86-64.
 3. **Start and watch programs without a shell.** Done, with new operations in `Process`, `Clock` and `Files`.
 4. **macOS**, together with its native backend. Done: the whole test suite passes on macOS 27.
-5. **Windows**, together with its native backend.
+5. **Windows**, together with its native backend. Edits load under Wine; Windows itself comes next.
 
 A new backend is only done when `agua dev` works on it. The reloading checks in `tests/run.agua` then run on every system
 that we release for. The checks themselves still start programs through a shell, which has to change for Windows.
@@ -125,9 +125,9 @@ This is only about development. Released programs have no entries and never load
 approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the
 [roadmap](roadmap.md#5-the-web-and-phones) says.
 
-We have not tried any of this on Windows yet. Its column comes from what
-[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) documents and from how
-Agua works today, so that backend starts with a small program that loads one function, as the one for macOS did.
+We have only tried this under Wine so far. The Windows column comes from what
+[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) documents and from that.
+In a Windows console, an edit waits while someone types a line, until they press Enter.
 
 ## What we decided against
 

@@ -44,8 +44,9 @@ Next for the native backend:
   about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
 - **Smaller and faster on macOS.** Printing a line takes 33 KB there, since code, constants and the signature each need pages
   of 16 KB. The compiler builds itself in about 160 ms on an M5 Pro, three times what 16 cores need on Linux.
-- **Windows**, which needs its own file format, and a runtime that calls Windows instead of Linux. It cannot copy a running
-  process, so `parallel for` needs another way to split its work there.
+- **Windows.** `--target windows-x64` works under Wine, where the compiler builds itself and `agua dev` takes edits. It has
+  not run on Windows yet. The test suite starts programs through a shell, so it needs another way to do that first.
+  `parallel for` runs in order there, since Windows cannot copy a running process, and ARM64 is missing.
 
 It is done when the whole test suite passes on it, with [`agua dev`](#2-hot-reloading) included.
 

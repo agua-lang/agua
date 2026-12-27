@@ -575,11 +575,12 @@ fn case_head(w: Whole, p: Piece, name: Str, at: Int, contract: Bool, n: Int) -> 
   word(word(word(pointer(p, TextKey(name), 0), place), if contract { 1 } else { 0 }), n)
 }
 
-// macOS picks where the globals are.
-fn fixed_globals(w: Whole) -> Int { if w.target == "macos-arm64" { 0 } else { globals_start() } }
+// On other systems, the linker says where the globals are.
+fn fixed_globals(w: Whole) -> Int { if !w.target.starts_with("linux") { 0 } else { globals_start() } }
 
 fn write_tests_entry(w: Whole) needs Machine {
   Machine.enter_program(fixed_globals(w), 6291456)
+  if w.target == "windows-x64" { Machine.call_piece(raw("rt_windows_start")) }
   Machine.address(0, TestsKey, 0)
   Machine.address(1, raw("rt_attempt"), 0)
   Machine.call_piece(raw("rt_run_tests"))
@@ -590,6 +591,7 @@ fn write_entry(w: Whole) needs Machine {
   let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
   Machine.enter_program(fixed_globals(w), 6291456)
+  if w.target == "windows-x64" { Machine.call_piece(raw("rt_windows_start")) }
   if w.live {
     // Where the program is, where it says what its entries lead to, and what finds functions of the system for later images.
     if w.target == "macos-arm64" {
@@ -600,6 +602,10 @@ fn write_entry(w: Whole) needs Machine {
       Machine.copy(1, 0)
       Machine.copy(0, 3)
       Machine.address(2, raw("rt_symbol"), 0)
+    } else if w.target == "windows-x64" {
+      Machine.number(0, image_start())
+      Machine.number(1, win_code())
+      Machine.address(2, raw("rt_windows_symbol"), 0)
     } else {
       Machine.number(0, image_start())
       Machine.number(1, image_start() + elf_size())
@@ -756,7 +762,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
 fn item_start(w: Whole, name: Str) -> Int { extent(must(w.items.lookup(name))).start }
 
 fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
-  if w.target != "linux-x64" {
+  if w.target.ends_with("arm64") {
     provide Arm64(empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
@@ -845,6 +851,11 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
     let at = places_at(all, data_at, mac_head())
     let out = filled(all, targets, at, at)
     mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size())
+  } else if target == "windows-x64" {
+    let data_at = win_code() + win_paged(code_size(all))
+    let at = places_at(all, data_at, win_code())
+    let out = filled(all, targets, at, at)
+    win_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size())
   } else {
     let at = places_from(all, image_start() + elf_size())
     let out = filled(all, targets, at, at)

@@ -12,7 +12,7 @@ fn usage() -> Str {
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         let clang optimize it: slower to build, faster to run",
-    "             [--target TARGET]    build for linux-x64, linux-arm64 or macos-arm64",
+    "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64 or windows-x64",
     "  agua emit  [--test] FILE        print the C a program becomes",
     "  agua version                    print which release this is",
     "",
@@ -31,10 +31,10 @@ fn main() needs Clock, Console, Files, Process {
   Process.exit(status)
 }
 
-fn command(given: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
-  let building = given.get(0) == Some("build")
-  let optimize = building && given.contains("--optimize")
-  let asked = if building { given.split_at("--target") } else { [given] }
+fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
+  let building = line.get(0) == Some("build")
+  let optimize = building && line.contains("--optimize")
+  let asked = if building { line.split_at("--target") } else { [line] }
   let target = if asked.len() == 2 { asked[1].get(0).or("") } else { Process.platform() }
   if asked.len() > 1 && (optimize || !native_targets().contains(target)) {
     fail "--target takes one of ${native_targets().join(", ")}, and not together with --optimize"
@@ -42,7 +42,8 @@ fn command(given: List<Str>) -> Int needs Clock, Console, Files, Process fails S
   let plain = asked[0] ++ (if asked.len() == 2 { without_first(asked[1]) } else { [] })
   let args = for a in plain with rest = [] { if building && a == "--optimize" { rest } else { rest.push(a) } }
   let verb = args.get(0).or("")
-  let file = args.get(1).or("")
+  let given = args.get(1).or("")
+  let file = if Process.platform().starts_with("windows") { given.split("\\").join("/") } else { given }
   if ["help", "--help", "-h"].contains(verb) && args.len() == 1 {
     Console.print(usage())
     0
@@ -67,7 +68,7 @@ fn command(given: List<Str>) -> Int needs Clock, Console, Files, Process fails S
   } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
     search(file, args[3])?
   } else if verb == "build" && args.len() == 2 {
-    build(file, without_extension(file), if optimize { None } else { Some(target) })?
+    build(file, without_extension(file) ++ (if target == "windows-x64" { ".exe" } else { "" }), if optimize { None } else { Some(target) })?
   } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
     build(file, args[3], if optimize { None } else { Some(target) })?
   } else if verb == "emit" && args.len() == 2 {
@@ -128,6 +129,7 @@ fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
 
 fn native_text() -> Str { embed "../runtime/native.agua" }
 fn mac_text() -> Str { embed "../runtime/macos.agua" }
+fn windows_text() -> Str { embed "../runtime/windows.agua" }
 
 struct Written { path: Str, text: Str }
 
@@ -148,7 +150,7 @@ fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
   let runtime = shared.text.size()
-  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() } else { shared.text } }
+  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() ++ windows_text() } else { shared.text } }
   Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 
@@ -200,7 +202,7 @@ fn to_c(path: Str, testing: Bool) -> Str needs Files fails Str {
 
 // ---- Native programs ----
 
-fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64", "macos-arm64"] }
+fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64", "macos-arm64", "windows-x64"] }
 
 // Where units stay from one build to the next. All programs share 256 files, so the cache cannot grow without end. Two that
 // get the same file push each other out, which costs time and nothing else.

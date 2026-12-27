@@ -1,0 +1,532 @@
+// What the runtime asks of the system, on Windows. As in macos.agua, there is a function here for each system call of Linux
+// that the rest of the runtime uses, by its number on x86-64. All of them go through kernel32.dll.
+//
+// Windows wants texts in UTF-16, so names of files are converted on the way. The number of an open file is its handle, which
+// is never 0, 1 or 2; those stand for the standard input and outputs.
+
+// Whether the program is for Windows. The compiler knows, and leaves out what follows from the other answer.
+fn rt_on_windows() -> Bool
+// As `rt_library`, for functions with up to 10 arguments, which are in the words at `args`.
+fn rt_library_long(name: Str, args: Int) -> Int
+
+fn rt_win(x: Int) -> Int { bit_and(x, 4294967295) }
+
+// The last mistake, as Linux returns it.
+fn rt_win_mistake() -> Int {
+  let code = rt_win(rt_library("GetLastError", 0, 0, 0, 0, 0, 0))
+  0 - (if code == 2 || code == 3 || code == 123 { 2 }
+    else if code == 5 { 13 }
+    else if code == 1 { 21 }
+    else if code == 32 { 26 }
+    else if code == 80 || code == 183 { 17 }
+    else if code == 112 { 28 }
+    else if code == 145 { 39 }
+    else if code == 267 { 20 }
+    else { 1000 + code })
+}
+// Most functions return 0 for a mistake.
+fn rt_win_done(x: Int) -> Int { if rt_win(x) == 0 { rt_win_mistake() } else { 0 } }
+
+// UTF-16 with a zero at the end, as a text object. Its size is in bytes.
+fn rt_wide_text(at: Int, n: Int) -> Int {
+  let s = rt_sized(rt_text_type(), 0, n * 2 + 2, 35 + n * 2)
+  let units = if n == 0 { 0 } else { rt_win(rt_library("MultiByteToWideChar", 65001, 0, at, n, s + 32, n)) }
+  rt_store(s + 16, units * 2)
+  rt_store_byte(s + 32 + units * 2, 0)
+  rt_store_byte(s + 33 + units * 2, 0)
+  s
+}
+fn rt_wide_path(path: Int) -> Int { rt_wide_text(path, rt_c_size(path, 0)) }
+// The text that `n` units of UTF-16 stand for.
+fn rt_from_wide(at: Int, n: Int) -> Int {
+  let s = rt_sized(rt_text_type(), 0, n * 3, 33 + n * 3)
+  let args = rt_alloc(80)
+  rt_store(args, 65001)
+  rt_store(args + 8, 0)
+  rt_store(args + 16, at)
+  rt_store(args + 24, n)
+  rt_store(args + 32, s + 32)
+  rt_store(args + 40, n * 3)
+  rt_store(args + 48, 0)
+  rt_store(args + 56, 0)
+  let size = if n == 0 { 0 } else { rt_win(rt_library_long("WideCharToMultiByte", args)) }
+  rt_give_back(args, 80)
+  rt_store(s + 16, size)
+  rt_store_byte(s + 32 + size, 0)
+  s
+}
+fn rt_unit(at: Int) -> Int { rt_load_byte(at) + rt_load_byte(at + 1) * 256 }
+fn rt_wide_size(at: Int, n: Int) -> Int { if rt_unit(at + n * 2) == 0 { n } else { rt_wide_size(at, n + 1) } }
+fn rt_slashes(at: Int, n: Int) { for i in 0..n { if rt_load_byte(at + i) == 92 { rt_store_byte(at + i, 47) } } }
+
+// ---- The start ----
+//
+// Linux gives a program its arguments and variables in a block: how many arguments there are, their addresses, 0, the
+// addresses of the variables, 0. This makes the same block. The word before it is for `rt_children`.
+
+fn rt_windows_start() {
+  let block = rt_alloc(65536)
+  rt_store(block, 0)
+  let line = rt_library("GetCommandLineW", 0, 0, 0, 0, 0, 0)
+  let text = rt_from_wide(line, rt_wide_size(line, 0))
+  let count = rt_arguments(text + 32, block + 16, 0)
+  rt_store(block + 8, count)
+  rt_store(block + 16 + count * 8, 0)
+  let next = block + 24 + count * 8
+  // What other systems call these.
+  let folder = rt_text(rt_ptr("PWD=") + 32, 4)
+  rt_store(next, rt_say(folder, rt_known_folder(false)) + 32)
+  let scratch = rt_text(rt_ptr("TMPDIR=") + 32, 7)
+  rt_store(next + 8, rt_say(scratch, rt_known_folder(true)) + 32)
+  let variables = rt_library("GetEnvironmentStringsW", 0, 0, 0, 0, 0, 0)
+  let end = rt_variables(variables, next + 16)
+  rt_store(end, 0)
+  let home = rt_variable(next, rt_ptr("USERPROFILE="))
+  if home != 0 && rt_variable(next, rt_ptr("HOME=")) == 0 {
+    let own = rt_text(rt_ptr("HOME=") + 32, 5)
+    let named = rt_add(own, home, rt_c_size(home, 0))
+    rt_slashes(named + 32, rt_load(named + 16))
+    rt_store(end, named + 32)
+    rt_store(end + 8, 0)
+  }
+  rt_store(rt_global(1), block + 8)
+}
+fn rt_known_folder(scratch: Bool) -> Int {
+  let buffer = rt_alloc(65536)
+  let n = rt_win(if scratch {
+    rt_library("GetTempPathW", 32768, buffer, 0, 0, 0, 0)
+  } else {
+    rt_library("GetCurrentDirectoryW", 32768, buffer, 0, 0, 0, 0)
+  })
+  let path = rt_from_wide(buffer, n)
+  rt_give_back(buffer, 65536)
+  let size = rt_load(path + 16)
+  rt_slashes(path + 32, size)
+  // "C:/" stays as it is.
+  if size > 3 && rt_load_byte(path + 31 + size) == 47 {
+    rt_store(path + 16, size - 1)
+    rt_store_byte(path + 31 + size, 0)
+  }
+  path
+}
+fn rt_variables(at: Int, to: Int) -> Int {
+  let n = rt_wide_size(at, 0)
+  if n == 0 {
+    to
+  } else {
+    rt_store(to, rt_from_wide(at, n) + 32)
+    rt_variables(at + n * 2 + 2, to + 8)
+  }
+}
+// Splits a command line into arguments, in place, in the way that C programs do.
+fn rt_arguments(at: Int, to: Int, count: Int) -> Int {
+  let c = rt_load_byte(at)
+  if c == 32 || c == 9 {
+    rt_arguments(at + 1, to, count)
+  } else if c == 0 || count == 4000 {
+    count
+  } else {
+    rt_store(to + count * 8, at)
+    rt_arguments(rt_argument(at, at, false), to, count + 1)
+  }
+}
+fn rt_argument(from: Int, to: Int, quoted: Bool) -> Int {
+  let c = rt_load_byte(from)
+  if c == 0 || (!quoted && (c == 32 || c == 9)) {
+    rt_store_byte(to, 0)
+    if c == 0 { from } else { from + 1 }
+  } else if c == 92 {
+    // Backslashes only mean something before a quote: two of them are one.
+    let n = rt_backslashes(from, 0)
+    let is_quote = rt_load_byte(from + n) == 34
+    let kept = if is_quote { n / 2 } else { n }
+    for i in 0..kept { rt_store_byte(to + i, 92) }
+    if is_quote && n % 2 == 1 {
+      rt_store_byte(to + kept, 34)
+      rt_argument(from + n + 1, to + kept + 1, quoted)
+    } else {
+      rt_argument(from + n, to + kept, quoted)
+    }
+  } else if c == 34 {
+    if quoted && rt_load_byte(from + 1) == 34 {
+      rt_store_byte(to, 34)
+      rt_argument(from + 2, to + 1, quoted)
+    } else {
+      rt_argument(from + 1, to, !quoted)
+    }
+  } else {
+    rt_store_byte(to, c)
+    rt_argument(from + 1, to + 1, quoted)
+  }
+}
+fn rt_backslashes(at: Int, n: Int) -> Int { if rt_load_byte(at + n) == 92 { rt_backslashes(at, n + 1) } else { n } }
+
+// ---- Memory ----
+
+// mmap, of new memory or of a file: shared, or a copy
+fn rt_windows_9(_at: Int, n: Int, _access: Int, flags: Int, f: Int, _offset: Int) -> Int {
+  if f >= 0 && bit_and(flags, 1) == 1 {
+    let map = rt_library("CreateFileMappingW", f, 0, 4, 0, 0, 0)
+    let at = if map == 0 { 0 } else { rt_library("MapViewOfFile", map, 2, 0, 0, 0, 0) }
+    if at == 0 { rt_win_mistake() } else { at }
+  } else {
+    let at = rt_library("VirtualAlloc", 0, n, 12288, 4, 0, 0)
+    if at == 0 {
+      -12
+    } else {
+      if f >= 0 {
+        let _ = rt_windows_8(f, 0, 0)
+        let _ = rt_windows_0(f, at, n)
+      }
+      at
+    }
+  }
+}
+// mprotect, which only makes code ready to run
+fn rt_windows_10(at: Int, n: Int, _access: Int) -> Int {
+  let before = rt_alloc(8)
+  let done = rt_win_done(rt_library("VirtualProtect", at, n, 32, before, 0, 0))
+  rt_give_back(before, 8)
+  let _ = rt_library("FlushInstructionCache", -1, at, n, 0, 0, 0)
+  done
+}
+// munmap and mremap
+fn rt_windows_11(at: Int, _n: Int) -> Int { rt_win_done(rt_library("VirtualFree", at, 0, 32768, 0, 0, 0)) }
+fn rt_windows_25(at: Int, old: Int, n: Int) -> Int {
+  let new = rt_windows_9(0, n, 3, 34, -1, 0)
+  if new >= 0 {
+    rt_copy(new, at, rt_least(old, n))
+    let _ = rt_windows_11(at, old)
+  }
+  new
+}
+
+// ---- Files ----
+
+fn rt_handle(f: Int) -> Int { if f < 3 { rt_library("GetStdHandle", -10 - f, 0, 0, 0, 0, 0) } else { f } }
+
+// read, write, close and lseek
+fn rt_windows_0(f: Int, at: Int, n: Int) -> Int {
+  let got = rt_alloc(8)
+  rt_store(got, 0)
+  let ok = rt_win(rt_library("ReadFile", rt_handle(f), at, n, got, 0, 0))
+  let size = rt_load(got)
+  rt_give_back(got, 8)
+  if ok != 0 {
+    size
+  } else {
+    // The other end of a pipe is gone, which is how it ends.
+    let code = rt_win(rt_library("GetLastError", 0, 0, 0, 0, 0, 0))
+    if code == 109 || code == 38 { 0 } else { rt_win_mistake() }
+  }
+}
+fn rt_windows_1(f: Int, at: Int, n: Int) -> Int {
+  let written = rt_alloc(8)
+  rt_store(written, 0)
+  let ok = if f < 3 && rt_windows_16(f) == 0 {
+    // A console shows UTF-16 whatever its settings are.
+    let wide = rt_wide_text(at, n)
+    let done = rt_library("WriteConsoleW", rt_handle(f), wide + 32, rt_load(wide + 16) / 2, written, 0, 0)
+    rt_rel(wide)
+    rt_store(written, n)
+    done
+  } else {
+    rt_library("WriteFile", rt_handle(f), at, n, written, 0, 0)
+  }
+  let size = rt_load(written)
+  rt_give_back(written, 8)
+  if rt_win(ok) == 0 { rt_win_mistake() } else { size }
+}
+fn rt_windows_3(f: Int) -> Int { rt_win_done(rt_library("CloseHandle", f, 0, 0, 0, 0, 0)) }
+fn rt_windows_8(f: Int, at: Int, from: Int) -> Int {
+  let place = rt_alloc(8)
+  let done = rt_win_done(rt_library("SetFilePointerEx", rt_handle(f), at, place, from, 0, 0))
+  let now = rt_load(place)
+  rt_give_back(place, 8)
+  if done < 0 { done } else { now }
+}
+// ioctl, which only asks whether it is a terminal
+fn rt_windows_16(f: Int) -> Int {
+  let mode = rt_alloc(8)
+  let ok = rt_win(rt_library("GetConsoleMode", rt_handle(f), mode, 0, 0, 0, 0))
+  rt_give_back(mode, 8)
+  if ok == 0 { -25 } else { 0 }
+}
+// getdents64
+fn rt_windows_217(f: Int, buffer: Int, _n: Int) -> Int {
+  let entries = rt_alloc(16384)
+  let ok = rt_win(rt_library("GetFileInformationByHandleEx", f, 10, entries, 16384, 0, 0))
+  let n = if ok != 0 {
+    rt_win_entries(entries, buffer) - buffer
+  } else if rt_win(rt_library("GetLastError", 0, 0, 0, 0, 0, 0)) == 18 {
+    0
+  } else {
+    rt_win_mistake()
+  }
+  rt_give_back(entries, 16384)
+  n
+}
+fn rt_win_entries(from: Int, to: Int) -> Int {
+  let name = rt_from_wide(from + 104, rt_win(rt_load(from + 60)) / 2)
+  let n = rt_load(name + 16)
+  let size = n + 20
+  rt_store_byte(to + 16, size)
+  rt_store_byte(to + 17, rt_shr(size, 8))
+  rt_copy(to + 19, name + 32, n + 1)
+  rt_rel(name)
+  let more = rt_win(rt_load(from))
+  if more == 0 { to + size } else { rt_win_entries(from + more, to + size) }
+}
+// openat, mkdirat, unlinkat, renameat, fchmodat and readlinkat
+fn rt_windows_257(_folder: Int, path: Int, flags: Int, _mode: Int) -> Int {
+  let wide = rt_wide_path(path)
+  let args = rt_alloc(80)
+  let kind = bit_and(flags, 3)
+  rt_store(args, wide + 32)
+  rt_store(args + 8, if kind == 0 { 2147483648 } else if kind == 1 { 1073741824 } else { 3221225472 })
+  // Others may read, write and remove it meanwhile.
+  rt_store(args + 16, 7)
+  rt_store(args + 24, 0)
+  rt_store(args + 32, if bit_and(flags, 64) != 0 { 2 } else { 3 })
+  // Folders can be opened too.
+  rt_store(args + 40, if kind == 0 { 33554560 } else { 128 })
+  rt_store(args + 48, 0)
+  let f = rt_library_long("CreateFileW", args)
+  rt_give_back(args, 80)
+  let done = if f == -1 { rt_win_mistake() } else { f }
+  rt_rel(wide)
+  done
+}
+fn rt_windows_258(_folder: Int, path: Int, _mode: Int) -> Int {
+  let wide = rt_wide_path(path)
+  let done = rt_win_done(rt_library("CreateDirectoryW", wide + 32, 0, 0, 0, 0, 0))
+  rt_rel(wide)
+  done
+}
+fn rt_windows_263(_folder: Int, path: Int, flags: Int) -> Int {
+  let wide = rt_wide_path(path)
+  let done = if flags != 0 {
+    rt_win_done(rt_library("RemoveDirectoryW", wide + 32, 0, 0, 0, 0, 0))
+  } else {
+    let failed = rt_win_done(rt_library("DeleteFileW", wide + 32, 0, 0, 0, 0, 0))
+    let kind = if failed == -13 { rt_win(rt_library("GetFileAttributesW", wide + 32, 0, 0, 0, 0, 0)) } else { 0 }
+    if kind != 4294967295 && bit_and(kind, 16) != 0 { -21 } else { failed }
+  }
+  rt_rel(wide)
+  done
+}
+fn rt_windows_264(_from: Int, old: Int, _to: Int, new: Int) -> Int {
+  let a = rt_wide_path(old)
+  let b = rt_wide_path(new)
+  let done = rt_win_done(rt_library("MoveFileExW", a + 32, b + 32, 1, 0, 0, 0))
+  rt_rel(a)
+  rt_rel(b)
+  done
+}
+fn rt_windows_268() -> Int { 0 }
+fn rt_windows_267(_folder: Int, _path: Int, at: Int, n: Int) -> Int {
+  let buffer = rt_alloc(65536)
+  let units = rt_win(rt_library("GetModuleFileNameW", 0, buffer, 32768, 0, 0, 0))
+  let path = rt_from_wide(buffer, units)
+  rt_give_back(buffer, 65536)
+  let size = rt_load(path + 16)
+  if units == 0 || size > n {
+    -36
+  } else {
+    rt_slashes(path + 32, size)
+    rt_copy(at, path + 32, size)
+    size
+  }
+}
+
+// ---- Time and chance ----
+
+// nanosleep and clock_gettime
+fn rt_windows_35(time: Int, _rest: Int) -> Int {
+  let _ = rt_library("Sleep", rt_load(time) * 1000 + rt_load(time + 8) / 1000000, 0, 0, 0, 0, 0)
+  0
+}
+fn rt_windows_228(clock: Int, time: Int) -> Int {
+  let _ = if clock == 1 {
+    let a = rt_library("QueryPerformanceFrequency", time + 8, 0, 0, 0, 0, 0)
+    a + rt_library("QueryPerformanceCounter", time, 0, 0, 0, 0, 0)
+  } else {
+    // In steps of 100 ns, from 1601 on.
+    let a = rt_library("GetSystemTimePreciseAsFileTime", time, 0, 0, 0, 0, 0)
+    rt_store(time, rt_load(time) - 116444736000000000)
+    rt_store(time + 8, 10000000)
+    a
+  }
+  let ticks = rt_load(time)
+  let second = rt_load(time + 8)
+  rt_store(time, ticks / second)
+  rt_store(time + 8, ticks % second * 1000000000 / second)
+  0
+}
+// getrandom, which only names scratch files, so numbers that differ from others are enough
+fn rt_windows_318(at: Int, _n: Int) -> Int {
+  let _ = rt_library("QueryPerformanceCounter", at, 0, 0, 0, 0, 0)
+  let id = rt_win(rt_library("GetCurrentProcessId", 0, 0, 0, 0, 0, 0))
+  rt_store(at, (rt_load(at) + rt_shl(id, 40)) * (0 - 7046029254386353131))
+  rt_store(at, bit_xor(rt_load(at), rt_shr(rt_load(at), 29)))
+  0
+}
+// ppoll, which only waits for the standard input
+fn rt_windows_271() -> Int {
+  let f = rt_handle(0)
+  if rt_windows_16(0) == 0 {
+    if rt_win(rt_library("WaitForSingleObject", f, 10, 0, 0, 0, 0)) == 0 { 1 } else { 0 }
+  } else if rt_win(rt_library("GetFileType", f, 0, 0, 0, 0, 0)) != 3 {
+    1
+  } else {
+    // A pipe. If looking fails, it has ended, and reading says so.
+    let some = rt_alloc(8)
+    rt_store(some, 0)
+    let ok = rt_win(rt_library("PeekNamedPipe", f, 0, 0, 0, some, 0))
+    let n = rt_load(some)
+    rt_give_back(some, 8)
+    if ok == 0 || n > 0 {
+      1
+    } else {
+      let _ = rt_library("Sleep", 10, 0, 0, 0, 0, 0)
+      0
+    }
+  }
+}
+
+// ---- Processes ----
+//
+// Windows forgets a program that ended, unless someone still has a handle to it. So the ones that this program started are
+// in a list, each with its number, its handle and the next one.
+
+fn rt_children() -> Int { rt_load(rt_global(1)) - 8 }
+fn rt_child(at: Int, id: Int) -> Int {
+  let child = rt_load(at)
+  if child == 0 { 0 } else if rt_load(child) == id { at } else { rt_child(child + 16, id) }
+}
+
+// Starts a program, and returns its number.
+fn rt_windows_launch(command: Int) -> Int {
+  let name = rt_load(command + 32)
+  let n = rt_load(name + 16)
+  let line = for i in 0..rt_load(command + 16) with line = rt_text(0, 0) {
+    let spaced = if i == 0 { line } else { rt_say(line, rt_ptr(" ")) }
+    rt_quoted(spaced, rt_load(command + 32 + i * 8) + 32)
+  }
+  let wide = rt_wide_text(line + 32, rt_load(line + 16))
+  let has_folder = rt_line_byte(name + 32, 0, n, 47) < n
+  let path = if has_folder { rt_wide_path(name + 32) } else { 0 }
+  // STARTUPINFOW with the standard input and outputs, then PROCESS_INFORMATION
+  let info = rt_alloc(128)
+  for i in 0..16 { rt_store(info + i * 8, 0) }
+  rt_store(info, 104)
+  rt_store(info + 56, rt_shl(256, 32))
+  for f in 0..3 {
+    let h = rt_handle(f)
+    let _ = rt_library("SetHandleInformation", h, 1, 1, 0, 0, 0)
+    rt_store(info + 80 + f * 8, h)
+  }
+  let args = rt_alloc(80)
+  for i in 0..10 { rt_store(args + i * 8, 0) }
+  rt_store(args, if path == 0 { 0 } else { path + 32 })
+  rt_store(args + 8, wide + 32)
+  rt_store(args + 32, 1)
+  rt_store(args + 64, info)
+  rt_store(args + 72, info + 104)
+  let ok = rt_win(rt_library_long("CreateProcessW", args))
+  let handle = rt_load(info + 104)
+  let id = rt_win(rt_load(info + 120))
+  if ok != 0 { let _ = rt_windows_3(rt_load(info + 112)) }
+  rt_give_back(args, 80)
+  rt_give_back(info, 128)
+  rt_rel(wide)
+  rt_rel(line)
+  if ok == 0 {
+    -2
+  } else {
+    let child = rt_alloc(24)
+    rt_store(child, id)
+    rt_store(child + 8, handle)
+    rt_store(child + 16, rt_load(rt_children()))
+    rt_store(rt_children(), child)
+    id
+  }
+}
+// Adds an argument in the way that `rt_argument` reads it.
+fn rt_quoted(line: Int, arg: Int) -> Int {
+  // Some programs, such as cmd, read quotes in their own way, so only arguments that need them get them.
+  if rt_load_byte(arg) != 0 && rt_is_plain(arg) {
+    rt_add(line, arg, rt_c_size(arg, 0))
+  } else {
+    rt_say(rt_quoted_from(rt_say(line, rt_ptr("\"")), arg), rt_ptr("\""))
+  }
+}
+fn rt_is_plain(at: Int) -> Bool {
+  let c = rt_load_byte(at)
+  c == 0 || (c != 32 && c != 9 && c != 34 && rt_is_plain(at + 1))
+}
+fn rt_quoted_from(line: Int, at: Int) -> Int {
+  let n = rt_backslashes(at, 0)
+  let c = rt_load_byte(at + n)
+  let doubled = for _ in 0..(if c == 34 { n * 2 + 1 } else if c == 0 { n * 2 } else { n }) with line = line {
+    rt_say(line, rt_ptr("\\"))
+  }
+  if c == 0 { doubled } else { rt_quoted_from(rt_add(doubled, at + n, 1), at + n + 1) }
+}
+// How a program ended, as the lowest byte of its status. A crash looks like the signal for it.
+fn rt_ending(handle: Int) -> Int {
+  let status = rt_alloc(8)
+  let _ = rt_library("GetExitCodeProcess", handle, status, 0, 0, 0, 0)
+  let code = rt_win(rt_load(status))
+  rt_give_back(status, 8)
+  if code >= 3221225472 { 139 } else { bit_and(code, 255) }
+}
+// wait4, after which nobody asks about the program again
+fn rt_windows_61(id: Int, status: Int) -> Int {
+  let at = rt_child(rt_children(), id)
+  if at == 0 {
+    -10
+  } else {
+    let child = rt_load(at)
+    let handle = rt_load(child + 8)
+    let _ = rt_library("WaitForSingleObject", handle, 4294967295, 0, 0, 0, 0)
+    rt_store(status, rt_ending(handle) * 256)
+    let _ = rt_windows_3(handle)
+    rt_store(at, rt_load(child + 16))
+    rt_give_back(child, 24)
+    id
+  }
+}
+// waitid, which looks without waiting
+fn rt_windows_247(_kind: Int, id: Int, info: Int) -> Int {
+  let at = rt_child(rt_children(), id)
+  if at == 0 {
+    -10
+  } else {
+    let handle = rt_load(rt_load(at) + 8)
+    let ended = rt_win(rt_library("WaitForSingleObject", handle, 0, 0, 0, 0, 0)) == 0
+    rt_store(info + 16, if ended { id } else { 0 })
+    rt_store(info + 8, 1)
+    rt_store(info + 24, if ended { rt_ending(handle) } else { 0 })
+    0
+  }
+}
+// kill, which only asks whether the program runs
+fn rt_windows_62(id: Int) -> Int {
+  let handle = rt_library("OpenProcess", 1048576, 0, id, 0, 0, 0)
+  if handle == 0 {
+    -3
+  } else {
+    let runs = rt_win(rt_library("WaitForSingleObject", handle, 0, 0, 0, 0, 0)) != 0
+    let _ = rt_windows_3(handle)
+    if runs { 0 } else { -3 }
+  }
+}
+// exit_group
+fn rt_windows_231(code: Int) -> Int { rt_library("ExitProcess", code, 0, 0, 0, 0, 0) }
+
+// The address of a function of the system, for code that loads later.
+fn rt_windows_symbol(name: Int) -> Int {
+  let library = rt_wide_text(rt_ptr("kernel32.dll") + 32, 12)
+  rt_library("GetProcAddress", rt_library("GetModuleHandleW", library + 32, 0, 0, 0, 0, 0), name, 0, 0, 0, 0)
+}

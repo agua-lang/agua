@@ -1,0 +1,66 @@
+// ---- PE, the format of Windows executables ----
+//
+// Headers of 512 bytes, then the code, then the constants. In memory each starts on a page of its own, and the globals
+// follow as zeros that take no space in the file. The program has a fixed address, so its code can stay as short as on Linux.
+
+fn win_code() -> Int { image_start() + 4096 }
+fn win_paged(n: Int) -> Int { (n + 4095) / 4096 * 4096 }
+fn win_filled(n: Int) -> Int { (n + 511) / 512 * 512 }
+
+// `own` has the places of addresses in the constants. One below zero belongs to a `LibraryKey`, whose name comes right after
+// it. The program starts `skip` bytes into its code.
+fn win_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int) -> Bytes {
+  let base = image_start()
+  let missing = for k in 0..own.byte_count() / 8 with out = [] {
+    let place = own.number_at(8 * k, 8)
+    if place < 0 { out.push(-place) } else { out }
+  }
+  let symbols = for place in missing with n = 0 { if data.byte_at(place - data_at + 8) == 46 { n } else { n + 1 } }
+  // After the constants: a description of 20 bytes for each function and an empty one, the name of the library, and where
+  // the name of each function is, which has to be there twice.
+  let lists_at = data_at + data.byte_count()
+  let names_at = lists_at + 20 * (symbols + 1)
+  let twice_at = names_at + 20
+  let end = twice_at + 16 * symbols
+  let globals_at = win_paged(end)
+  let empty = Linking { data, lists: empty_bytes(), twice: empty_bytes() }
+  let linked = for place in missing with s = empty {
+    let i = place - data_at
+    if s.data.byte_at(i + 8) == 46 {
+      Linking { ..s, data: s.data.set_bytes(i, globals_at, 8) }
+    } else {
+      // Two zeros come before the name, and those are the end of the address itself.
+      let name = place - base + 6
+      let twice = s.twice.push_bytes(name, 8).push_bytes(0, 8)
+      let lists = mac_words(s.lists, [twice_at - base + s.twice.byte_count(), 0, 0, names_at - base, place - base])
+      Linking { data: s.data.set_bytes(i, name, 8), lists, twice }
+    }
+  }
+  let constants = linked.data.push_all(linked.lists).push_bytes(0, 20).padded_text("kernel32.dll", 20).push_all(linked.twice)
+  let code_size = code.byte_count()
+  let data_size = constants.byte_count()
+  let code_room = win_filled(code_size)
+  let data_room = win_filled(data_size)
+  // The old header, which only says where the new one is.
+  let dos = empty_bytes().push_bytes(23117, 60).push_bytes(64, 4)
+  // For x86-64, with 3 sections. It cannot move, and may use addresses above 2 GiB.
+  let about = dos.push_bytes(17744, 4).push_bytes(34404, 2).push_bytes(3, 2).push_bytes(0, 12).push_bytes(240, 2).push_bytes(35, 2)
+  let sizes = mac_words(about.push_bytes(523, 4), [code_room, data_room, 0, 4096 + skip, 4096])
+  let placed = mac_words(sizes.push_bytes(base, 8), [4096, 512, 6, 0, 6, 0, globals_at - base + win_paged(globals_size), 512, 0])
+  // A console program. All of its stack is there from the start, since functions do not grow it page by page.
+  let stack = placed.push_bytes(3, 2).push_bytes(33024, 2).push_bytes(8388608, 8).push_bytes(8388608, 8)
+  let heap = mac_words(stack.push_bytes(1048576, 8).push_bytes(4096, 8), [0, 16])
+  let imports = mac_words(heap.push_bytes(0, 8), [lists_at - base, 20 * (symbols + 1)]).push_bytes(0, 80)
+  // Where the system fills in addresses.
+  let tables = mac_words(imports, [data_at - base, data.byte_count()]).push_bytes(0, 24)
+  let one = win_section(tables, ".text", 4096, code_size, 512, code_room, 1610612768)
+  let two = win_section(one, ".rdata", data_at - base, data_size, 512 + code_room, data_room, 1073741888)
+  let three = win_section(two, ".bss", globals_at - base, globals_size, 0, 0, 3221225600)
+  let head = three.push_bytes(0, 512 - three.byte_count())
+  head.push_all(code).push_bytes(0, code_room - code_size).push_all(constants).push_bytes(0, data_room - data_size)
+}
+struct Linking { data: Bytes, lists: Bytes, twice: Bytes }
+
+fn win_section(b: Bytes, name: Str, at: Int, size: Int, file_at: Int, in_file: Int, kind: Int) -> Bytes {
+  mac_words(b.padded_text(name, 8), [size, at, in_file, file_at, 0, 0, 0, kind])
+}

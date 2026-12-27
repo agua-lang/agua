@@ -1304,6 +1304,17 @@ fn host_Process_is_running(id: Int) -> Bool { id > 0 && rt_syscall(62, id, 0, 0,
 fn rt_launch(command: Int) -> Int {
   let n = rt_load(command + 16)
   rt_flush()
+  if rt_on_windows() {
+    let child = if n == 0 { -1 } else { rt_windows_launch(command) }
+    rt_rel(command)
+    child
+  } else {
+    let child = rt_copy_and_start(command, n)
+    rt_rel(command)
+    child
+  }
+}
+fn rt_copy_and_start(command: Int, n: Int) -> Int {
   let argv = rt_alloc(n * 8 + 8)
   for i in 0..n { rt_store(argv + i * 8, rt_load(command + i * 8 + 32) + 32) }
   rt_store(argv + n * 8, 0)
@@ -1311,7 +1322,6 @@ fn rt_launch(command: Int) -> Int {
   let child = if n == 0 { -1 } else { rt_syscall(56, 16657, 0, 0, 0, 0, 0) }
   if child == 0 { rt_start(rt_load(command + 32), argv) }
   rt_give_back(argv, n * 8 + 8)
-  rt_rel(command)
   child
 }
 fn rt_wait(child: Int) -> Int {
@@ -1465,6 +1475,10 @@ fn rt_share() -> Int { 1073741824 }
 fn rt_split_work(w: Int, i: Int, n: Int) -> Int {
   let left = (rt_now() - rt_load(w + 40)) / i * (n - i)
   if left < 2000000 {
+    i
+  } else if rt_on_windows() {
+    // It cannot copy a process.
+    rt_store(w + 48, 1)
     i
   } else {
     let useful = rt_least(left / 500000, n - i)

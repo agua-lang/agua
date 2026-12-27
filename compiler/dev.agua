@@ -13,7 +13,8 @@ struct Running {
 struct Behind { loaded: Loaded, names: List<Str> }
 
 fn live_folder(file: Str) -> Str needs Process fails Str {
-  let path = if file.starts_with("/") { without_slash(file) } else { "${Process.variable("PWD").or("")}/${without_slash(file)}" }
+  // Paths on Windows start with a drive.
+  let path = if file.starts_with("/") || (file.size() > 1 && file.byte(1) == 58) { without_slash(file) } else { "${Process.variable("PWD").or("")}/${without_slash(file)}" }
   let bytes = empty_bytes().push_text(path)
   let name = "live-${bit_and(bytes.digest(0), 1152921504606846975)}"
   match cache_folder() {
