@@ -186,6 +186,8 @@ async function run(input, env) {
     const v = view()
     return new Uint8Array(memory.buffer, v.getUint32(at + i * 8, true), v.getUint32(at + i * 8 + 4, true))
   })
+  // The texts among the settings and secrets of the Worker, which `Process.variable` reads.
+  const variables = Object.entries(env).filter(([, v]) => typeof v === 'string').map(([name, v]) => encoder.encode(`${name}=${v}\0`))
   const calls = {
     fd_write(f, at, n, done) {
       let size = 0
@@ -225,9 +227,20 @@ async function run(input, env) {
       return 0
     },
     args_sizes_get(count, size) { view().setUint32(count, 0, true); view().setUint32(size, 0, true); return 0 },
-    environ_sizes_get(count, size) { view().setUint32(count, 0, true); view().setUint32(size, 0, true); return 0 },
+    environ_sizes_get(count, size) {
+      view().setUint32(count, variables.length, true)
+      view().setUint32(size, joined(variables).length, true)
+      return 0
+    },
     args_get: () => 0,
-    environ_get: () => 0,
+    environ_get(list, at) {
+      for (const [i, v] of variables.entries()) {
+        view().setUint32(list + i * 4, at, true)
+        new Uint8Array(memory.buffer).set(v, at)
+        at += v.length
+      }
+      return 0
+    },
     proc_exit(code) { throw new Exit(code) },
   }
   if (waits) {

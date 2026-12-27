@@ -198,8 +198,8 @@ fn title(page: web::Page) -> Str {
 
 ## Gotas
 
-A gota is a package: a folder of `.agua` files that a program uses as a module. There is no registry yet, so gotas come from
-folders on the same machine. The program lists them in `gotas.txt`, next to its `.agua` files:
+A gota is a package: a folder of `.agua` files that a program uses as a module. The [registry](registry.md) is not open yet, so gotas come
+from folders on the same machine. The program lists them in `gotas.txt`, next to its `.agua` files:
 
 ```
 # name, folder, and the services it may use
@@ -249,8 +249,9 @@ and a `value` on one line each.
 
 `agua build FILE --worker -o FOLDER` writes a Cloudflare Worker, which `npx wrangler deploy` in that folder puts online. Each
 request runs on its own with fresh memory. What `respond` prints with `Console` goes to the Worker's log. A trap goes there
-too, and the visitor gets status 500. `Clock.now_ms` works, but there are no files and no other programs. [`site`](../site) is an
-example.
+too, and the visitor gets status 500. `Clock.now_ms` works, and `Process.variable` reads the settings and secrets of the
+Worker that are texts, but there are no files and no other programs. [`site`](../site) is a small example, and
+[`registry`](../registry) one that uses everything below.
 
 ### Databases, files, email and other servers
 
