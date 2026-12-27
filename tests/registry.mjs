@@ -266,15 +266,20 @@ export async function play(serve, mails, sql, agua) {
   is(await serve(new Request(`${registry}/files/ada/web/1.0.0`, { method: 'HEAD' })).then(async a => ({ status: a.status, text: await a.text() })), 200)
   const card = is(await nobody.ask('/@ada/web'), 200, '<b>1 download</b>').text
   assert.ok(card.includes(`<meta property="og:image" content="${registry}/image/ada/web/1.0.0.png">`))
-  const image = Buffer.from(await (await serve(new Request(`${registry}/image/ada/web/1.0.0.png`))).arrayBuffer())
-  const chunks = {}
-  for (let at = 8; at < image.length;) {
-    const [size, body] = [image.readUInt32BE(at), at + 8]
-    assert.equal(crc32(image.subarray(at + 4, body + size)), image.readUInt32BE(body + size))
-    chunks[image.toString('latin1', at + 4, body)] = image.subarray(body, body + size)
-    at = body + size + 4
+  const picture = async address => {
+    const answer = await serve(new Request(address))
+    assert.equal(answer.headers.get('content-type'), 'image/png', address)
+    const image = Buffer.from(await answer.arrayBuffer())
+    const chunks = {}
+    for (let at = 8; at < image.length;) {
+      const [size, body] = [image.readUInt32BE(at), at + 8]
+      assert.equal(crc32(image.subarray(at + 4, body + size)), image.readUInt32BE(body + size))
+      chunks[image.toString('latin1', at + 4, body)] = image.subarray(body, body + size)
+      at = body + size + 4
+    }
+    assert.deepEqual([chunks.IHDR.readUInt32BE(0), chunks.IHDR.readUInt32BE(4), inflateSync(chunks.IDAT).length], [1200, 630, 630 * 3601])
   }
-  assert.deepEqual([chunks.IHDR.readUInt32BE(0), chunks.IHDR.readUInt32BE(4), inflateSync(chunks.IDAT).length], [1200, 630, 630 * 3601])
+  await picture(`${registry}/image/ada/web/1.0.0.png`)
 
   // Whoever is let in can publish, and no longer when out. The last one stays.
   const change = (action, person) => ({ action, org: 'ada', person })
@@ -385,8 +390,13 @@ export async function play(serve, mails, sql, agua) {
     const answer = await load(path)
     assert.ok(answer.status === 200 || path === '/gotas/sign-in', `${path} answers ${answer.status}`)
     if (!answer.headers.get('content-type')?.startsWith('text/html')) continue
-    for (const [, link] of (await answer.text()).matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
+    const html = await answer.text()
+    for (const [, link] of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
+    // Whoever shares an update shows its picture, which the registry draws. The site only knows its real address.
+    if (path.startsWith('/changelog')) await picture(html.match(/property="og:image" content="([^"]*)"/)[1].replace('https://agua-lang.org', origin))
   }
+  assert.ok([...seen].some(link => link.startsWith('/changelog/')))
+  is(await nobody.ask('/image/changelog/nothing.png'), 404)
   for (const path of ['/', '/pool.js', '/style.css', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
   for (const path of ['/you', '/log', '/files/ada/web/1.1.0', '/gotas/@ada/web', '/nothing']) assert.equal((await load(path)).status, 404, path)
 

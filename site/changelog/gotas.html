@@ -1,0 +1,9 @@
+<p>A program can now use packages, which we call gotas. It lists each one with its folder and the services it may use:</p>
+<pre class="panel" tabindex="0"># gotas.txt
+web ../web needs Clock, Console
+text ../text</pre>
+<p>Here, <code>text</code> may use nothing. When one of its functions wants to read files, the program stops compiling:</p>
+<pre class="term">error[gota_needs]: the gota `text` needs `Files`, which the program does not allow</pre>
+<p>So an update of a package cannot start to read your files or call a server without you noticing.</p>
+<h2>Locked by hash</h2>
+<p><code>agua lock</code> writes down the hash of every gota. <code>agua build</code> refuses one that changed since then.</p>

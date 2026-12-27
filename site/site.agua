@@ -1,7 +1,10 @@
 // Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker of its own. The registry of
 // gotas, in registry/, uses it as a gota, so that one Worker answers for all of https://agua-lang.org.
 
-struct Page { title: Str, body: Str }
+// `about` is the description that search engines show, and `head` is for those who show links to the page.
+struct Page { title: Str, about: Str, head: Str, body: Str }
+
+fn about() -> Str { "Agua is a programming language for coding agents: pure, compiled and written in itself." }
 
 pub fn respond(request: Request) -> Response {
   if request.method != "GET" && request.method != "HEAD" {
@@ -19,9 +22,9 @@ pub fn respond(request: Request) -> Response {
   } else if request.path == "/pool.js" {
     file("text/javascript", embed "pool.js")
   } else {
-    match page(request.path) {
+    match page(request.path, request.query) {
       Some(found) => shown(200, found)
-      None => shown(404, Page { title: "Not found", body: "<div class=\"tiled\"><div class=\"deck\"><div class=\"slab lost\"><h1>Nothing here</h1>\n<p>There is no page at <code>${escaped(request.path)}</code>. <a href=\"/\">Go to the front page</a>.</p></div></div></div>" })
+      None => shown(404, Page { title: "Not found", about: about(), head: "", body: "<div class=\"tiled\"><div class=\"deck\"><div class=\"slab lost\"><h1>Nothing here</h1>\n<p>There is no page at <code>${escaped(request.path)}</code>. <a href=\"/\">Go to the front page</a>.</p></div></div></div>" })
     }
   }
 }
@@ -41,9 +44,17 @@ pub fn wordmark() -> Str { embed "wordmark.html" }
 // The word in tiles: rows of `#` and `.`.
 pub fn mosaic() -> Str { embed "mosaic.txt" }
 
-fn page(path: Str) -> Option<Page> {
+fn page(path: Str, query: Str) -> Option<Page> {
   if path == "/" {
-    Some(Page { title: "Agua", body: (embed "home.html").split("{mosaic}").join(mosaic()).split("{version}").join("${version()}") })
+    Some(Page { title: "Agua", about: about(), head: "", body: (embed "home.html").split("{mosaic}").join(mosaic()).split("{version}").join("${version()}") })
+  } else if path == "/changelog" {
+    let number = page_asked(query)
+    if number == 0 { None } else { Some(changelog(number)) }
+  } else if path.starts_with("/changelog/") {
+    match update_called(path.slice(11, path.size())) {
+      Some(u) => Some(update_page(u))
+      None => None
+    }
   } else {
     None
   }
@@ -51,7 +62,7 @@ fn page(path: Str) -> Option<Page> {
 
 fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
   let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
-  let html = (embed "layout.html").split("{title}").join(title).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
+  let html = (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(p.head).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: html }
 }
 
@@ -71,6 +82,9 @@ test "pages" {
   assert respond(asked("/icon.svg")).status == 200
   assert respond(asked("/tiles.svg")).status == 200
   assert respond(asked("/nothing")).status == 404
+  assert respond(asked("/changelog")).status == 200
+  assert respond(Request { ..asked("/changelog"), query: "page=0" }).status == 404
+  assert respond(asked("/changelog/nothing")).status == 404
   assert respond(Request { ..asked("/"), method: "POST" }).status == 405
 }
 

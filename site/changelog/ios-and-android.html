@@ -1,0 +1,7 @@
+<p>Agua now writes native ARM64 programs for iPhones and Android phones:</p>
+<pre class="panel" tabindex="0">agua build app.agua --target ios-arm64
+agua build app.agua --target ios-sim-arm64
+agua build app.agua --target android-arm64</pre>
+<p>These builds need neither Xcode nor the Android NDK, so they also work on Linux. Only <code>--optimize</code> asks for them.</p>
+<h2>What does not work yet</h2>
+<p>A program on a phone cannot show anything on the screen. We ran programs in the iPhone simulator and in Android’s emulator, but not on a real phone.</p>

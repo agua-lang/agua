@@ -1,4 +1,5 @@
-// The picture of a release that other sites show next to a link to it. They do not take drawings as SVG, so this makes a PNG.
+// The pictures of releases and of updates in the changelog that other sites show next to a link to them. They
+// do not take drawings as SVG, so this makes a PNG.
 
 struct Point { x: Int, y: Int }
 
@@ -147,11 +148,35 @@ fn repeated(color: Int, count: Int) -> Bytes requires count >= 0 {
 
 fn card(org: Str, name: Str, version: Str) -> Bytes {
   let all = glyphs()
-  let shapes = [
+  drawn([
     written(all, "${org}/", 72, 344, 52, 1056, 4675728),
     written(all, name, 72, 474, 150, 1056, 860003),
     written(all, version, 72, 574, 52, 1056, 1325240),
-  ]
+  ])
+}
+
+// The title as large as it fits, in up to three lines, with `below` under it.
+fn titled_card(title: Str, below: Str) -> Bytes {
+  let all = glyphs()
+  let size = if wrapped(all, title, 130).len() == 1 { 130 } else if wrapped(all, title, 96).len() == 2 { 96 } else { 72 }
+  let lines = wrapped(all, title, size)
+  let line = size * 21 / 20
+  // In the middle between the tiles and `below`.
+  let first = 393 - lines.len() * line / 2 + size * 4 / 5
+  drawn(for i in 0..lines.len() with shapes = [written(all, below, 72, 574, 44, 1056, 1325240)] {
+    shapes.push(written(all, lines[i], 72, first + i * line, size, 1056, 860003))
+  })
+}
+
+fn wrapped(all: Map<Str, Str>, text: Str, size: Int) -> List<Str> {
+  for word in text.split(" ") with lines = [] {
+    let longer = if lines == [] { "" } else { "${lines[lines.len() - 1]} ${word}" }
+    if lines != [] && write_width(all, longer) * size <= 1056 * 1000 { lines.set(lines.len() - 1, longer) } else { lines.push(word) }
+  }
+}
+
+// The shapes on white, under the tiles.
+fn drawn(shapes: List<Shape>) -> Bytes {
   let image = for y in 256..630 with image = tiles() {
     let here = for s in shapes with here = [] { if s.top < y * 256 + 256 && s.bottom > y * 256 { here.push(s) } else { here } }
     if here == [] { png::plain_row(image, 255, 255, 255) } else {
@@ -165,6 +190,27 @@ fn image(w: Which, file: Str) -> Response needs worker::Database fails Refusal {
   let version = if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }
   let release = release_called(gota_called(w)?, version)?
   if release.state == "offered" { fail Refused(404, "There is no picture at this address.") }
-  let data = card(w.org, w.name, version)
+  picture(card(w.org, w.name, version))
+}
+
+// For the changelog of the site, which cannot draw one itself. site/changelog.agua links to it.
+fn changelog_image(file: Str) -> Option<Response> {
+  if file == "changelog.png" { Some(picture(titled_card("Changelog", "What is new in Agua"))) } else {
+    match site::update_called(if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }) {
+      Some(u) => Some(picture(titled_card(u.title, "Agua ${u.version}")))
+      None => None
+    }
+  }
+}
+
+fn picture(data: Bytes) -> Response {
   Response { status: 200, body: data.copy_text(0, data.byte_count()), headers: [Header { name: "content-type", value: "image/png" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }] }
+}
+
+test "titles of updates can be drawn" {
+  let all = glyphs()
+  for u in site::updates() {
+    for c in u.title.chars() { assert all.has(c) }
+    assert wrapped(all, u.title, 72).len() <= 3
+  }
 }

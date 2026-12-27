@@ -1,0 +1,4 @@
+<p>On a Mac with Apple silicon, <code>agua run</code>, <code>test</code>, <code>dev</code> and <code>eval</code> no longer need clang. Agua writes the executable and signs it itself.</p>
+<p>That works from other machines too, so a Linux server can build for a Mac:</p>
+<pre class="panel" tabindex="0">agua build hello.agua --target macos-arm64</pre>
+<p>You still need clang for <code>--optimize</code>.</p>

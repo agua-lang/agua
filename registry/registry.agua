@@ -130,6 +130,11 @@ fn route(r: Request, parts: List<Str>) -> Response
     download(r, Which { org: parts[2], name: parts[3] }, parts[4])?
   } else if first == "image" && parts.len() == 5 {
     image(Which { org: parts[2], name: parts[3] }, parts[4])?
+  } else if first == "image" && parts.len() == 4 && parts[2] == "changelog" {
+    match changelog_image(parts[3]) {
+      Some(found) => found
+      None => fail Refused(404, "There is no picture at this address.")
+    }
   } else if r.path == "/log" {
     log_after(given(fields(r.query)?, "after").parse_int().or(0))?
   } else if first == "offer" && parts.len() == 5 {

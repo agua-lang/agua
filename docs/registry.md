@@ -117,6 +117,7 @@ names. `agua lock` hashes exactly these bytes.
 | `/gotas/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public`, `withdrawn` or `blocked`, the time it became public, and why it no longer is |
 | `/gotas/files/ORGANIZATION/NAME/VERSION` | The package. Offered and blocked ones are not there |
 | `/gotas/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
+| `/gotas/image/changelog/SLUG.png` | The same for an update in the [changelog](../site/changelog.agua) of the site |
 | `/gotas/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
 
 A withdrawn version keeps its file, so that programs with it in `gotas.lock` still build.

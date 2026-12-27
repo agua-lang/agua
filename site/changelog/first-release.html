@@ -1,0 +1,12 @@
+<p>Agua is a pure, compiled language for coding agents, written in itself. The first lines of a function say what it may touch, how it can fail and what it promises.</p>
+<h2>It looks for mistakes, and proves there are none</h2>
+<p><code>agua test</code> searches for an input that breaks a promise. Nobody has to write a test for that:</p>
+<pre class="term"><b class="bad">FAIL  withdraw</b>
+  counterexample: withdraw(Account { owner: "", balance: 0 }, 1)
+  `Account` broke `where balance &gt;= 0`</pre>
+<p><code>agua prove</code> goes further, and shows that a promise holds for every input. When it cannot, it says so.</p>
+<h2>Edits reach a program while it runs</h2>
+<p><code>agua dev</code> loads each edit into the running program, which keeps its state. An edit with a mistake is never loaded.</p>
+<h2>Try it</h2>
+<pre class="panel" tabindex="0">mise use -g github:agua-lang/agua</pre>
+<p>There are downloads for Linux on x86-64 and ARM64, and for macOS on Apple silicon. Agua is an experiment, so expect everything to change.</p>

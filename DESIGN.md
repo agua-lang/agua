@@ -32,6 +32,6 @@ National Park for everything people read, Sometype Mono only for code, hashes an
 - What plays on its own starts once it is seen, waits for the reader and ends. The session can be skipped and played again.
 - Water is on the front page only. Whoever asks for less motion gets every page complete and still. Without WebGL there are
   dry tiles, and without JavaScript the plain wordmark.
-- Pages of the registry have their title on tiles and then rows, so that people can scan them.
+- Pages of the registry and the changelog have their title on tiles and then rows, so that people can scan them.
 - Corners have a radius of 6 pixels. There are no shadows, colors that fade into each other, bubbles, cards in a grid, or small labels above headings.
 - Say what happened and what to do next, in the words of the program. Numbers on a page were measured.

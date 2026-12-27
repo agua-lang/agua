@@ -1,0 +1,125 @@
+// What changed for people who use Agua, at /changelog. AGENTS.md says what gets an update and how to add one.
+
+// `date` is as in `2026-12-27`, and `version` is the first release that has it. Lists and other sites show `summary`, and
+// `body` is HTML.
+pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str, body: Str }
+
+// The newest first.
+pub fn updates() -> List<Update> {
+  [
+    Update {
+      slug: "ios-and-android", title: "Build programs for iOS and Android", date: "2026-12-27", version: "0.9.0",
+      summary: "New targets write native ARM64 programs for phones. They have no screen yet, and have only run in simulators.",
+      body: embed "changelog/ios-and-android.html",
+    },
+    Update {
+      slug: "registry", title: "Publish packages with a passkey instead of a token", date: "2026-12-27", version: "0.6.0",
+      summary: "The registry of gotas is open. A pipeline offers a release, and a person makes it public.",
+      body: embed "changelog/registry.html",
+    },
+    Update {
+      slug: "gotas", title: "Packages get only the services you allow", date: "2026-12-27", version: "0.4.0",
+      summary: "A package that wants to read files or reach the network has to say so, and your program does not compile until you agree.",
+      body: embed "changelog/gotas.html",
+    },
+    Update {
+      slug: "cloudflare-workers", title: "Serve a website from Cloudflare Workers", date: "2026-12-27", version: "0.4.0",
+      summary: "Write a function that answers a request, and Agua turns it into a Worker. This site is one.",
+      body: embed "changelog/cloudflare-workers.html",
+    },
+    Update {
+      slug: "windows", title: "Build Windows executables", date: "2026-12-27", version: "0.3.0",
+      summary: "Agua writes them itself, also from Linux and macOS. So far they have only run under Wine.",
+      body: embed "changelog/windows.html",
+    },
+    Update {
+      slug: "macos-without-clang", title: "Build for macOS without clang", date: "2026-12-27", version: "0.2.0",
+      summary: "Agua writes and signs executables for Apple silicon itself, from any machine it runs on.",
+      body: embed "changelog/macos-without-clang.html",
+    },
+    Update {
+      slug: "first-release", title: "The first release of Agua", date: "2026-12-27", version: "0.1.0",
+      summary: "A compiler that looks for inputs that break your code, proves that there are none, and loads edits into a running program.",
+      body: embed "changelog/first-release.html",
+    },
+  ]
+}
+
+pub fn update_called(slug: Str) -> Option<Update> {
+  for u in updates() with found = None { if u.slug == slug { Some(u) } else { found } }
+}
+
+fn page_size() -> Int { 5 }
+
+// The page that `query` asks for, which may hold more than that, as links from other sites do. 0 if there is no such page.
+fn page_asked(query: Str) -> Int {
+  let asked = for part in query.split("&") with n = 1 { if part.starts_with("page=") { part.slice(5, part.size()).parse_int().or(0) } else { n } }
+  if asked < 1 || asked > page_count() { 0 } else { asked }
+}
+
+fn page_count() -> Int { (updates().len() + page_size() - 1) / page_size() }
+
+fn changelog(number: Int) -> Page requires number >= 1 {
+  let all = updates()
+  let first = (number - 1) * page_size()
+  let rows = for i in first..first + page_size() with rows = "" {
+    match all.get(i) {
+      Some(u) => "${rows}<li>${dated(u)}<div><h2><a href=\"/changelog/${u.slug}\">${escaped(u.title)}</a></h2>\n<p>${escaped(u.summary)}</p></div></li>\n"
+      None => rows
+    }
+  }
+  let newer = if number > 1 { "<a rel=\"prev\" href=\"${page_link(number - 1)}\">Newer updates</a>" } else { "" }
+  let older = if number < page_count() { "<a rel=\"next\" href=\"${page_link(number + 1)}\">Older updates</a>" } else { "" }
+  let around = if page_count() == 1 { "" } else { "<nav class=\"pages\" aria-label=\"Pages\">${newer}<span>Page ${number} of ${page_count()}</span>${older}</nav>" }
+  let about = "What is new in Agua, the programming language for coding agents."
+  let title = if number == 1 { "Changelog" } else { "Changelog, page ${number}" }
+  Page { title, about, head: preview("website", "Changelog", about, page_link(number), "changelog"), body: "${tiled_title("Changelog")}<div class=\"deck\"><ol class=\"updates\">\n${rows}</ol>\n${around}</div>" }
+}
+
+fn page_link(number: Int) -> Str { if number == 1 { "/changelog" } else { "/changelog?page=${number}" } }
+
+fn update_page(u: Update) -> Page {
+  let article = "<article class=\"deck update\">${dated(u)}<div>${u.body}<p><a href=\"/changelog\">All updates</a></p></div></article>"
+  Page { title: u.title, about: u.summary, head: preview("article", u.title, u.summary, "/changelog/${u.slug}", u.slug), body: "${tiled_title(u.title)}${article}" }
+}
+
+fn dated(u: Update) -> Str {
+  "<p class=\"dated\"><time datetime=\"${u.date}\">${u.date}</time><a href=\"https://github.com/agua-lang/agua/releases/tag/${u.version}\">Agua ${u.version}</a></p>"
+}
+
+fn tiled_title(title: Str) -> Str { "<div class=\"tiled title\"><div class=\"deck\"><h1>${escaped(title)}</h1></div></div>\n" }
+
+// What other sites show next to a link to this page. The registry draws the picture, in registry/card.agua. Its address
+// changes with the title, since others keep the picture they saw first.
+fn preview(kind: Str, title: Str, about: Str, path: Str, picture: Str) -> Str {
+  let image = "https://agua-lang.org/gotas/image/changelog/${picture}.png?${empty_bytes().push_text(title).digest(1)}"
+  let all = [
+    ["og:title", title], ["og:description", about], ["og:type", kind], ["og:site_name", "Agua"], ["og:url", "https://agua-lang.org${path}"],
+    ["og:image", image], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", title],
+  ]
+  let head = for one in all with head = "" { "${head}<meta property=\"${one[0]}\" content=\"${escaped(one[1])}\">\n" }
+  "${head}<meta name=\"twitter:card\" content=\"summary_large_image\">\n"
+}
+
+test "updates can be listed, linked and shared" {
+  let all = updates()
+  for i in 0..all.len() {
+    let u = all[i]
+    assert u.slug != "" && u.slug != "changelog" && for c in u.slug.chars() with ok = true { ok && "abcdefghijklmnopqrstuvwxyz0123456789-".chars().contains(c) }
+    assert update_called(u.slug) == Some(u)
+    assert u.date.size() == 10 && u.date.split("-").len() == 3
+    assert i == 0 || all[i - 1].date >= u.date
+    // Longer ones are cut off or too small to read where people share them.
+    assert u.title.size() <= 60 && u.summary.size() <= 160
+  }
+}
+
+test "pages of the changelog" {
+  assert page_asked("") == 1 && page_asked("page=2") == 2 && page_asked("utm_source=x&page=2") == 2 && page_asked("utm_source=x") == 1
+  for wrong in ["page=0", "page=-1", "page=x", "page=", "page=${page_count() + 1}"] { assert page_asked(wrong) == 0 }
+  // Every update is on exactly one page.
+  for u in updates() {
+    let times = for n in 1..page_count() + 1 with times = 0 { times + changelog(n).body.split("href=\"/changelog/${u.slug}\"").len() - 1 }
+    assert times == 1
+  }
+}

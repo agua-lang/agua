@@ -87,4 +87,11 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `git-cliff` reads the titles. After every push to `main`, `.github/workflows/release.yml` runs
   the tests and publishes a release if there is a feature, a fix or a speedup since the last one. The
   number is written into `compiler/version.txt` while building and never committed.
+- When a change matters to people who use Agua, publish an update in https://agua-lang.org/changelog with it: a new command, target
+  or feature, something that now works differently, or a fix or speedup that they would notice. Not every `feat:` or `fix:` is worth
+  one, since the notes of each release list them all. Leave out refactors, tests, docs, and what nobody can use yet.
+  - Add an `Update` at the top of `updates` in `site/changelog.agua`, and its text in `site/changelog/SLUG.html`. Say what people
+    can do now and what does not work yet. Run every command you show, and measure every number.
+  - `version` is what `mise exec -- git cliff --bumped-version` prints once the change is committed. Ask again after a rebase.
+  - Run `agua lock registry`, as after any change to `site/`, then `agua test site` and `agua test registry`.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.

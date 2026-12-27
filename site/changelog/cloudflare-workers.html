@@ -1,0 +1,12 @@
+<p>A server in Agua is a function from a request to a response:</p>
+<pre class="panel" tabindex="0"><b>fn</b> respond(request: Request) -&gt; Response {
+  Response { status: 200, headers: [], body: "hello" }
+}</pre>
+<p>Agua compiles it to WebAssembly and writes a folder that Cloudflare’s own tool puts online:</p>
+<pre class="panel" tabindex="0">agua build server.agua --worker -o server
+cd server
+npx wrangler deploy</pre>
+<p>Since <code>respond</code> is a function like any other, tests can call it, and <code>agua test</code> searches its contracts without a network.</p>
+<h2>Databases, files and email</h2>
+<p>A Worker can also use D1 databases, R2 buckets, email and other servers. It names each of them after <code>needs</code>, so its first lines say what it can reach. <a href="https://github.com/agua-lang/agua/blob/main/docs/language.md#servers">The guide has the details</a>.</p>
+<p>For other hosts of WebAssembly, <code>--target wasm</code> writes a program that uses WASI.</p>

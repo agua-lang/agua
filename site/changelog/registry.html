@@ -1,0 +1,6 @@
+<p>Packages of Agua are called gotas, and <a href="/gotas">the registry</a> is where people publish and find them. It has no publishing tokens, so nobody can steal one.</p>
+<p>A pipeline on GitHub or GitLab can only offer a release. It becomes public when a member of your organization looks at what changed and confirms it with a passkey. After that, it never changes.</p>
+<h2>Adding a gota to a program</h2>
+<pre class="panel" tabindex="0">agua add ORGANIZATION/NAME FOLDER</pre>
+<p>This takes the newest version that has been public for three days, since most stolen releases are noticed by then. The file <code>gotas.lock</code> keeps its hash, and no command uses files that differ from it.</p>
+<p>The registry is new, and it was still empty when we wrote this. <a href="https://github.com/agua-lang/agua/blob/main/docs/registry.md#publishing">Here is how to publish the first gota</a>.</p>
