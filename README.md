@@ -91,3 +91,7 @@ build/agua run tests/run.agua build/agua
 
 The sources must build with the checked-in `bootstrap/agua.c`. To use a new language feature in the compiler, first
 implement it, run `./build.sh --seed` to update that file, and then use it.
+
+## License
+
+[MIT](LICENSE)

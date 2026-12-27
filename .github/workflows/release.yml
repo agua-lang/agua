@@ -76,7 +76,7 @@ jobs:
           for target in linux-x64 linux-arm64; do
             mkdir -p "out/$target"
             build/agua build compiler --target "$target" -o "out/$target/agua"
-            tar -czf "dist/agua-$VERSION-$target.tar.gz" -C "out/$target" agua
+            tar -czf "dist/agua-$VERSION-$target.tar.gz" -C "out/$target" agua -C "$PWD" LICENSE
           done
           test "$(out/linux-x64/agua version)" = "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,7 +104,7 @@ jobs:
           mkdir dist out
           build/agua build compiler --optimize -o out/agua
           test "$(out/agua version)" = "$VERSION"
-          tar -czf "dist/agua-$VERSION-macos-arm64.tar.gz" -C out agua
+          tar -czf "dist/agua-$VERSION-macos-arm64.tar.gz" -C out agua -C "$PWD" LICENSE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
