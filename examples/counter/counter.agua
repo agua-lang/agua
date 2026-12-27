@@ -1,0 +1,42 @@
+// A counter with a screen. There are no windows yet: `agua run examples/counter` saves what it would show in counter.png.
+
+enum Msg { Add, Reset }
+struct State { count: Int } where count >= 0
+
+fn view(s: State) -> ui::View<Msg> {
+  let card = ui::Look { ..ui::plain(), pad: 20, fill: Some(ui::rgb(255, 255, 255)), edge: Some(ui::rgb(210, 214, 222)), radius: 16 }
+  let title = ui::Look { ..ui::plain(), size: Some(26) }
+  let page = ui::Look { ..ui::plain(), pad: 16, fill: Some(ui::rgb(240, 242, 246)), ink: Some(ui::rgb(28, 32, 40)) }
+  let buttons = ui::Row(8, [ui::Button("Add", Add), ui::Space, ui::Button("Reset", Reset)])
+  ui::Box(page, ui::Column(16, [
+    ui::Box(card, ui::Column(16, [ui::Box(title, ui::Text("Count ${s.count}")), ui::Text("Tap Add to count up. Reset starts again."), buttons])),
+  ]))
+}
+
+fn update(s: State, message: Msg) -> State {
+  match message {
+    Add => State { count: s.count + 1 }
+    Reset => State { count: 0 }
+  }
+}
+
+fn small() -> ui::Screen { ui::Screen { width: 280, height: 230, scale: 2 } }
+
+// The state after someone pressed a button, if that is possible.
+fn pressed(s: State, button: Str) -> Option<State> {
+  match ui::press(ui::lay_out(view(s), small(), None), button) {
+    Some(message) => Some(update(s, message))
+    None => None
+  }
+}
+
+test "Add counts up, and Reset starts again" (s: State) {
+  assert pressed(s, "Add") == Some(State { count: s.count + 1 })
+  assert pressed(s, "Reset") == Some(State { count: 0 })
+}
+
+fn main() needs Files fails FileError {
+  let image = ui::draw(ui::lay_out(view(State { count: 3 }), small(), None))
+  let rows = for y in 0..ui::height(image) with png = png::start(image.width, ui::height(image)) { png::row(png, ui::row(image, y)) }
+  Files.replace("counter.png", png::finish(rows))?
+}

@@ -36,7 +36,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/worker.agua", "compiler", "site", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
+  let paths = ["tests/semantics.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "compiler", "site", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   for path in paths with failed = 0 {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
@@ -257,7 +257,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let node = Under { ..under, agua: "node" }
   let wrong = "fn main() needs Console { let big = 9223372036854775807; Console.print(\"\${big - 1}\"); Console.print(\"\${big * 2}\") }"
   Files.write("${under.folder}/wrong.agua", wrong)?
-  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "${under.folder}/wrong.agua"]
+  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
   let failed = for path in paths with failed = 0 {
     let exe = "${under.folder}/program"
     let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?

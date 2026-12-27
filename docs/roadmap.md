@@ -127,7 +127,15 @@ local cache. An edit compiles again only what it touched, and callers only when 
 - **Phones, while developing:** the same WebAssembly inside a web view, reloaded over the network.
 - **Phones, when shipping:** native ARM64 code. Apple does not let ordinary apps generate machine code while they run, so
   iOS needs code compiled ahead of time. `--target ios-arm64`, `ios-sim-arm64` and `android-arm64` write it, for programs
-  without a screen. Still missing: a way to draw and to react to touches, and the folder or package that a store takes.
+  without a screen. Still missing: windows, and the folder or package that a store takes.
+
+The module [`ui`](language.md#views) is the first step to windows on macOS, iOS, Linux, Android and Windows. A view is a value,
+and layout, touches and a drawing without a GPU work on every system. Next:
+
+1. Metal draws the same image as the CPU, still without a window. That needs more system libraries than one.
+2. A window on macOS with the text of the system, then iOS. That needs calls from the system into Agua, and floating-point
+   numbers in calls to the system.
+3. Linux and Android with Vulkan, then Windows with Direct3D.
 
 ## 6. Gotas
 

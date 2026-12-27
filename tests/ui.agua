@@ -1,0 +1,77 @@
+// What the module `ui` promises. `main` prints the digest of an image, so that a system that cannot run tests can be compared.
+
+enum Msg { Open, Close, Pick(Int) }
+
+fn screen() -> ui::Screen { ui::Screen { width: 200, height: 160, scale: 2 } }
+fn shown(view: ui::View<Msg>) -> ui::Scene<Msg> { ui::lay_out(view, screen(), None) }
+fn rects(view: ui::View<Msg>) -> List<ui::Rect> { for p in shown(view).parts with all = [] { all.push(p.rect) } }
+fn rect(x: Int, y: Int, w: Int, h: Int) -> ui::Rect requires for n in [x, y, w, h] with small = true { small && n >= 0 && n < 1000 } { ui::Rect { x, y, w, h } }
+
+// A bit of everything: round corners, a line, something see-through, text of two sizes, and a character the font lacks.
+fn everything() -> ui::View<Msg> {
+  let shade = ui::Color { red: 200, green: 30, blue: 90, alpha: 100 }
+  let look = ui::Look { ..ui::plain(), pad: 9, fill: Some(shade), edge: Some(ui::rgb(0, 90, 0)), radius: 13, size: Some(20) }
+  ui::Column(5, [ui::Row(7, [ui::Box(look, ui::Text("Añ~")), ui::Space, ui::Button("Open", Open)]), ui::Space, ui::Text("the quick brown fox jumps over")])
+}
+fn digest_of(scene: ui::Scene<Msg>) -> Int { ui::draw(scene).pixels.digest(0) }
+
+test "a row centers its views, and a space pushes them apart" {
+  let row = ui::Row(10, [ui::Text("ab"), ui::Button("Open", Open), ui::Space, ui::Text("c")])
+  assert rects(row) == [rect(0, 72, 12, 16), rect(22, 58, 56, 44), rect(194, 72, 6, 16)]
+}
+test "a column starts at the left, and a space pushes down" {
+  let column = ui::Column(4, [ui::Text("ab"), ui::Space, ui::Text("c"), ui::Text("d")])
+  assert rects(column) == [rect(0, 0, 12, 16), rect(0, 124, 6, 16), rect(0, 144, 6, 16)]
+}
+test "spaces share what does not divide evenly" {
+  let row = ui::Row(0, [ui::Space, ui::Text("a"), ui::Space, ui::Text("b"), ui::Space])
+  assert rects(row) == [rect(63, 72, 6, 16), rect(132, 72, 6, 16)]
+}
+test "a space that pushes down does not make its column wide" {
+  let row = ui::Row(0, [ui::Column(0, [ui::Text("a"), ui::Space, ui::Text("b")]), ui::Text("c")])
+  assert rects(row) == [rect(0, 0, 6, 16), rect(0, 144, 6, 16), rect(6, 72, 6, 16)]
+}
+test "text wraps in the room that is left" {
+  let row = ui::Row(8, [ui::Text("ab"), ui::Text("the quick brown fox jumps over the lazy dog")])
+  assert rects(row)[1] == rect(20, 64, 180, 32)
+}
+
+test "a button sends when a finger goes down and up on it" {
+  let scene = shown(ui::Row(10, [ui::Button("Open", Open), ui::Button("Shut", Close)]))
+  let down = ui::touched(scene, None, ui::Down(20, 80))
+  assert down.held == Some(rect(0, 58, 56, 44)) && down.sends == None
+  assert ui::touched(scene, down.held, ui::Up(55, 101)) == ui::Touched { held: None, sends: Some(Open) }
+  // Off it by a point, on another button, without a finger on it before, or taken away by the system.
+  assert ui::touched(scene, down.held, ui::Up(56, 80)).sends == None
+  assert ui::touched(scene, down.held, ui::Up(70, 80)).sends == None
+  assert ui::touched(scene, None, ui::Up(20, 80)).sends == None
+  assert ui::touched(scene, down.held, ui::Cancel) == ui::Touched { held: None, sends: None }
+}
+test "nobody can press what is not there or not on the screen" {
+  let rows = for i in 0..6 with all = [] { all.push(ui::Button("Pick ${i}", Pick(i))) }
+  let scene = shown(ui::Column(0, rows.push(ui::Text("Label"))))
+  assert ui::press(scene, "Pick 2") == Some(Pick(2))
+  assert ui::press(scene, "Pick 5") == None && ui::press(scene, "Label") == None && ui::press(scene, "Pick 9") == None
+}
+
+test "an image has the color of what is in front" {
+  let box = ui::Box(ui::Look { ..ui::plain(), pad: 10, fill: Some(ui::rgb(1, 2, 3)), radius: 8 }, ui::Row(0, [ui::Space]))
+  let image = ui::draw(shown(ui::Column(0, [box])))
+  assert image.width == 400 && ui::height(image) == 320
+  // Inside, below, and in the corner that the radius cuts off.
+  assert color_at(image, 200, 20) == [1, 2, 3] && color_at(image, 200, 41) == [255, 255, 255] && color_at(image, 0, 0) == [255, 255, 255]
+}
+fn color_at(image: ui::Image, x: Int, y: Int) -> List<Int> requires x >= 0 && x < image.width && y >= 0 && y < ui::height(image) {
+  let row = ui::row(image, y)
+  [row.byte_at(3 * x), row.byte_at(3 * x + 1), row.byte_at(3 * x + 2)]
+}
+test "a finger on a button changes only how that looks" {
+  let up = shown(everything())
+  let down = ui::lay_out(everything(), screen(), ui::touched(up, None, ui::Down(180, 20)).held)
+  assert up.parts == down.parts && digest_of(up) != digest_of(down)
+}
+
+// Changes with every change to how things look. Look at the image of `examples/counter` before writing a new number here.
+test "an image has the same bytes on every system" { assert digest_of(shown(everything())) == 4924719092933921134 }
+
+fn main() needs Console { Console.print("${digest_of(shown(everything()))}") }

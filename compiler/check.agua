@@ -267,7 +267,7 @@ fn is_open(item: Item) -> Bool {
 fn meant(names: Names, kind: Str, name: Str, at: Span) -> Str fails Diag {
   let home = home_of(name)
   let unlisted = match names.gota {
-    Some(g) => home != "" && home != names.home && home != worker_home() && !g.uses.contains(home.slice(0, home.size() - 2))
+    Some(g) => home != "" && home != names.home && !is_built_in(home) && !g.uses.contains(home.slice(0, home.size() - 2))
     None => false
   }
   if home == "" && !names.has_modules {

@@ -1,0 +1,438 @@
+// The module `ui`: what a window shows, where it is, what a touch does, and the image of it all. It is part of a program that
+// mentions it.
+//
+// A view is a value. `lay_out` turns it into a scene, which has the parts that a person, a test or a screen reader can find,
+// and the shapes to draw, back to front. `draw` makes the image without a GPU, with the same bytes on every system.
+//
+// Places and sizes are in points. A screen has `scale` pixels to a point in each direction.
+
+pub enum View<M> {
+  // Breaks into lines where it has to.
+  Text(Str),
+  // Sends the message when a finger goes down and up on it.
+  Button(Str, M),
+  // One next to the other, centered on a line, with a gap in between.
+  Row(Int, List<View<M>>),
+  // One below the other, from the left edge.
+  Column(Int, List<View<M>>),
+  Box(Look, View<M>),
+  // Takes what the others leave of the row or column it is in. A row or column that has one grows as far as it can.
+  Space,
+}
+
+pub struct Color { red: Int, green: Int, blue: Int, alpha: Int }
+  where is_byte(red) && is_byte(green) && is_byte(blue) && is_byte(alpha)
+
+fn is_byte(n: Int) -> Bool { n >= 0 && n < 256 }
+
+pub fn rgb(red: Int, green: Int, blue: Int) -> Color requires is_byte(red) && is_byte(green) && is_byte(blue) {
+  Color { red, green, blue, alpha: 255 }
+}
+
+// How a box looks. `ink` and `size` are for the text in it, also in the boxes inside, until one of those says otherwise.
+pub struct Look { pad: Int, fill: Option<Color>, edge: Option<Color>, radius: Int, ink: Option<Color>, size: Option<Int> }
+  where pad >= 0 && radius >= 0 && size.or(1) > 0
+
+// A look that changes nothing, to start from: `Look { ..plain(), pad: 8 }`.
+pub fn plain() -> Look { Look { pad: 0, fill: None, edge: None, radius: 0, ink: None, size: None } }
+
+pub struct Screen { width: Int, height: Int, scale: Int } where width > 0 && width <= 100_000 && height > 0 && height <= 100_000 && scale > 0 && scale <= 16
+
+pub struct Rect { x: Int, y: Int, w: Int, h: Int }
+  where is_near(x, 100_000_000) && is_near(y, 100_000_000) && w >= 0 && w <= 100_000_000 && h >= 0 && h <= 100_000_000
+
+fn is_near(n: Int, limit: Int) -> Bool { n >= -limit && n <= limit }
+
+// A text or a button, in reading order.
+pub struct Part<M> { rect: Rect, text: Str, sends: Option<M> }
+
+pub enum Shape {
+  // A filled box with round corners of a radius.
+  Panel(Rect, Int, Color),
+  // The line around one, a point wide and inside it.
+  Edge(Rect, Int, Color),
+  // One line of text with its top left corner and its size.
+  Line(Int, Int, Str, Int, Color),
+}
+
+pub struct Scene<M> { screen: Screen, parts: List<Part<M>>, shapes: List<Shape> }
+
+// `held` is the button under a finger, as `touched` returned it. It is drawn darker.
+pub fn lay_out<M>(view: View<M>, screen: Screen, held: Option<Rect>) -> Scene<M> {
+  let all = Rect { x: 0, y: 0, w: screen.width, h: screen.height }
+  view.place(all, Style { ink: rgb(0, 0, 0), size: 13, held }, Scene { screen, parts: [], shapes: [] })
+}
+
+struct Style { ink: Color, size: Int, held: Option<Rect> } where size > 0
+
+// ---- Layout ----
+
+struct Size { w: Int, h: Int } where w >= 0 && h >= 0
+
+fn larger(a: Int, b: Int) -> Int ensures result >= a && result >= b { if a > b { a } else { b } }
+fn smaller(a: Int, b: Int) -> Int ensures result <= a && result <= b { if a < b { a } else { b } }
+
+// A row runs `across` and a column does not. These let one function lay out both.
+fn main_of(s: Size, across: Bool) -> Int { if across { s.w } else { s.h } }
+fn sized(main: Int, cross: Int, across: Bool) -> Size requires main >= 0 && cross >= 0 {
+  if across { Size { w: main, h: cross } } else { Size { w: cross, h: main } }
+}
+
+// Whether a view takes all the room it gets, `across` or down. A `Space` only pushes along the row or column it is in.
+fn grows<M>(view: View<M>, across: Bool) -> Bool {
+  match view {
+    Text(_) => false
+    Button(_, _) => false
+    Space => true
+    Row(_, views) => any_grows(views, across, across)
+    Column(_, views) => any_grows(views, across, !across)
+    Box(_, inside) => inside.grows(across)
+  }
+}
+
+fn any_grows<M>(views: List<View<M>>, across: Bool, along: Bool) -> Bool {
+  for v in views with found = false { found || (along || v != Space) && v.grows(across) }
+}
+
+// How much a view takes of the room it could have. What does not fit is still as large as it has to be.
+fn measure<M>(view: View<M>, room: Size, size: Int) -> Size requires size > 0 {
+  match view {
+    Text(t) => measure_text(t, room.w, size)
+    Button(t, _) => {
+      let inside = measure_text(t, room.w - 32, size)
+      // A finger needs 44 points.
+      Size { w: larger(inside.w + 32, 44), h: larger(inside.h + 16, 44) }
+    }
+    Space => room
+    Row(gap, views) => measure_all(view, true, gap, views, room, size)
+    Column(gap, views) => measure_all(view, false, gap, views, room, size)
+    Box(look, inside) => {
+      let s = inside.measure(within(room, look.pad), look.size.or(size))
+      Size { w: s.w + 2 * look.pad, h: s.h + 2 * look.pad }
+    }
+  }
+}
+
+fn within(room: Size, pad: Int) -> Size { Size { w: larger(room.w - 2 * pad, 0), h: larger(room.h - 2 * pad, 0) } }
+
+fn measure_all<M>(view: View<M>, across: Bool, gap: Int, views: List<View<M>>, room: Size, size: Int) -> Size requires size > 0 {
+  let sizes = along(across, gap, views, room, size)
+  let start = larger(gap * (views.len() - 1), 0)
+  let main = for s in sizes with sum = start { sum + main_of(s, across) }
+  let cross = for i in 0..sizes.len() with most = 0 {
+    if views[i] == Space { most } else { larger(most, main_of(sizes[i], !across)) }
+  }
+  sized(main, if view.grows(!across) { larger(cross, main_of(room, !across)) } else { cross }, across)
+}
+
+struct Sharing { left: Int, sizes: List<Size> }
+
+// The size of each view in a row or a column. Those that do not grow choose first, and the others share what is left.
+fn along<M>(across: Bool, gap: Int, views: List<View<M>>, room: Size, size: Int) -> List<Size> requires size > 0 {
+  let cross = main_of(room, !across)
+  let start = Sharing { left: larger(main_of(room, across) - gap * (views.len() - 1), 0), sizes: [] }
+  let fixed = for v in views with s = start {
+    if v.grows(across) {
+      Sharing { ..s, sizes: s.sizes.push(Size { w: 0, h: 0 }) }
+    } else {
+      let one = v.measure(sized(s.left, cross, across), size)
+      Sharing { left: larger(s.left - main_of(one, across), 0), sizes: s.sizes.push(one) }
+    }
+  }
+  let growing = for v in views with n = 0 { if v.grows(across) { n + 1 } else { n } }
+  let shared = for i in 0..views.len() with s = (Sharing { left: 0, sizes: fixed.sizes }) {
+    if views[i].grows(across) {
+      // Points that do not divide evenly go to the first ones.
+      let share = fixed.left / growing + (if s.left < fixed.left % growing { 1 } else { 0 })
+      let one = if views[i] == Space { sized(share, 0, across) } else { views[i].measure(sized(share, cross, across), size) }
+      Sharing { left: s.left + 1, sizes: s.sizes.set(i, one) }
+    } else {
+      s
+    }
+  }
+  shared.sizes
+}
+
+fn place<M>(view: View<M>, at: Rect, style: Style, scene: Scene<M>) -> Scene<M> {
+  match view {
+    Text(t) => {
+      let shapes = put_lines(scene.shapes, t, at, style.size, style.ink)
+      Scene { ..scene, parts: scene.parts.push(Part { rect: at, text: t, sends: None }), shapes }
+    }
+    Button(t, message) => {
+      let blue = if style.held == Some(at) { rgb(6, 72, 158) } else { rgb(10, 102, 214) }
+      let s = measure_text(t, at.w - 32, style.size)
+      let inside = Rect { x: at.x + (at.w - s.w) / 2, y: at.y + (at.h - s.h) / 2, w: s.w, h: s.h }
+      let shapes = put_lines(scene.shapes.push(Panel(at, 10, blue)), t, inside, style.size, rgb(255, 255, 255))
+      Scene { ..scene, parts: scene.parts.push(Part { rect: at, text: t, sends: Some(message) }), shapes }
+    }
+    Space => scene
+    Row(gap, views) => place_all(true, gap, views, at, style, scene)
+    Column(gap, views) => place_all(false, gap, views, at, style, scene)
+    Box(look, inside) => {
+      let filled = match look.fill {
+        Some(c) => scene.shapes.push(Panel(at, look.radius, c))
+        None => scene.shapes
+      }
+      let shapes = match look.edge {
+        Some(c) => filled.push(Edge(at, look.radius, c))
+        None => filled
+      }
+      let s = within(Size { w: at.w, h: at.h }, look.pad)
+      let own = Style { ..style, ink: look.ink.or(style.ink), size: look.size.or(style.size) }
+      inside.place(Rect { x: at.x + look.pad, y: at.y + look.pad, w: s.w, h: s.h }, own, Scene { ..scene, shapes })
+    }
+  }
+}
+
+struct Placing<M> { at: Int, scene: Scene<M> }
+
+fn place_all<M>(across: Bool, gap: Int, views: List<View<M>>, at: Rect, style: Style, scene: Scene<M>) -> Scene<M> {
+  let sizes = along(across, gap, views, Size { w: at.w, h: at.h }, style.size)
+  let all = for i in 0..views.len() with p = (Placing { at: if across { at.x } else { at.y }, scene }) {
+    let s = sizes[i]
+    let rect = if across {
+      Rect { x: p.at, y: at.y + (at.h - s.h) / 2, w: s.w, h: s.h }
+    } else {
+      Rect { x: at.x, y: p.at, w: s.w, h: s.h }
+    }
+    Placing { at: p.at + main_of(s, across) + gap, scene: views[i].place(rect, style, p.scene) }
+  }
+  all.scene
+}
+
+// ---- Text ----
+
+// Every character is as wide as the others.
+fn advance(size: Int) -> Int requires size > 0 ensures result > 0 { (6 * size + 12) / 13 }
+fn line_height(size: Int) -> Int requires size > 0 ensures result >= size { size + size / 4 }
+
+fn in_a_line(width: Int, size: Int) -> Int requires size > 0 ensures result > 0 { larger(width / advance(size), 1) }
+
+fn measure_text(text: Str, width: Int, size: Int) -> Size requires size > 0 {
+  let lines = wrap(text, in_a_line(width, size))
+  let most = for l in lines with most = 0 { larger(most, l.chars().len()) }
+  Size { w: most * advance(size), h: lines.len() * line_height(size) }
+}
+
+fn put_lines(shapes: List<Shape>, text: Str, at: Rect, size: Int, ink: Color) -> List<Shape> requires size > 0 {
+  let lines = wrap(text, in_a_line(at.w, size))
+  for i in 0..lines.len() with out = shapes {
+    out.push(Line(at.x, at.y + i * line_height(size) + (line_height(size) - size) / 2, lines[i], size, ink))
+  }
+}
+
+struct Wrapping { lines: List<Str>, line: Str, size: Int }
+
+// Lines of at most `most` characters. They break at spaces, and inside a word only if it does not fit on a line of its own.
+fn wrap(text: Str, most: Int) -> List<Str>
+  requires most > 0
+  ensures result.len() > 0
+  ensures for l in result with fit = true { fit && l.chars().len() <= most }
+{
+  for paragraph in text.split("\n") with lines = [] {
+    let words = paragraph.split(" ")
+    let end = for i in 0..words.len() with w = (Wrapping { lines, line: "", size: 0 }) {
+      let letters = words[i].chars()
+      if i > 0 && w.size + 1 + letters.len() <= most {
+        Wrapping { ..w, line: "${w.line} ${words[i]}", size: w.size + 1 + letters.len() }
+      } else {
+        let next = if i == 0 { w } else { Wrapping { lines: w.lines.push(w.line), line: "", size: 0 } }
+        for c in letters with w = next {
+          if w.size == most { Wrapping { lines: w.lines.push(w.line), line: c, size: 1 } }
+          else { Wrapping { ..w, line: w.line ++ c, size: w.size + 1 } }
+        }
+      }
+    }
+    end.lines.push(end.line)
+  }
+}
+
+test "lines keep every character" (text: Str, n: Int) {
+  let lines = wrap(text, bit_and(n, 15) + 1)
+  assert lines.join("").split(" ").join("") == text.split("\n").join("").split(" ").join("")
+}
+test "lines break at spaces, and in a word only if they must" {
+  assert wrap("a bc def", 4) == ["a bc", "def"]
+  assert wrap("abcdef g", 4) == ["abcd", "ef g"]
+  assert wrap("a\n\nb", 4) == ["a", "", "b"]
+  assert wrap("ñañá", 2) == ["ña", "ñá"]
+}
+
+// ---- Touch ----
+
+// Where a finger is, in points. `Cancel` says that the system took the touch away.
+pub enum Touch { Down(Int, Int), Up(Int, Int), Cancel }
+
+pub struct Touched<M> { held: Option<Rect>, sends: Option<M> }
+
+// What a touch does. Pass `held` on to the next touch and to `lay_out`. A button sends its message when the finger leaves the
+// screen on the button where it came down, so sliding off it changes nothing, and neither does a button that moved meanwhile.
+pub fn touched<M>(scene: Scene<M>, held: Option<Rect>, touch: Touch) -> Touched<M> {
+  match touch {
+    Down(x, y) => match button_at(scene, x, y) {
+      Some(b) => Touched { held: Some(b.rect), sends: None }
+      None => Touched { held: None, sends: None }
+    }
+    Up(x, y) => match button_at(scene, x, y) {
+      Some(b) => Touched { held: None, sends: if held == Some(b.rect) { b.sends } else { None } }
+      None => Touched { held: None, sends: None }
+    }
+    Cancel => Touched { held: None, sends: None }
+  }
+}
+
+fn button_at<M>(scene: Scene<M>, x: Int, y: Int) -> Option<Part<M>> {
+  for p in scene.parts with found = None { if p.sends != None && holds(p.rect, x, y) { Some(p) } else { found } }
+}
+
+fn holds(r: Rect, x: Int, y: Int) -> Bool { x >= r.x && x - r.x < r.w && y >= r.y && y - r.y < r.h }
+
+// Touches the first button with this text in its middle, and returns what that sends. `None` says that nobody could press it:
+// there is no such button, its middle is outside the screen, or another button is in front.
+pub fn press<M>(scene: Scene<M>, text: Str) -> Option<M> {
+  let first = for p in scene.parts with found = None { if found == None && p.sends != None && p.text == text { Some(p) } else { found } }
+  match first {
+    Some(p) => {
+      let x = p.rect.x + p.rect.w / 2
+      let y = p.rect.y + p.rect.h / 2
+      if x < 0 || y < 0 || x >= scene.screen.width || y >= scene.screen.height {
+        None
+      } else {
+        touched(scene, touched(scene, None, Down(x, y)).held, Up(x, y)).sends
+      }
+    }
+    None => None
+  }
+}
+
+// ---- Drawing ----
+
+// Rows from the top, with three bytes for each pixel: red, green and blue.
+pub struct Image { width: Int, pixels: Bytes }
+  where width > 0 && width <= 1_600_000 && pixels.byte_count() % (3 * width) == 0
+
+pub fn height(image: Image) -> Int ensures result >= 0 { image.pixels.byte_count() / (3 * image.width) }
+
+pub fn row(image: Image, y: Int) -> Bytes requires y >= 0 && y < height(image) {
+  image.pixels.copy_bytes(3 * image.width * y, 3 * image.width * (y + 1))
+}
+
+pub fn draw<M>(scene: Scene<M>) -> Image {
+  let scale = scene.screen.scale
+  let width = scene.screen.width * scale
+  let white = for _ in 0..width * scene.screen.height * scale with b = empty_bytes() { b.push_bytes(16777215, 3) }
+  for s in scene.shapes with image = (Image { width, pixels: white }) {
+    match s {
+      Panel(r, radius, c) => fill(image, scaled(r, scale), radius * scale, 0, c)
+      Edge(r, radius, c) => fill(image, scaled(r, scale), radius * scale, scale, c)
+      Line(x, y, text, size, c) => write(image, x * scale, y * scale, text, advance(size) * scale, size * scale, c)
+    }
+  }
+}
+
+fn scaled(r: Rect, scale: Int) -> Rect
+  requires scale > 0 && scale <= 16
+  requires for n in [r.x, r.y, r.w, r.h] with near = true { near && is_near(n, 100_000_000 / scale) }
+{
+  Rect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale }
+}
+
+// Fills a box, or only a line of the width `line` along its inside.
+fn fill(image: Image, r: Rect, radius: Int, line: Int, c: Color) -> Image requires radius >= 0 && line >= 0 && line <= 16 {
+  let width = image.width
+  let height = height(image)
+  let round = smaller(radius, smaller(r.w, r.h) / 2)
+  let inner = smaller(line, smaller(r.w, r.h) / 2)
+  let hole = Rect { x: r.x + inner, y: r.y + inner, w: r.w - 2 * inner, h: r.h - 2 * inner }
+  let pixels = for y in larger(r.y, 0)..smaller(r.y + r.h, height) with b = image.pixels {
+    for x in larger(r.x, 0)..smaller(r.x + r.w, width) with b = b {
+      let cover = covered(r, round, x, y) - (if line == 0 { 0 } else { covered(hole, larger(round - inner, 0), x, y) })
+      blend(b, 3 * (y * width + x), c, larger(cover, 0))
+    }
+  }
+  Image { width, pixels }
+}
+
+// How many of 16 points in a pixel are inside a box with round corners.
+fn covered(r: Rect, radius: Int, x: Int, y: Int) -> Int
+  requires radius >= 0 && 2 * radius <= smaller(r.w, r.h) && is_near(x, 100_000_000) && is_near(y, 100_000_000)
+  ensures result >= 0 && result <= 16
+{
+  // How far the pixel is into a corner, from where the rounding starts. Zero or less is outside the corner.
+  let dx = larger(r.x + radius - x, x + 1 - (r.x + r.w - radius))
+  let dy = larger(r.y + radius - y, y + 1 - (r.y + r.h - radius))
+  if !holds(r, x, y) {
+    0
+  } else if dx <= 0 || dy <= 0 {
+    16
+  } else {
+    for i in 0..16 with n = 0 {
+      // In eighths of a pixel, so that the points are at whole numbers.
+      let px = 8 * dx - 1 - 2 * (i % 4)
+      let py = 8 * dy - 1 - 2 * (i / 4)
+      if n < 16 && px * px + py * py <= 64 * radius * radius { n + 1 } else { n }
+    }
+  }
+}
+
+fn blend(pixels: Bytes, at: Int, c: Color, cover: Int) -> Bytes
+  requires at >= 0 && at <= pixels.byte_count() - 3 && cover >= 0 && cover <= 16
+{
+  let weight = c.alpha * cover
+  if weight == 0 {
+    pixels
+  } else if weight == 4080 {
+    pixels.set_bytes(at, c.red + 256 * c.green + 65536 * c.blue, 3)
+  } else {
+    let red = mixed(pixels.byte_at(at), c.red, weight)
+    let green = mixed(pixels.byte_at(at + 1), c.green, weight)
+    let blue = mixed(pixels.byte_at(at + 2), c.blue, weight)
+    pixels.set_bytes(at, red + 256 * green + 65536 * blue, 3)
+  }
+}
+
+fn mixed(old: Int, new: Int, weight: Int) -> Int
+  requires is_byte(old) && is_byte(new) && weight >= 0 && weight <= 4080
+  ensures is_byte(result)
+{
+  (old * (4080 - weight) + new * weight + 2040) / 4080
+}
+
+test "a mix of nothing and of everything" (old: Color, new: Color) {
+  assert mixed(old.red, new.red, 0) == old.red && mixed(old.red, new.red, 4080) == new.red
+}
+
+// Writes characters into cells of `w` by `h` pixels.
+fn write(image: Image, x: Int, y: Int, text: Str, w: Int, h: Int, c: Color) -> Image requires w > 0 && h > 0 {
+  let width = image.width
+  let height = height(image)
+  let letters = text.chars()
+  let pixels = for i in 0..letters.len() with b = image.pixels {
+    let left = x + i * w
+    let code = if letters[i].size() == 1 { letters[i].byte(0) } else { 0 }
+    for py in larger(y, 0)..smaller(y + h, height) with b = b {
+      for px in larger(left, 0)..smaller(left + w, width) with b = b {
+        if is_ink(code, (px - left) * 6 / w, (py - y) * 13 / h) { blend(b, 3 * (py * width + px), c, 16) } else { b }
+      }
+    }
+  }
+  Image { width, pixels }
+}
+
+// Whether a character has ink at a column and a row of its 6 by 13. One that the font does not have is an empty box.
+fn is_ink(code: Int, column: Int, row: Int) -> Bool requires column >= 0 && column < 6 && row >= 0 && row < 13 {
+  if code >= 32 && code < 127 {
+    bit_and(shift_right(font().byte(13 * (code - 32) + row) - 40, 5 - column), 1) == 1
+  } else {
+    row >= 2 && row <= 10 && column < 5 && (row == 2 || row == 10 || column == 0 || column == 4)
+  }
+}
+
+// The characters from 32 to 126 of `6x13`, a font of the X Window System that is in the public domain. Each has 13 rows from
+// the top, and each row is one character here: 40 plus its six pixels as bits, the left one highest.
+fn font() -> Str {
+  "(((((((((((((((0000000(0((((<<<(((((((((((<<f<f<<(((((0FPPD22d0((((:R<,08<RL(((((8PP8PNLB((((000(((((((((,008888800,((800,,,,,008(((0RDR0((((((((((00f00(((((((((((((408(((((((f(((((((((((((((0D0(((**,,088HH((((0<JJJJJ<0((((0@P00000f((((DJJ*,08Hf((((f*,0D**JD((((,,4<<Lf,,((((fHHTZ**JD((((DJHHdJJJD((((f*,,00888((((DJJJDJJJD((((DJJJF**JD((((((0D0((0D0(((((0D0((408(((*,08H80,*(((((((f((f((((((H80,*,08H((((DJJ*,00(0((((DJJNRRTHF((((0<JJJfJJJ((((d:::D:::d((((DJHHHHHJD((((d:::::::d((((fHHHdHHHf((((fHHHdHHHH((((DJHHHNJJD((((JJJJfJJJJ((((D0000000D((((6,,,,,,L@((((JJLPXPLJJ((((HHHHHHHHf((((JJ^RRJJJJ((((JZZRRNNJJ((((DJJJJJJJD((((dJJJdHHHH((((DJJJJJJRD*(((dJJJdPLJJ((((DJHHD**JD((((f00000000((((JJJJJJJJD((((JJJJ<<<00((((JJJJRRRR<((((JJ<<0<<JJ((((JJ<<00000((((f*,,088Hf(((D888888888D(((HH880,,**(((D,,,,,,,,,D(((0<J(((((((((((((((((((f((0,(((((((((((((((D*FJNB((((HHHdJJJJd(((((((DJHHJD((((***FJJJJF(((((((DJfHJD((((4:88d8888(((((((DJJJF*JD((HHHTZJJJJ(((((0(@0000D(((((,(4,,,,LL@((HHHLPXPLJ((((@0000000D(((((((\\RRRRJ(((((((TZJJJJ(((((((DJJJJD(((((((dJJJdHHH(((((FJJJF***(((((TZHHHH(((((((DJ@,JD(((((88d888:4(((((((JJJJNB(((((((JJJ<<0(((((((JJRRR<(((((((J<00<J(((((((JJJNB*JD(((((f,08Hf(((.0000X0000.(((000000000(((X0000.0000X(((:RL(((((((("
+}
+
+test "the font is whole" { assert font().size() == 13 * 95 }

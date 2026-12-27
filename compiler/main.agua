@@ -134,6 +134,7 @@ fn web_text() -> Str { embed "../runtime/web.agua" }
 fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
 fn worker_module() -> Str { embed "../runtime/worker.agua" }
+fn ui_module() -> Str { embed "../runtime/ui.agua" }
 
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
@@ -180,14 +181,14 @@ fn with_modules(
     let all = for name in modules_in(files[i].text, 0, []) with all = files {
       // A gota does not see the modules of the program.
       let hidden = match files[i].gota {
-        Some(g) => !g.uses.contains(name) && "${name}::" != worker_home()
+        Some(g) => !g.uses.contains(name) && !is_built_in("${name}::")
         None => false
       }
       let known = for f in all with known = hidden { known || f.home == "${name}::" }
       let grant = grant_for(grants, name)
-      if !known && "${name}::" == worker_home() {
+      if !known && is_built_in("${name}::") {
         if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
-        all.push(Written { path: "(${name})", home: worker_home(), text: worker_module(), gota: None })
+        all.push(Written { path: "(${name})", home: "${name}::", text: if name == "ui" { ui_module() } else { worker_module() }, gota: None })
       } else if known || grant == None && !others.contains(name) {
         all
       } else if grant != None {

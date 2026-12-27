@@ -57,6 +57,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   written for Linux's system calls, which Android shares. For macOS and iOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`,
   and for Windows an `rt_windows_NUMBER` in `windows.agua`, and for WebAssembly an `rt_web_NUMBER` in `web.agua`. `server.agua`
   and `worker.js` make a Cloudflare Worker of `respond`, and `worker.agua` is the module `worker`, whose requests `worker.js` answers; `site/` is Agua's own site, built that way.
+  `ui.agua` is the module `ui`: views, layout, touch, and the drawing that every GPU has to match.
   [`DESIGN.md`](DESIGN.md) says how its pages and those of `registry/` look.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
   every check. Run both after changing the compiler or runtime.

@@ -316,6 +316,42 @@ The first `--worker` build writes the names into `wrangler.jsonc`. Later ones le
 Native programs do not have these services. A test uses a `layer` of its own, as for any other service, and
 `npx wrangler dev` runs the Worker with a local database, bucket and mailbox.
 
+## Views
+
+The module `ui` describes a screen as a value, finds out where everything is and what a touch does, and draws an image of it.
+It cannot open a window yet. A program that does not mention `ui::` does not contain it.
+
+```rust
+enum Msg { Add, Reset }
+
+fn view(count: Int) -> ui::View<Msg> {
+  ui::Column(8, [ui::Text("Count ${count}"), ui::Row(4, [ui::Button("Add", Add), ui::Button("Reset", Reset)])])
+}
+
+test "Add sends its message" {
+  let screen = ui::Screen { width: 320, height: 200, scale: 2 }
+  assert ui::press(ui::lay_out(view(1), screen, None), "Add") == Some(Add)
+}
+```
+
+| View | Shows |
+|---|---|
+| `Text(text)` | Text, which breaks into lines where it has to |
+| `Button(text, message)` | A button that sends the message |
+| `Row(gap, views)`, `Column(gap, views)` | Views next to each other, centered on a line, or below each other from the left |
+| `Box(look, view)` | A view with a `Look`: `pad`, `fill`, `edge`, `radius`, and the `ink` and `size` of the text in it |
+| `Space` | Nothing. It takes the room that the others leave in its row or column |
+
+- `ui::lay_out(view, screen, held)` returns a `Scene`. Its `parts` are the texts and buttons with their places, and its
+  `shapes` are what to draw. Places are in points, and `scale` says how many pixels a point has in each direction.
+- `ui::press(scene, "Add")` returns what that button sends, or `None` if nobody could press it, as when it is off the screen.
+- `ui::touched(scene, held, touch)` takes one `Down(x, y)`, `Up(x, y)` or `Cancel`. It returns what that sends, and which
+  button is `held`, for the next touch and the next `lay_out`.
+- `ui::draw(scene)` returns an `Image`, with the same bytes on every system. `ui::row(image, y)` has three bytes for each
+  pixel. The only font is `6x13`, which has the characters of ASCII and shows a box for all others.
+
+[`examples/counter`](../examples/counter) is a whole program, which saves its screen as a PNG image.
+
 ## Built-in functions
 
 | On | Functions |
