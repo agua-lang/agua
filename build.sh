@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
-clang -std=gnu11 -w -O1 bootstrap/agua.c -o build/stage1
+clang -std=gnu11 -w -O0 bootstrap/agua.c -o build/stage1
 build/stage1 build compiler -o build/stage2
 build/stage2 emit compiler > build/agua.c
 build/stage2 build compiler -o build/agua
