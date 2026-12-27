@@ -522,6 +522,9 @@ fn a_system(n: Int) -> Int {
     318 => 278
     8 => 62 // lseek
     10 => 226 // mprotect
+    35 => 101 // nanosleep
+    62 => 129 // kill
+    247 => 95 // waitid
     271 => 73
     _ => trap("system call ${n} has no number on ARM64")
   }

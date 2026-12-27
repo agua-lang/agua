@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -745,10 +746,25 @@ static R host_Files_remove(P path, Type *t, Type *e) {
   rel(path);
   return (R){0, 0};
 }
+static R host_Files_write_at(P path, I at, P data, Type *t, Type *e) {
+  FILE *f = fopen(S(path)->b, "r+b");
+  bool ok = f && !fseek(f, at, SEEK_SET) && fwrite(S(data)->b, 1, S(data)->len, f) == (size_t)S(data)->len;
+  if (f) ok = !fclose(f) && ok;
+  rel(data);
+  if (!ok) return (R){1, (I)file_error(e, path)};
+  rel(path);
+  return (R){0, 0};
+}
 static I host_Clock_now_ms(Type *t, Type *e) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   return (I)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+static I host_Clock_pause(I ms, Type *t, Type *e) {
+  struct timespec ts = {ms / 1000, ms % 1000 * 1000000};
+  fflush(stdout);
+  while (nanosleep(&ts, &ts) && errno == EINTR) {}
+  return 0;
 }
 static P host_Process_args(Type *t, Type *e) {
   P out = mklist(t, 0, host_argc);
@@ -761,23 +777,42 @@ static P host_Process_variable(P name, Type *t, Type *e) {
   return v ? some(t, (I)mkstr(v, strlen(v))) : mkdata(t, 0);
 }
 
-// Runs a program and waits for it. 127 means it could not start; 128 + n means signal n ended it.
-static I host_Process_run(P command, Type *t, Type *e) {
+// The number of the new process, or less than 0.
+static pid_t launch(P command) {
   I n = L(command)->len;
   char *argv[n + 1];
   for (I i = 0; i < n; i++) argv[i] = S(L(command)->v[i])->b;
   argv[n] = 0;
   fflush(stdout);
-  int status = 127 << 8;
   pid_t pid = n ? fork() : -1;
   if (!pid) {
     execvp(argv[0], argv);
     _exit(127);
   }
-  if (pid > 0) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   rel(command);
+  return pid;
+}
+static I host_Process_run(P command, Type *t, Type *e) {
+  int status = 127 << 8;
+  pid_t pid = launch(command);
+  if (pid > 0) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }
+static I host_Process_start(P command, Type *t, Type *e) {
+  pid_t pid = launch(command);
+  if (pid < 0) { fflush(stdout); fputs("cannot start another program\n", stderr); exit(102); }
+  return pid;
+}
+// Only looks, so that asking again gives the same answer.
+static P host_Process_ended(I id, Type *t, Type *e) {
+  siginfo_t info = {0};
+  if (waitid(P_PID, (id_t)id, &info, WEXITED | WNOHANG | WNOWAIT)) {
+    fflush(stdout); fputs("only a program from `start` can be asked how it ended\n", stderr); exit(102);
+  }
+  if (!info.si_pid) return mkdata(t, 0);
+  return some(t, info.si_code == CLD_EXITED ? info.si_status & 255 : 128 + (info.si_status & 255));
+}
+static I host_Process_is_running(I id, Type *t, Type *e) { return id > 0 && !kill((pid_t)id, 0); }
 static P host_Process_platform(Type *t, Type *e) {
 #if defined(__APPLE__)
   const char *p = "macos-arm64";

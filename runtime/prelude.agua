@@ -18,19 +18,29 @@ service Files {
   fn write_program(path: Str, code: Bytes) fails FileError
   // Readers see the old file or the new one, never a part. Creates the folders it needs.
   fn replace(path: Str, data: Bytes) fails FileError
+  // Changes a part of a file that exists, from byte `at` on.
+  fn write_at(path: Str, at: Int, data: Bytes) fails FileError
   fn list(folder: Str) -> List<Str> fails FileError
   fn remove(path: Str) fails FileError
 }
 
 service Clock {
   fn now_ms() -> Int
+  fn pause(ms: Int)
 }
 
 service Process {
   fn args() -> List<Str>
   // An environment variable.
   fn variable(name: Str) -> Option<Str>
+  // Runs a program and waits for it. 127 says that it could not start, and 128 + n that signal n ended it.
   fn run(command: List<Str>) -> Int
+  // Starts a program without waiting for it, and returns its number.
+  fn start(command: List<Str>) -> Int
+  // How a program from `start` ended, in the numbers of `run`, or `None` while it runs.
+  fn ended(id: Int) -> Option<Int>
+  // Whether any program of this user has the number.
+  fn is_running(id: Int) -> Bool
   fn exit(code: Int)
   // "linux-x64", "linux-arm64" or "macos-arm64"
   fn platform() -> Str

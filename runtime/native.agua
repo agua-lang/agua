@@ -1126,6 +1126,16 @@ fn host_Files_replace(path: Int, data: Int, t: Int, e: Int) -> Int fails Int {
   rt_rel(path)
   0
 }
+fn host_Files_write_at(path: Int, at: Int, data: Int, t: Int, e: Int) -> Int fails Int {
+  let f = rt_open(path, 1, 0)
+  let there = if f < 0 { f } else { rt_syscall(8, f, at, 0, 0, 0, 0) }
+  let done = if there < 0 { there } else { rt_write(f, data + 32, rt_load(data + 16)) }
+  if f >= 0 { rt_close(f) }
+  rt_rel(data)
+  if done < 0 { fail rt_file_error(path, done, e) }
+  rt_rel(path)
+  0
+}
 // Creates the folders on the way to a file, from byte `i` of its path on.
 fn rt_make_folders(path: Int, i: Int) {
   let n = rt_load(path + 16)
@@ -1204,6 +1214,17 @@ fn host_Clock_now_ms() -> Int {
   rt_give_back(time, 16)
   ms
 }
+// Shows what waits for output first, since whoever reads it may be waiting too.
+fn host_Clock_pause(ms: Int) {
+  rt_flush()
+  let time = rt_alloc(16)
+  rt_store(time, ms / 1000)
+  rt_store(time + 8, ms % 1000 * 1000000)
+  rt_pause(time)
+  rt_give_back(time, 16)
+}
+// A signal ends the pause early, and leaves the rest of it in `time`.
+fn rt_pause(time: Int) { if rt_syscall(35, time, time, 0, 0, 0, 0) == -4 { rt_pause(time) } }
 
 fn rt_c_size(at: Int, n: Int) -> Int { if rt_load_byte(at + n) == 0 { n } else { rt_c_size(at, n + 1) } }
 fn host_Process_args(t: Int) -> Int {
@@ -1239,8 +1260,37 @@ fn host_Process_variable(name: Int, t: Int) -> Int {
   if found == 0 { rt_none(t) } else { rt_some(t, rt_text(found, rt_c_size(found, 0))) }
 }
 
-// Runs a program and waits for it. 127 means it could not start; 128 + n means signal n ended it.
 fn host_Process_run(command: Int) -> Int {
+  let child = rt_launch(command)
+  if child < 0 {
+    127
+  } else {
+    let status = rt_wait(child)
+    let signal = bit_and(status, 127)
+    if signal == 0 { bit_and(rt_shr(status, 8), 255) } else { 128 + signal }
+  }
+}
+fn host_Process_start(command: Int) -> Int {
+  let child = rt_launch(command)
+  if child < 0 { rt_die(rt_ptr("cannot start another program")) }
+  child
+}
+// Only looks, so that asking again gives the same answer.
+fn host_Process_ended(id: Int, t: Int) -> Int {
+  let info = rt_alloc(128)
+  rt_store(info + 16, 0)
+  if rt_syscall(247, 1, id, info, 16777221, 0, 0) < 0 { rt_die(rt_ptr("only a program from `start` can be asked how it ended")) }
+  let who = bit_and(rt_load(info + 16), 4294967295)
+  // 1 says that the program ended by itself; otherwise the status is a signal.
+  let by_itself = bit_and(rt_load(info + 8), 4294967295) == 1
+  let status = bit_and(rt_load(info + 24), 255)
+  rt_give_back(info, 128)
+  if who == 0 { rt_none(t) } else { rt_some(t, if by_itself { status } else { 128 + status }) }
+}
+fn host_Process_is_running(id: Int) -> Bool { id > 0 && rt_syscall(62, id, 0, 0, 0, 0, 0) == 0 }
+
+// The number of the new process, or less than 0.
+fn rt_launch(command: Int) -> Int {
   let n = rt_load(command + 16)
   rt_flush()
   let argv = rt_alloc(n * 8 + 8)
@@ -1251,13 +1301,7 @@ fn host_Process_run(command: Int) -> Int {
   if child == 0 { rt_start(rt_load(command + 32), argv) }
   rt_give_back(argv, n * 8 + 8)
   rt_rel(command)
-  if child < 0 {
-    127
-  } else {
-    let status = rt_wait(child)
-    let signal = bit_and(status, 127)
-    if signal == 0 { bit_and(rt_shr(status, 8), 255) } else { 128 + signal }
-  }
+  child
 }
 fn rt_wait(child: Int) -> Int {
   rt_store(rt_global(123), 0)

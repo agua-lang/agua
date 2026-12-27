@@ -24,6 +24,18 @@ fn main() needs Console, Files, Process, Clock fails Bad {
   Files.replace(deep, empty_bytes().push_text("kept é").push_bytes(0, 2)) catch { e => Console.print("${e}") }
   let data = Files.read_bytes(deep) catch { _ => empty_bytes() }
   Console.print("${data.byte_count()} ${data.copy_text(0, 7)} ${data.digest(5)} ${data.copy_bytes(0, 3).digest(-1)}")
+  Files.write_at(deep, 2, empty_bytes().push_text("PT")) catch { _ => () }
+  Console.print("${Files.read(deep) catch { _ => "?" }}")
+  Files.write_at("${folder}/none", 0, data) catch { NotFound(p) => Console.print("${p == "${folder}/none"}"), _ => Console.print("other") }
+  let id = Process.start(["sh", "-c", "read line <\"\$0\"; exit 7", deep])
+  let stuck = Process.start(["sleep", "60"])
+  let none = Process.start(["nope"])
+  let before = Clock.now_ms()
+  Clock.pause(300)
+  Console.print("${Clock.now_ms() - before >= 299} ${Process.ended(id)} ${Process.ended(id)} ${Process.ended(none)} ${Process.ended(stuck)} ${Process.is_running(stuck)}")
+  let _ = Process.run(["kill", "${stuck}"])
+  Clock.pause(100)
+  Console.print("${Process.ended(stuck)} ${Process.is_running(0)} ${Process.is_running(-1)} ${Process.is_running(99999999)}")
   Console.print("${Process.run(["rm", "-r", folder])}")
   Files.replace("/proc/nope/file", data) catch { NotFound(p) => Console.print(p), _ => Console.print("other") }
   Console.print("${Process.variable("AGUA_TEST_NOPE")} ${Process.variable("AGUA_CACHE") != None}")
