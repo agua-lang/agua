@@ -57,14 +57,16 @@ agua run examples/bank.agua
 agua test examples/bank.agua
 ```
 
-Agua writes executables without a C compiler or linker, and signs those for macOS. Only `--optimize` needs other tools:
+Agua writes executables without a C compiler or linker, and signs those for macOS. So each of these machines builds for every
+target with nothing else installed, and all of them write the same bytes. Only `--optimize` needs other tools:
 
 | Target | `--optimize` needs |
 |---|---|
 | This machine | clang |
-| Another `linux` or `macos` | clang, with the C library and a linker for that system, such as `gcc-aarch64-linux-gnu` on Ubuntu |
+| `linux-x64`, `linux-arm64` from another machine | clang, with the C library and a linker for that system, such as `gcc-aarch64-linux-gnu` on Ubuntu. A Mac has neither |
+| `macos-arm64` | A Mac, since Apple's SDK may only be used on one |
 | `ios-arm64`, `ios-sim-arm64` | A Mac with Xcode |
-| `android-arm64` | The Android NDK, with `ANDROID_NDK_HOME` set to its folder |
+| `android-arm64` | The Android NDK on a Mac or on Linux x86-64, with `ANDROID_NDK_HOME` set to its folder |
 | `wasm` | `wasm-opt`, from Binaryen |
 | `windows-x64` | Not possible yet |
 

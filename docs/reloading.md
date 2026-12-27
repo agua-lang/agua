@@ -164,7 +164,7 @@ This is only about development. Released programs have no entries and never load
 approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the
 [roadmap](roadmap.md#5-the-web-and-phones) says.
 
-We have only tried this under Wine so far. The Windows column comes from what
+We have only tried reloading under Wine so far. The Windows column comes from what
 [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) documents and from that.
 In a Windows console, an edit waits while someone types a line, until they press Enter.
 

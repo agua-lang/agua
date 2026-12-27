@@ -1,0 +1,9 @@
+<p>Install Agua on one machine and build for all the others. Linux on x86-64 or ARM64 and a Mac all write the same bytes for each target:</p>
+<pre class="panel" tabindex="0">agua build hello.agua --target linux-arm64
+agua build hello.agua --target macos-arm64
+agua build hello.agua --target windows-x64 -o hello.exe</pre>
+<p>You need no compiler, linker or SDK besides Agua. Every push now builds the same programs on each of these machines, compares them, and runs on Linux, macOS and Windows what another machine built.</p>
+<h2>Windows</h2>
+<p>That was the first time our programs ran on Windows itself and not under Wine, and it found a mistake: a function that calls itself too deeply crashed there, and now stops with a message as it does elsewhere. A program can also start one that does not exist, and gets 127 as on other systems.</p>
+<h2>What does not work yet</h2>
+<p><code>--optimize</code> still needs clang or other tools, and does not work for Windows. Programs with a window only run on a Mac. There is no download of Agua for Windows.</p>
