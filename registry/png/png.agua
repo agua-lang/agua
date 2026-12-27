@@ -1,0 +1,114 @@
+// Writes PNG images of red, green and blue, one row after the other. It is made for drawings with large even areas: a run of
+// equal pixels takes a few bits, and everything else is written as it is.
+
+// `held` has the `bits` that do not fill a byte yet. `a` and `b` are the two sums of Adler-32 over the rows so far.
+pub struct Image { width: Int, height: Int, data: Bytes, held: Int, bits: Int, a: Int, b: Int }
+  where width > 0 && width < 16384 && height > 0 && height < 16384 && bits >= 0 && bits < 8 && held >= 0 && held < shift_left(1, bits)
+    && a >= 0 && a < 65521 && b >= 0 && b < 65521
+
+pub fn start(width: Int, height: Int) -> Image requires width > 0 && width < 16384 && height > 0 && height < 16384 {
+  // What zlib starts with, then one block of deflate, the last, with the codes that everyone knows.
+  let head = empty_bytes().push_bytes(376, 2)
+  put_bits(Image { width, height, data: head, held: 0, bits: 0, a: 1, b: 0 }, 3, 3)
+}
+
+// Adds a row, which has three bytes for each pixel.
+pub fn row(image: Image, pixels: Bytes) -> Image requires pixels.byte_count() == 3 * image.width {
+  // The filter `Sub`: each byte minus the one a pixel before, so that a run of pixels becomes a run of zeros.
+  let first = put_byte(put_byte(put_byte(put_byte(image, 1), pixels.byte_at(0)), pixels.byte_at(1)), pixels.byte_at(2))
+  let end = for i in 3..pixels.byte_count() with s = (Zeros { image: first, count: 0 }) {
+    let d = bit_and(pixels.byte_at(i) - pixels.byte_at(i - 3), 255)
+    if d == 0 { Zeros { ..s, count: s.count + 1 } } else { Zeros { image: put_byte(put_zeros(s.image, s.count), d), count: 0 } }
+  }
+  put_zeros(end.image, end.count)
+}
+
+// A row of one color.
+pub fn plain_row(image: Image, red: Int, green: Int, blue: Int) -> Image
+  requires is_byte(red) && is_byte(green) && is_byte(blue)
+{
+  put_zeros(put_byte(put_byte(put_byte(put_byte(image, 1), red), green), blue), 3 * image.width - 3)
+}
+
+fn is_byte(n: Int) -> Bool { n >= 0 && n < 256 }
+
+struct Zeros { image: Image, count: Int }
+
+pub fn finish(image: Image) -> Bytes {
+  // The code that ends the block, and zeros until a byte is full.
+  let ended = put_bits(put_bits(image, 0, 7), 0, 7)
+  let data = push_big(ended.data, ended.b * 65536 + ended.a)
+  let size = push_big(push_big(empty_bytes(), image.width), image.height).push_bytes(8, 1).push_bytes(2, 1).push_bytes(0, 3)
+  let table = crc_table()
+  let start = empty_bytes().push_bytes(727905341920923785, 8)
+  push_chunk(push_chunk(push_chunk(start, "IHDR", size, table), "IDAT", data, table), "IEND", empty_bytes(), table)
+}
+
+fn push_chunk(out: Bytes, name: Str, data: Bytes, table: List<Int>) -> Bytes {
+  let body = empty_bytes().push_text(name).push_all(data)
+  let crc = for i in 0..body.byte_count() with c = 4294967295 { bit_xor(table[bit_and(bit_xor(c, body.byte_at(i)), 255)], shift_right(c, 8)) }
+  push_big(push_big(out, data.byte_count()).push_all(body), bit_xor(crc, 4294967295))
+}
+
+fn crc_table() -> List<Int> {
+  for n in 0..256 with all = [] {
+    all.push(for _ in 0..8 with c = n { if c % 2 == 1 { bit_xor(3988292384, shift_right(c, 1)) } else { shift_right(c, 1) } })
+  }
+}
+
+// PNG writes numbers highest byte first.
+fn push_big(out: Bytes, n: Int) -> Bytes requires n >= 0 {
+  out.push_bytes(shift_right(n, 24), 1).push_bytes(shift_right(n, 16), 1).push_bytes(shift_right(n, 8), 1).push_bytes(n, 1)
+}
+
+test "the check that the standard gives" {
+  let end = push_chunk(empty_bytes(), "IEND", empty_bytes(), crc_table())
+  assert end == push_big(push_big(empty_bytes(), 0).push_text("IEND"), 2923585666)
+}
+
+// ---- Deflate ----
+
+fn put_bits(s: Image, value: Int, count: Int) -> Image requires count >= 0 && count < 16 && value >= 0 && value < shift_left(1, count) {
+  let held = s.held + shift_left(value, s.bits)
+  let bits = s.bits + count
+  if bits >= 16 { Image { ..s, data: s.data.push_bytes(held, 2), held: shift_right(held, 16), bits: bits - 16 } }
+  else if bits >= 8 { Image { ..s, data: s.data.push_bytes(held, 1), held: shift_right(held, 8), bits: bits - 8 } }
+  else { Image { ..s, held, bits } }
+}
+
+// Codes go out from their highest bit on, and everything else from the lowest.
+fn put_code(s: Image, code: Int, count: Int) -> Image requires count >= 0 && count < 16 && code >= 0 && code < shift_left(1, count) {
+  put_bits(s, for i in 0..count with r = 0 { r * 2 + bit_and(shift_right(code, i), 1) }, count)
+}
+
+fn put_byte(s: Image, byte: Int) -> Image requires is_byte(byte) {
+  let a = (s.a + byte) % 65521
+  let summed = Image { ..s, a, b: (s.b + a) % 65521 }
+  if byte < 144 { put_code(summed, 48 + byte, 8) } else { put_code(summed, 256 + byte, 9) }
+}
+
+fn put_zeros(s: Image, count: Int) -> Image requires count >= 0 && count < 49152 {
+  if count == 0 {
+    s
+  } else {
+    let first = put_byte(s, 0)
+    repeat_zeros(Image { ..first, b: (first.b + (count - 1) * first.a) % 65521 }, count - 1)
+  }
+}
+
+// Says that the byte before comes again, 258 times at most. Fewer than 3 times has no code of its own.
+fn repeat_zeros(s: Image, count: Int) -> Image requires count >= 0 {
+  if count == 0 {
+    s
+  } else if count < 3 {
+    repeat_zeros(put_code(s, 48, 8), count - 1)
+  } else {
+    let size = if count < 258 { count } else { 258 }
+    let l = size - 3
+    let more = if l < 8 || size == 258 { 0 } else if l < 16 { 1 } else if l < 32 { 2 } else if l < 64 { 3 } else if l < 128 { 4 } else { 5 }
+    let code = if size == 258 { 285 } else if l < 8 { 257 + l } else { 257 + 4 * more + shift_right(l, more) }
+    let named = if code < 280 { put_code(s, code - 256, 7) } else { put_code(s, code - 88, 8) }
+    // Then the rest of the length, and the distance: one byte.
+    repeat_zeros(put_bits(put_bits(named, bit_and(l, shift_left(1, more) - 1), more), 0, 5), count - size)
+  }
+}

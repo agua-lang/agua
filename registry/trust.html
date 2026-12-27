@@ -1,6 +1,6 @@
 <h3>Trust a pipeline</h3>
 <p>A gota begins with the pipeline that may offer its releases. To move one, trust the new pipeline under the same name.</p>
-<form class="fields" method="post" action="/confirm"><input type="hidden" name="action" value="trust">
+<form class="fields" method="post" action="/confirm"><input type="hidden" name="action" value="trust"><input type="hidden" name="org" value="{org}">
 <label>Gota<input name="gota" pattern="[a-z][a-z0-9_]*" maxlength="40" placeholder="web" required></label>
 <label>On<select name="provider"><option value="github">GitHub</option><option value="gitlab">GitLab</option></select></label>
 <label>Repository<input name="repository" placeholder="owner/name" required></label>

@@ -22,6 +22,7 @@ CREATE TABLE sessions (
   github INTEGER NOT NULL,
   login TEXT NOT NULL,
   email TEXT NOT NULL,
+  names TEXT NOT NULL, -- what this person may call an organization, as in `1:ada 55:agua-lang`
   expires INTEGER NOT NULL
 );
 
@@ -33,15 +34,29 @@ CREATE TABLE intents (
   expires INTEGER NOT NULL
 );
 
+CREATE TABLE organizations (
+  id INTEGER PRIMARY KEY,
+  github INTEGER NOT NULL UNIQUE, -- the number of the person or organization on GitHub that has this name
+  name TEXT NOT NULL UNIQUE,
+  created INTEGER NOT NULL
+);
+
+CREATE TABLE members (
+  organization INTEGER NOT NULL REFERENCES organizations (id),
+  account INTEGER NOT NULL REFERENCES accounts (id),
+  PRIMARY KEY (organization, account)
+);
+CREATE INDEX members_by_account ON members (account);
+
 CREATE TABLE gotas (
   id INTEGER PRIMARY KEY,
-  account INTEGER NOT NULL REFERENCES accounts (id),
+  organization INTEGER NOT NULL REFERENCES organizations (id),
   name TEXT NOT NULL,
   provider TEXT NOT NULL,
   repository TEXT NOT NULL,
   workflow TEXT NOT NULL,
   repository_id TEXT, -- known from the first offer on, so that a new repository of the same name is not trusted
-  UNIQUE (account, name)
+  UNIQUE (organization, name)
 );
 
 CREATE TABLE releases (
@@ -55,7 +70,16 @@ CREATE TABLE releases (
   why TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (gota, version)
 );
-CREATE INDEX releases_by_hash ON releases (hash);
+
+-- How often each version was downloaded on each day, which is counted from 1970.
+CREATE TABLE downloads (
+  gota INTEGER NOT NULL,
+  version TEXT NOT NULL,
+  day INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (gota, version, day),
+  FOREIGN KEY (gota, version) REFERENCES releases (gota, version)
+);
 
 CREATE TRIGGER releases_stay_the_same BEFORE UPDATE ON releases
 WHEN new.gota <> old.gota OR new.version <> old.version OR new.hash <> old.hash OR new.source <> old.source OR new.run <> old.run

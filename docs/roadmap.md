@@ -154,7 +154,7 @@ Before it opens it needs:
 - **A way back** for someone who lost every passkey. It has to be slow and visible, since it is also a way in.
 - **Limits** on how much one pipeline can offer and how often anyone can ask.
 - **A way to block** a harmful version for everyone, which a withdrawal does not do.
-- **Gotas that use other gotas**, and accounts for organizations.
+- **Gotas that use other gotas.**
 - **Someone else who keeps the log,** so that nobody can rewrite it unseen, not even us.
 
 **Done when** the compiler builds a program that uses a package from the registry, and the registry runs on Agua.

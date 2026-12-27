@@ -7,19 +7,22 @@ fn respond(r: Request) -> Response
 {
   let parts = r.path.split("/")
   let answer = route(r, parts) catch {
-    Refused(status, why) => refused(parts, status, why)
+    Refused(status, why) => refused(r, parts, status, why)
     Broken(why) => {
       Console.print_error("${r.method} ${r.path}: ${why}")
-      refused(parts, 500, "Something went wrong on our side. Nothing was changed unless we told you so.")
+      refused(r, parts, 500, "Something went wrong on our side. Nothing was changed unless we told you so.")
     }
   }
   Response { ..answer, headers: safe_headers(answer.headers) }
 }
 
-fn for_programs(parts: List<Str>) -> Bool { parts.len() > 1 && ["offer", "versions", "files", "log"].contains(parts[1]) && !(parts[1] == "offer" && parts.len() == 4) }
+fn for_programs(r: Request, parts: List<Str>) -> Bool {
+  let first = parts.get(1).or("")
+  ["versions", "files", "log"].contains(first) || first == "offer" && r.method == "POST"
+}
 
-fn refused(parts: List<Str>, status: Int, why: Str) -> Response requires status >= 200 && status <= 599 {
-  if for_programs(parts) { plain(status, "${why}\n") } else { page(status, "Not done", None, "<h1>${if status == 404 { "Not found" } else { "Not done" }}</h1>\n<p>${escaped(why)}</p>") }
+fn refused(r: Request, parts: List<Str>, status: Int, why: Str) -> Response requires status >= 200 && status <= 599 {
+  if for_programs(r, parts) { plain(status, "${why}\n") } else { page(status, "Not done", None, "<h1>${if status == 404 { "Not found" } else { "Not done" }}</h1>\n<p>${escaped(why)}</p>") }
 }
 
 // Nothing here runs a script or loads a file from elsewhere, and no other page can show this one inside of it.
@@ -40,7 +43,7 @@ fn route(r: Request, parts: List<Str>) -> Response
   let first = parts.get(1).or("")
   if r.method == "POST" {
     if first == "offer" && parts.len() == 5 {
-      offer(r, parts[2], parts[3], parts[4])?
+      offer(r, Which { org: parts[2], name: parts[3] }, parts[4])?
     } else {
       check_origin(r)?
       match r.path {
@@ -53,17 +56,19 @@ fn route(r: Request, parts: List<Str>) -> Response
   } else if r.method != "GET" && r.method != "HEAD" {
     fail Refused(405, "Only GET and POST work here.")
   } else if first == "versions" && parts.len() == 4 {
-    versions(parts[2], parts[3])?
-  } else if first == "files" && parts.len() == 3 {
-    download(parts[2])?
+    versions(Which { org: parts[2], name: parts[3] })?
+  } else if first == "files" && parts.len() == 5 {
+    download(r, Which { org: parts[2], name: parts[3] }, parts[4])?
+  } else if first == "image" && parts.len() == 5 {
+    image(Which { org: parts[2], name: parts[3] }, parts[4])?
   } else if r.path == "/log" {
     log_after(given(fields(r.query)?, "after").parse_int().or(0))?
-  } else if first == "offer" && parts.len() == 4 {
-    offer_page(session_now(r)?, parts[2], parts[3])?
+  } else if first == "offer" && parts.len() == 5 {
+    offer_page(session_now(r)?, Which { org: parts[2], name: parts[3] }, parts[4])?
   } else if first.starts_with("@") && parts.len() == 3 {
-    gota_page(session_of(r)?, first.slice(1, first.size()), parts[2])?
+    gota_page(session_of(r)?, Which { org: first.slice(1, first.size()), name: parts[2] })?
   } else if first.starts_with("@") && parts.len() == 2 {
-    owner_page(session_of(r)?, first.slice(1, first.size()))?
+    org_page(session_of(r)?, first.slice(1, first.size()))?
   } else {
     match r.path {
       "/" => home(session_of(r)?, given(fields(r.query)?, "q").trim())?
@@ -113,23 +118,33 @@ fn done(r: Request) -> Response needs worker::Database, worker::Email, worker::C
       tell(a.email, "A new passkey for ${a.name}", "Someone added a passkey to ${a.name}, confirmed with one that you had before.\n")
       go_to("/you", [])
     }
-    Trust(gota, provider, repository, workflow) => {
-      trust(account_in(s)?, gota, provider, repository, workflow)?
+    Found(org) => {
+      found(s, org)?
       go_to("/you", [])
     }
+    AddMember(org, person) => {
+      add_member(account_in(s)?, org, person)?
+      go_to("/@${org}", [])
+    }
+    RemoveMember(org, person) => {
+      remove_member(account_in(s)?, org, person)?
+      go_to("/@${org}", [])
+    }
+    Trust(gota, pipeline) => {
+      trust(account_in(s)?, gota, pipeline)?
+      go_to("/@${gota.org}", [])
+    }
     Publish(gota, version, hash) => {
-      let a = account_in(s)?
-      publish(a, gota, version, hash)?
-      go_to("/@${a.name}/${gota}", [])
+      publish(account_in(s)?, gota, version, hash)?
+      go_to("/@${full(gota)}", [])
     }
     Discard(gota, version, hash) => {
       discard(account_in(s)?, gota, version, hash)?
-      go_to("/you", [])
+      go_to("/@${gota.org}", [])
     }
     Withdraw(gota, version, why) => {
-      let a = account_in(s)?
-      withdraw(a, gota, version, why)?
-      go_to("/@${a.name}/${gota}", [])
+      withdraw(account_in(s)?, gota, version, why)?
+      go_to("/@${full(gota)}", [])
     }
   }
 }

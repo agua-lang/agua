@@ -1,0 +1,190 @@
+// The picture of a release that other sites show next to a link to it. They do not take drawings as SVG, so this makes a PNG.
+
+struct Point { x: Int, y: Int }
+
+// A line from a to b, downwards. `turn` is 1, or -1 if the outline goes up there. All places are in 1/256 of a pixel.
+struct Edge { ax: Int, ay: Int, bx: Int, by: Int, turn: Int }
+
+struct Shape { edges: List<Edge>, red: Int, green: Int, blue: Int, alpha: Int, top: Int, bottom: Int }
+
+struct Glyph { width: Int, outlines: List<List<Point>> }
+
+// Each line of glyphs.txt is a character, its width and its outlines, in 1/1000 of the size of the text. They are those of
+// Hanken Grotesk at weight 800, of which site/font.css says more, and `~` stands for the wordmark of the site.
+fn glyphs() -> Map<Str, Str> {
+  for line in (embed "glyphs.txt").split("\n") with all = map() { if line == "" { all } else { all.put(line.slice(0, 1), line.slice(2, line.size())) } }
+}
+
+fn glyph(all: Map<Str, Str>, name: Str) -> Glyph {
+  let parts = all.lookup(name).or("500 ").split(" ")
+  let outlines = for outline in parts[1].split(";") with out = [] {
+    if outline == "" { out } else { out.push(for p in outline.split(",") with points = [] {
+      let numbers = p.split(":")
+      points.push(Point { x: numbers[0].parse_int().or(0), y: numbers[1].parse_int().or(0) })
+    }) }
+  }
+  Glyph { width: parts[0].parse_int().or(0), outlines }
+}
+
+fn write_width(all: Map<Str, Str>, text: Str) -> Int { for c in text.chars() with sum = 0 { sum + glyph(all, c).width } }
+
+// The text at that size in pixels, but smaller if it would be wider than `room`.
+fn written(all: Map<Str, Str>, text: Str, x: Int, y: Int, size: Int, room: Int, color: Int, alpha: Int) -> Shape {
+  let width = write_width(all, text)
+  let right = if width * size > room * 1000 { room * 1000 / width } else { size }
+  let end = for c in text.chars() with s = (Pen { edges: [], x: x * 256 }) {
+    let g = glyph(all, c)
+    let edges = for outline in g.outlines with edges = s.edges { with_outline(edges, for p in outline with ps = [] { ps.push(Point { x: s.x + p.x * right * 256 / 1000, y: y * 256 + p.y * right * 256 / 1000 }) }) }
+    Pen { edges, x: s.x + g.width * right * 256 / 1000 }
+  }
+  shape(end.edges, color, alpha)
+}
+
+struct Pen { edges: List<Edge>, x: Int }
+
+fn with_outline(edges: List<Edge>, points: List<Point>) -> List<Edge> {
+  for i in 0..points.len() with edges = edges {
+    let a = points[i]
+    let b = points[(i + 1) % points.len()]
+    if a.y == b.y { edges }
+    else if a.y < b.y { edges.push(Edge { ax: a.x, ay: a.y, bx: b.x, by: b.y, turn: 1 }) }
+    else { edges.push(Edge { ax: b.x, ay: b.y, bx: a.x, by: a.y, turn: -1 }) }
+  }
+}
+
+fn shape(edges: List<Edge>, color: Int, alpha: Int) -> Shape {
+  let top = for e in edges with top = 1000000 { if e.ay < top { e.ay } else { top } }
+  let bottom = for e in edges with bottom = -1000000 { if e.by > bottom { e.by } else { bottom } }
+  Shape { edges, red: color / 65536, green: color / 256 % 256, blue: color % 256, alpha, top, bottom }
+}
+
+// A circle of 64 lines. Each point is the one before, turned by 1/64 of a circle.
+fn circle(x: Int, y: Int, r: Int) -> List<Point> {
+  let end = for _ in 0..64 with s = (Turning { points: [], x: r * 16777216, y: 0 }) {
+    let point = Point { x: x * 256 + s.x / 65536, y: y * 256 + s.y / 65536 }
+    // The cosine and the sine, times 2^20.
+    Turning { points: s.points.push(point), x: (s.x / 1024 * 1043527 - s.y / 1024 * 102778) / 1024, y: (s.x / 1024 * 102778 + s.y / 1024 * 1043527) / 1024 }
+  }
+  end.points
+}
+
+struct Turning { points: List<Point>, x: Int, y: Int }
+
+fn ring(x: Int, y: Int, r: Int, color: Int, alpha: Int) -> Shape {
+  shape(with_outline(with_outline([], circle(x, y, r)), circle(x, y, r - 3).reverse()), color, alpha)
+}
+
+// ---- Filling ----
+
+struct Crossing { x: Int, turn: Int }
+
+// How much of each pixel in row `y` the shape covers, 1024 for all of it, in 2 bytes each.
+fn covered(s: Shape, y: Int, width: Int) -> Bytes {
+  let none = empty_bytes().push_bytes(0, 8)
+  let empty = for _ in 0..width / 4 + 1 with b = empty_bytes() { b.push_all(none) }
+  let near = for e in s.edges with near = [] { if e.ay < y * 256 + 256 && e.by > y * 256 { near.push(e) } else { near } }
+  for k in 0..4 with cover = empty {
+    let at = y * 256 + 32 + 64 * k
+    let crossings = for e in near with all = [] {
+      if e.ay <= at && at < e.by { insert(all, Crossing { x: e.ax + (at - e.ay) * (e.bx - e.ax) / (e.by - e.ay), turn: e.turn }) } else { all }
+    }
+    let end = for i in 0..crossings.len() with f = (Filling { cover, turns: 0 }) {
+      let turns = f.turns + crossings[i].turn
+      let cover = if turns != 0 && i + 1 < crossings.len() { fill(f.cover, crossings[i].x, crossings[i + 1].x, width) } else { f.cover }
+      Filling { cover, turns }
+    }
+    end.cover
+  }
+}
+
+struct Filling { cover: Bytes, turns: Int }
+
+fn insert(all: List<Crossing>, c: Crossing) -> List<Crossing> {
+  for i in 0..all.len() with sorted = all.push(c) {
+    let k = all.len() - i
+    if sorted[k - 1].x > sorted[k].x { sorted.set(k, sorted[k - 1]).set(k - 1, sorted[k]) } else { sorted }
+  }
+}
+
+fn fill(cover: Bytes, from: Int, to: Int, width: Int) -> Bytes {
+  let a = if from < 0 { 0 } else { from }
+  let b = if to > width * 256 { width * 256 } else { to }
+  if a >= b { cover } else {
+    for x in a / 256..(b + 255) / 256 with cover = cover {
+      let left = if a > x * 256 { a } else { x * 256 }
+      let right = if b < x * 256 + 256 { b } else { x * 256 + 256 }
+      cover.set_bytes(2 * x, cover.number_at(2 * x, 2) + right - left, 2)
+    }
+  }
+}
+
+fn blended(pixels: Bytes, s: Shape, cover: Bytes, width: Int) -> Bytes {
+  for x in 0..width with pixels = pixels {
+    let part = cover.number_at(2 * x, 2) * s.alpha / 1024
+    if part == 0 { pixels } else {
+      pixels.set_bytes(3 * x, mix(pixels.byte_at(3 * x), s.red, part, 256), 1)
+        .set_bytes(3 * x + 1, mix(pixels.byte_at(3 * x + 1), s.green, part, 256), 1)
+        .set_bytes(3 * x + 2, mix(pixels.byte_at(3 * x + 2), s.blue, part, 256), 1)
+    }
+  }
+}
+
+// From a to b, `part` of `whole` of the way.
+fn mix(a: Int, b: Int, part: Int, whole: Int) -> Int
+  requires a >= 0 && a < 256 && b >= 0 && b < 256 && whole > 0 && whole < 1000000 && part >= 0 && part <= whole
+  ensures result >= 0 && result < 256
+{
+  (a * (whole - part) + b * part) / whole
+}
+
+// ---- The picture ----
+
+struct Color { red: Int, green: Int, blue: Int }
+
+fn color_of(n: Int) -> Color { Color { red: n / 65536, green: n / 256 % 256, blue: n % 256 } }
+
+// The water of the site: light above its surface, and darker the deeper it gets.
+fn water(y: Int) -> Color {
+  let stops = [[0, 15923455], [118, 15923455], [119, 4184319], [230, 1011186], [420, 671708], [630, 398716]]
+  for i in 1..stops.len() with c = color_of(stops[0][1]) {
+    let from = stops[i - 1][0]
+    let to = stops[i][0]
+    if y <= from { c } else if y >= to { color_of(stops[i][1]) } else {
+      let a = color_of(stops[i - 1][1])
+      let b = color_of(stops[i][1])
+      Color { red: mix(a.red, b.red, y - from, to - from), green: mix(a.green, b.green, y - from, to - from), blue: mix(a.blue, b.blue, y - from, to - from) }
+    }
+  }
+}
+
+fn repeated(c: Color, count: Int) -> Bytes {
+  let one = empty_bytes().push_bytes(c.red, 1).push_bytes(c.green, 1).push_bytes(c.blue, 1)
+  for _ in 0..count with b = empty_bytes() { b.push_all(one) }
+}
+
+fn card(org: Str, name: Str, version: Str) -> Bytes {
+  let all = glyphs()
+  let shapes = [
+    ring(1075, 520, 190, 9433343, 150), ring(905, 300, 34, 9433343, 150), ring(985, 225, 15, 9433343, 150),
+    written(all, "~", 72, 38, 40, 200, 334010, 256),
+    written(all, "${org}/", 72, 262, 52, 1056, 13626623, 256),
+    written(all, name, 72, 408, 168, 1056, 16777215, 256),
+    written(all, version, 72, 520, 52, 700, 9433343, 256),
+  ]
+  let image = for y in 0..630 with image = png::start(1200, 630) {
+    let c = water(y)
+    let here = for s in shapes with here = [] { if s.top < y * 256 + 256 && s.bottom > y * 256 { here.push(s) } else { here } }
+    if here == [] { png::plain_row(image, c.red, c.green, c.blue) } else {
+      png::row(image, for s in here with pixels = repeated(c, 1200) { blended(pixels, s, covered(s, y, 1200), 1200) })
+    }
+  }
+  png::finish(image)
+}
+
+fn image(w: Which, file: Str) -> Response needs worker::Database fails Refusal {
+  let version = if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }
+  let release = release_called(gota_called(w)?, version)?
+  if release.state == "offered" { fail Refused(404, "There is no picture at this address.") }
+  let data = card(w.org, w.name, version)
+  Response { status: 200, body: data.copy_text(0, data.byte_count()), headers: [Header { name: "content-type", value: "image/png" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }] }
+}

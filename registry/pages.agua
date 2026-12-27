@@ -8,13 +8,18 @@ fn escaped(text: Str) -> Str
 }
 
 fn page(status: Int, title: Str, s: Option<Session>, body: Str) -> Response requires status >= 200 && status <= 599 {
+  page_with(status, title, "", s, body)
+}
+
+// `head` is for those who show links to the page.
+fn page_with(status: Int, title: Str, head: Str, s: Option<Session>, body: Str) -> Response requires status >= 200 && status <= 599 {
   let you = match s {
     Some(session) => "<a href=\"/you\">${escaped(session.login)}</a><form method=\"post\" action=\"/sign-out\"><button class=\"plain\">Sign out</button></form>"
     None => "<a href=\"/sign-in\">Sign in</a>"
   }
   let looks = bytes_of(embed "style.css").digest(1)
   // The body goes in last, so that nothing in it is taken for a place to fill in.
-  let html = (embed "layout.html").split("{title}").join(escaped(title)).split("{version}").join("${looks}").split("{you}").join(you).split("{body}").join(body)
+  let html = (embed "layout.html").split("{title}").join("${escaped(title)}</title>${head}").split("{version}").join("${looks}").split("{you}").join(you).split("{body}").join(body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }], body: html }
 }
 
@@ -25,7 +30,7 @@ fn button(label: Str, look: Str, all: List<Str>) -> Str {
 }
 
 fn home(s: Option<Session>, q: Str) -> Response needs worker::Database fails Refusal {
-  let sql = "SELECT a.name, g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version, MAX(r.changed) FROM gotas g JOIN accounts a ON a.id = g.account JOIN releases r ON r.gota = g.id AND r.state = 'public' WHERE instr(a.name || '/' || g.name, ?) > 0 GROUP BY g.id ORDER BY MAX(r.changed) DESC LIMIT 60"
+  let sql = "SELECT o.name, g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version, MAX(r.changed) FROM gotas g JOIN organizations o ON o.id = g.organization JOIN releases r ON r.gota = g.id AND r.state = 'public' WHERE instr(o.name || '/' || g.name, ?) > 0 GROUP BY g.id ORDER BY MAX(r.changed) DESC LIMIT 60"
   let found = rows(sql, [worker::Text(lower(q))])?
   let drops = for r in found with drops = "" { drops ++ drop(as_text(r[0]), as_text(r[1]), as_text(r[2])) }
   let none = if q == "" { "<p class=\"none\">Nobody has published a gota yet. Yours could be the first.</p>" } else { "<p class=\"none\">No gota has <b>${escaped(q)}</b> in its name.</p>" }
@@ -34,16 +39,47 @@ fn home(s: Option<Session>, q: Str) -> Response needs worker::Database fails Ref
   page(200, "Gotas", s, "${intro}\n${search}\n${if found == [] { none } else { "<ul class=\"drops\">${drops}</ul>" }}")
 }
 
-fn drop(owner: Str, name: Str, version: Str) -> Str {
-  "<li><a href=\"/@${escaped(owner)}/${escaped(name)}\"><b>${escaped(name)}</b><span>${escaped(owner)}</span><small>${escaped(version)}</small></a></li>\n"
+fn drop(org: Str, name: Str, version: Str) -> Str {
+  "<li><a href=\"/@${escaped(org)}/${escaped(name)}\"><b>${escaped(name)}</b><span>${escaped(org)}</span><small>${escaped(version)}</small></a></li>\n"
 }
 
-fn owner_page(s: Option<Session>, owner: Str) -> Response needs worker::Database fails Refusal {
-  let known = rows("SELECT id FROM accounts WHERE name = ?", [worker::Text(owner)])?
-  if known == [] { fail Refused(404, "Nobody here is called ${owner}.") }
-  let sql = "SELECT g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version FROM gotas g WHERE g.account = ? AND version IS NOT NULL ORDER BY g.name"
-  let drops = for r in rows(sql, [known[0][0]])? with drops = "" { drops ++ drop(owner, as_text(r[0]), as_text(r[1])) }
-  page(200, owner, s, "<h1>${escaped(owner)}</h1>\n${if drops == "" { "<p class=\"none\">Nothing published yet.</p>" } else { "<ul class=\"drops\">${drops}</ul>" }}")
+fn org_page(s: Option<Session>, org: Str) -> Response needs worker::Database fails Refusal {
+  let known = rows("SELECT id FROM organizations WHERE name = ?", [worker::Text(org)])?
+  if known == [] { fail Refused(404, "There is no organization called ${org}.") }
+  let sql = "SELECT g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version FROM gotas g WHERE g.organization = ? AND version IS NOT NULL ORDER BY g.name"
+  let drops = for r in rows(sql, [known[0][0]])? with drops = "" { drops ++ drop(org, as_text(r[0]), as_text(r[1])) }
+  let shown = "<h1>${escaped(org)}</h1>\n${if drops == "" { "<p class=\"none\">Nothing published yet.</p>" } else { "<ul class=\"drops\">${drops}</ul>" }}"
+  page(200, org, s, if is_member(s, org)? { "${shown}\n${for_members(as_int(known[0][0]), org)?}" } else { shown })
+}
+
+// What the members of an organization can do with it.
+fn for_members(id: Int, org: Str) -> Str needs worker::Database fails Refusal {
+  let offers = offers_in("g.organization = ?", id)?
+  let gotas = for r in rows("SELECT name, provider, repository, workflow FROM gotas WHERE organization = ? ORDER BY name", [worker::Number(id)])? with out = "" {
+    "${out}<tr><th>${escaped(as_text(r[0]))}</th><td>${escaped(as_text(r[3]))} of ${escaped(as_text(r[2]))} on ${shown_provider(as_text(r[1]))}</td></tr>\n"
+  }
+  let people = rows("SELECT a.name FROM accounts a JOIN members m ON m.account = a.id WHERE m.organization = ? ORDER BY a.name", [worker::Number(id)])?
+  let members = for r in people with out = "" {
+    let name = as_text(r[0])
+    let remove = if people.len() == 1 { "" } else { button("Remove", "quiet small", [hidden("action", "remove-member"), hidden("org", org), hidden("person", name)]) }
+    "${out}<tr><th>${escaped(name)}</th><td>${remove}</td></tr>\n"
+  }
+  let add = "<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "add-member")}${hidden("org", org)}<label>Name<input name=\"person\" maxlength=\"60\" required></label><button>Add</button></form>"
+  let trust = (embed "trust.html").split("{org}").join(escaped(org))
+  [
+    "<h2>Waiting for you</h2>", offers, "<h2>Pipelines</h2>", if gotas == "" { "" } else { "<div class=\"wide\"><table>${gotas}</table></div>" }, trust,
+    "<h2>Members</h2>\n<p>Each of them can publish, and add or remove others. They need an account here first.</p>",
+    "<div class=\"wide\"><table>${members}</table></div>", add,
+  ].join("\n")
+}
+
+fn offers_in(where_sql: Str, id: Int) -> Str needs worker::Database fails Refusal {
+  let sql = "SELECT o.name, g.name, r.version, r.changed FROM releases r JOIN gotas g ON g.id = r.gota JOIN organizations o ON o.id = g.organization WHERE ${where_sql} AND r.state = 'offered' ORDER BY r.changed DESC"
+  let offers = for r in rows(sql, [worker::Number(id)])? with out = "" {
+    let gota = "${escaped(as_text(r[0]))}/${escaped(as_text(r[1]))}"
+    "${out}<li><a href=\"/offer/${gota}/${escaped(as_text(r[2]))}\"><b>${gota} ${escaped(as_text(r[2]))}</b> offered ${day(as_int(r[3]))}</a></li>\n"
+  }
+  if offers == "" { "<p class=\"none\">No release waits for you.</p>" } else { "<ul class=\"offers\">${offers}</ul>" }
 }
 
 fn commit_link(g: Gota, r: Release) -> Str {
@@ -51,17 +87,33 @@ fn commit_link(g: Gota, r: Release) -> Str {
   "<a href=\"${escaped(start ++ r.commit)}\"><code>${r.commit.slice(0, 7)}</code></a>"
 }
 
-fn gota_page(s: Option<Session>, owner: Str, name: Str) -> Response needs worker::Database, worker::Bucket fails Refusal {
-  let g = gota_called(owner, name)?
+// What other sites show next to a link to this page.
+fn preview(w: Which, version: Str) -> Str needs Process {
+  let title = escaped("${full(w)} ${version}")
+  let image = escaped("${origin()}/image/${full(w)}/${version}.png")
+  let all = [
+    ["og:title", title], ["og:description", "A gota, a package of the programming language Agua."], ["og:type", "website"], ["og:site_name", "Gotas"],
+    ["og:url", escaped("${origin()}/@${full(w)}")], ["og:image", image], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", title],
+  ]
+  let head = for one in all with head = "" { "${head}\n<meta property=\"${one[0]}\" content=\"${one[1]}\">" }
+  "${head}\n<meta name=\"twitter:card\" content=\"summary_large_image\">"
+}
+
+fn counted_downloads(n: Int) -> Str requires n >= 0 { if n == 1 { "1 download" } else { "${grouped(n)} downloads" } }
+
+// A number that people can read, as in `1,234,567`.
+fn grouped(n: Int) -> Str requires n >= 0 {
+  if n < 1000 { "${n}" } else { "${grouped(n / 1000)},${if n % 1000 < 100 { "0" } else { "" }}${two(n % 1000)}" }
+}
+
+test "numbers for people" {
+  assert grouped(0) == "0" && grouped(999) == "999" && grouped(1000) == "1,000" && grouped(12345) == "12,345" && grouped(1050607) == "1,050,607"
+}
+
+fn gota_page(s: Option<Session>, w: Which) -> Response needs worker::Database, worker::Bucket, Clock, Process fails Refusal {
+  let g = gota_called(w)?
   let all = for r in releases_of(g)? with all = [] { if r.state == "offered" { all } else { all.push(r) } }
-  if all == [] { fail Refused(404, "There is no gota ${owner}/${name}.") }
-  let mine = match s {
-    Some(session) => match session.account {
-      Some(a) => a.name == owner
-      None => false
-    }
-    None => false
-  }
+  if all == [] { fail Refused(404, "There is no gota ${full(w)}.") }
   let table = for r in all with table = "" {
     let state = if r.state == "public" { "since ${day(r.changed)}" } else { "<span class=\"warned\">withdrawn: ${escaped(r.why)}</span>" }
     "${table}<tr><th>${r.version}</th><td>${state}<br><code class=\"hash\">sha256-${r.hash}</code></td><td>${commit_link(g, r)}</td></tr>\n"
@@ -71,13 +123,15 @@ fn gota_page(s: Option<Session>, owner: Str, name: Str) -> Response needs worker
     None => "<p class=\"warned\">Every version of this gota is withdrawn.</p>"
   }
   let options = for r in all with options = "" { if r.state == "public" { "${options}<option>${r.version}</option>" } else { options } }
-  let tools = if mine && options != "" {
-    "<h2>Withdraw a version</h2>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "withdraw")}${hidden("gota", name)}<label>Version<select name=\"version\">${options}</select></label><label>Why nobody should use it<input name=\"why\" maxlength=\"200\" required></label><button>Withdraw</button></form>"
+  let tools = if options != "" && is_member(s, w.org)? {
+    "<h2>Withdraw a version</h2>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "withdraw")}${hidden("org", w.org)}${hidden("gota", w.name)}<label>Version<select name=\"version\">${options}</select></label><label>Why nobody should use it<input name=\"why\" maxlength=\"200\" required></label><button>Withdraw</button></form>"
   } else {
     ""
   }
   let from = "<p class=\"intro\">Offered by <b>${escaped(g.workflow)}</b> of <b>${escaped(g.repository)}</b> on ${shown_provider(g.provider)}.</p>"
-  page(200, "${owner}/${name}", s, "<h1><a href=\"/@${escaped(owner)}\">${escaped(owner)}</a>/${escaped(name)}</h1>\n${from}\n<div class=\"wide\"><table>${table}</table></div>\n${files}\n${tools}")
+  let count = "<p class=\"count\"><b>${counted_downloads(weekly(g)?)}</b> in the last 7 days</p>"
+  let head = preview(w, last_public(all).or(all[0]).version)
+  page_with(200, full(w), head, s, "<h1><a href=\"/@${escaped(w.org)}\">${escaped(w.org)}</a>/${escaped(w.name)}</h1>\n${from}\n${count}\n<div class=\"wide\"><table>${table}</table></div>\n${files}\n${tools}")
 }
 
 fn shown_files(parts: List<Part>) -> Str {
@@ -95,29 +149,29 @@ fn you(s: Session) -> Response needs worker::Database fails Refusal {
       page(200, "Welcome", Some(s), "<h1>Welcome</h1>\n${why}\n${button("Create my account", "", [hidden("action", "join")])}")
     }
     Some(a) => {
-      let offers = for r in rows("SELECT g.name, r.version, r.changed FROM releases r JOIN gotas g ON g.id = r.gota WHERE g.account = ? AND r.state = 'offered' ORDER BY r.changed DESC", [worker::Number(a.id)])? with out = "" {
-        let at = "${as_text(r[0])}/${as_text(r[1])}"
-        "${out}<li><a href=\"/offer/${escaped(at)}\"><b>${escaped(as_text(r[0]))} ${escaped(as_text(r[1]))}</b> offered ${day(as_int(r[2]))}</a></li>\n"
+      let offers = offers_in("g.organization IN (SELECT organization FROM members WHERE account = ?)", a.id)?
+      let list = for org in organizations_of(a)? with out = "" { "${out}<li><a href=\"/@${escaped(org)}\"><b>${escaped(org)}</b></a></li>\n" }
+      let organizations = if list == "" { "<p class=\"none\">Every gota belongs to an organization. Create one to publish.</p>" } else { "<ul class=\"offers\">${list}</ul>" }
+      let options = for n in s.names with out = "" {
+        let here = rows("SELECT id FROM organizations WHERE github = ?", [worker::Number(n.github)])? != []
+        if here { out } else { "${out}<option>${escaped(n.login)}</option>" }
       }
-      let gotas = for r in rows("SELECT name, provider, repository, workflow FROM gotas WHERE account = ? ORDER BY name", [worker::Number(a.id)])? with out = "" {
-        "${out}<tr><th><a href=\"/@${escaped(a.name)}/${escaped(as_text(r[0]))}\">${escaped(as_text(r[0]))}</a></th><td>${escaped(as_text(r[3]))} of ${escaped(as_text(r[2]))} on ${shown_provider(as_text(r[1]))}</td></tr>\n"
+      let create = if options == "" { "" } else {
+        "<h3>Create an organization</h3>\n<p>It has your name on GitHub, or that of an organization you run there. If one is missing, let it allow this site on GitHub and sign in again.</p>\n<form class=\"fields\" method=\"post\" action=\"/confirm\">${hidden("action", "found")}<label>Name<select name=\"org\">${options}</select></label><button>Create</button></form>"
       }
       let count = passkeys_of(a)?.len()
-      let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey nobody can publish, not even you." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}"
-      let waiting = if offers == "" { "<p class=\"none\">No release waits for you.</p>" } else { "<ul class=\"offers\">${offers}</ul>" }
-      let list = if gotas == "" { "" } else { "<div class=\"wide\"><table>${gotas}</table></div>" }
-      let trust = embed "trust.html"
-      page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n<h2>Waiting for you</h2>\n${waiting}\n<h2>Your gotas</h2>\n${list}\n${trust}\n${keys}")
+      let keys = "<h2>Passkeys</h2>\n<p>You have ${count}.${if count == 1 { " Add another one on a second device: without a passkey you cannot publish." } else { "" }}</p>\n${button("Add a passkey", "quiet", [hidden("action", "add-passkey")])}"
+      page(200, a.name, Some(s), "<h1>${escaped(a.name)}</h1>\n<h2>Waiting for you</h2>\n${offers}\n<h2>Your organizations</h2>\n${organizations}\n${create}\n${keys}")
     }
   }
 }
 
 // Everything that would become public, with what changed since the version before.
-fn offer_page(s: Session, name: Str, version: Str) -> Response needs worker::Database, worker::Bucket fails Refusal {
+fn offer_page(s: Session, w: Which, version: Str) -> Response needs worker::Database, worker::Bucket fails Refusal {
   let a = account_in(s)?
-  let g = gota_called(a.name, name)?
+  let g = own_gota(a, w)?
   let r = release_called(g, version)?
-  if r.state != "offered" { fail Refused(409, "${a.name}/${name} ${version} is ${r.state} already.") }
+  if r.state != "offered" { fail Refused(409, "${full(w)} ${version} is ${r.state} already.") }
   let parts = parts_of(r.hash)?
   let last = last_public(releases_of(g)?)
   let before = match last {
@@ -126,7 +180,7 @@ fn offer_page(s: Session, name: Str, version: Str) -> Response needs worker::Dat
   }
   let gone = for p in before with gone = "" { if parts[find_part(parts, p.name)].name == p.name { gone } else { "${gone}<li>${escaped(p.name)} is gone</li>\n" } }
   let changes = for p in parts with out = "" { out ++ shown_change(p, before) }
-  let same = hidden("gota", name) ++ hidden("version", version) ++ hidden("hash", r.hash)
+  let same = hidden("org", w.org) ++ hidden("gota", w.name) ++ hidden("version", version) ++ hidden("hash", r.hash)
   let since = match last {
     Some(old) => "What changed since ${old.version}"
     None => "Everything in it"
@@ -134,10 +188,10 @@ fn offer_page(s: Session, name: Str, version: Str) -> Response needs worker::Dat
   let from = "<p class=\"intro\"><a href=\"${escaped(r.run)}\">This run</a> of <b>${escaped(g.workflow)}</b> in <b>${escaped(g.repository)}</b> offered it on ${day(r.changed)}, from commit ${commit_link(g, r)}. Did you expect it?</p>"
   let buttons = "<div class=\"choice\">${button("Publish", "", [hidden("action", "publish"), same])}${button("Discard", "quiet", [hidden("action", "discard"), same])}</div>"
   let body = [
-    "<h1>${escaped(name)} ${escaped(version)}</h1>", from, "<p><code class=\"hash\">sha256-${r.hash}</code></p>", "<h2>${since}</h2>",
+    "<h1>${escaped(full(w))} ${escaped(version)}</h1>", from, "<p><code class=\"hash\">sha256-${r.hash}</code></p>", "<h2>${since}</h2>",
     if gone == "" { "" } else { "<ul>${gone}</ul>" }, if changes == "" && gone == "" { "<p class=\"none\">Nothing. The files are the same.</p>" } else { changes }, buttons,
   ]
-  page(200, "${name} ${version}", Some(s), body.join("\n"))
+  page(200, "${full(w)} ${version}", Some(s), body.join("\n"))
 }
 
 fn shown_change(p: Part, before: List<Part>) -> Str {

@@ -53,6 +53,8 @@ input::placeholder { color: #5a6aa8 }
 .drops span { font-size: 15px; line-height: 1.35 }
 .drops small { font: 600 13px var(--mono); color: var(--lit); margin-top: 5px }
 p + form:not(.fields) { margin-top: 18px }
+.count { margin: -14px 0 36px; font-size: 19px }
+.small { padding: 5px 16px; font-size: 15px }
 .offers { list-style: none; padding: 0; display: grid; gap: 12px }
 
 .wide { overflow-x: auto }

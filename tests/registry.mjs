@@ -5,6 +5,7 @@ import { createHash, createSign, generateKeyPairSync, randomBytes, sign } from '
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { crc32, inflateSync } from 'node:zlib'
 
 export const origin = 'https://gotas.test'
 export const settings = { ORIGIN: origin, GITHUB_CLIENT_ID: 'id&1', GITHUB_CLIENT_SECRET: 'secret' }
@@ -34,6 +35,10 @@ export async function outside(request) {
   }
   const person = people[request.headers.get('authorization')?.slice(7)]
   if (request.url === 'https://api.github.com/user' && person) return json(person)
+  if (url.pathname === '/user/memberships/orgs' && person) {
+    const of = (login, id, role, state = 'active') => ({ state, role, organization: { login, id } })
+    return json(person.login === 'Ada' ? [of('Agua-Lang', 55, 'admin'), of('cloudflare', 56, 'member'), of('invited', 57, 'admin', 'pending')] : [])
+  }
   if (request.url === 'https://api.github.com/user/emails' && person) {
     return json([{ email: `${person.login}@example.com`, primary: true, verified: person.verified ?? true }])
   }
@@ -116,7 +121,7 @@ export function pack(files) {
 // `serve` answers a request, `mails` are the emails so far, and `sql` asks the database.
 export async function play(serve, mails, sql) {
   const [ada, eve, nobody] = [new Browser(serve), new Browser(serve), new Browser(serve)]
-  const [phone, laptop, stolen] = [new Device(), new Device('rsa'), new Device()]
+  const [phone, laptop, stolen, third] = [new Device(), new Device('rsa'), new Device(), new Device()]
   const offer = async (path, data, bearer) => {
     const answer = await serve(new Request(`${origin}/offer/${path}`, { method: 'POST', body: data, headers: bearer ? { authorization: `Bearer ${bearer}` } : {} }))
     return { status: answer.status, text: await answer.text() }
@@ -157,7 +162,7 @@ export async function play(serve, mails, sql) {
   // Someone else has the login that belonged to an account here.
   const later = new Browser(serve)
   await later.signIn('ada2')
-  is(await act(later, new Device(), { action: 'join' }), 303)
+  is(await act(later, third, { action: 'join' }), 303)
   is(await later.ask('/you'), 200, '<h1>ada-3</h1>')
 
   // Another passkey needs one that is there.
@@ -166,11 +171,18 @@ export async function play(serve, mails, sql) {
   is(await ada.ask('/done', laptop.answer(second, true)), 303, '/you')
 
   // Trusting pipelines, with the passkey that is an RSA key.
-  const trust = { action: 'trust', gota: 'web', provider: 'github', repository: 'ada/web', workflow: 'release.yml' }
+  const trust = { action: 'trust', org: 'ada', gota: 'web', provider: 'github', repository: 'ada/web', workflow: 'release.yml' }
   for (const wrong of [{ gota: 'Web' }, { gota: 'worker' }, { repository: 'ada' }, { repository: 'ada/../x' }, { workflow: 'a/b.yml' }, { provider: 'x' }]) is(await ada.ask('/confirm', { ...trust, ...wrong }), 422)
   is(await act(ada, stolen, trust), 403, 'not one of yours')
   is(await act(ada, phone, trust, { signed: 'something else' }), 403, 'signature is wrong')
-  is(await act(ada, laptop, trust), 303, '/you')
+  is(await act(ada, laptop, trust), 404, 'not in an organization')
+  for (const org of ['cloudflare', 'invited', 'eve', 'agua-lang', '']) is(await act(ada, phone, { action: 'found', org }), 403, 'your name on GitHub')
+  is(await act(ada, phone, { action: 'found', org: 'Ada' }), 303, '/you')
+  is(await act(ada, phone, { action: 'found', org: 'Ada' }), 409, 'here already')
+  is(await act(ada, phone, { action: 'found', org: 'Agua-Lang' }), 303, '/you')
+  is(await act(later, third, { action: 'found', org: 'ada' }), 303)
+  is(await later.ask('/@ada-3'), 200, 'Trust a pipeline')
+  is(await act(ada, laptop, trust), 303, '/@ada')
   is(await act(ada, phone, { ...trust, gota: 'text', provider: 'gitlab', repository: 'ada/sub/text', workflow: '.gitlab-ci.yml' }), 303)
 
   // Pipelines that are not the one, and tokens that are not quite right.
@@ -197,22 +209,23 @@ export async function play(serve, mails, sql) {
 
   // An offer is seen by its owner alone, and stays what it is.
   mails.length = 0
-  is(await offer('ada/web/1.0.0', data, token('github')), 201, `${origin}/offer/web/1.0.0`)
+  is(await offer('ada/web/1.0.0', data, token('github')), 201, `${origin}/offer/ada/web/1.0.0`)
   is(await offer('ada/web/1.0.0', data, token('github')), 200, 'offered already')
   is(await offer('ada/web/1.0.0', pack({ ...files, 'b.agua': '' }), token('github')), 409, 'other files')
   is(await offer('ada/web/1.0.1', data, token('github', { repository_id: '99' })), 403, 'does not trust')
   assert.deepEqual(mails.map(m => [m.to, m.subject]), [['Ada@example.com', 'ada/web 1.0.0 waits for you']])
   const hash = sha256(data).toString('hex')
-  is(await nobody.ask(`/files/${hash}`), 404)
+  is(await nobody.ask('/files/ada/web/1.0.0'), 404)
+  is(await nobody.ask('/image/ada/web/1.0.0.png'), 404)
   is(await nobody.ask('/@ada/web'), 404)
   assert.equal((await nobody.ask('/versions/ada/web')).text, '')
-  is(await nobody.ask('/offer/web/1.0.0'), 401)
-  is(await eve.ask('/offer/web/1.0.0'), 404)
-  const shown = is(await ada.ask('/offer/web/1.0.0'), 200, '&lt;script&gt;alert(1)')
+  is(await nobody.ask('/offer/ada/web/1.0.0'), 401)
+  is(await eve.ask('/offer/ada/web/1.0.0'), 404)
+  const shown = is(await ada.ask('/offer/ada/web/1.0.0'), 200, '&lt;script&gt;alert(1)')
   assert.ok(!shown.text.includes('<script>') && shown.policy.includes("script-src 'self'"))
 
   // Only its owner can publish it, with a passkey, once.
-  const publish = { action: 'publish', gota: 'web', version: '1.0.0', hash }
+  const publish = { action: 'publish', org: 'ada', gota: 'web', version: '1.0.0', hash }
   is(await act(eve, stolen, publish), 404)
   is(await act(ada, stolen, publish), 403)
   is(await act(ada, phone, { ...publish, hash: hash.replace(/^./, c => c === '0' ? '1' : '0') }), 409, 'nothing was done')
@@ -229,17 +242,46 @@ export async function play(serve, mails, sql) {
 
   // What everyone gets.
   assert.match((await nobody.ask('/versions/ada/web')).text, new RegExp(`^1\\.0\\.0 sha256-${hash} public \\d+\\n$`))
-  const file = await serve(new Request(`${origin}/files/${hash}`))
+  const file = await serve(new Request(`${origin}/files/ada/web/1.0.0`))
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), data)
   assert.ok(!is(await nobody.ask('/@ada/web'), 200, 'since 20').text.includes('<script>'))
   is(await nobody.ask('/?q=WEB'), 200, 'href="/@ada/web"')
   is(await nobody.ask('/?q=%3Cb%3E'), 200, '&lt;b&gt;')
   is(await offer('ada/web/1.0.0', data, token('github')), 200, 'public already')
 
+  // Counted once for each download, and not for a question.
+  is(await serve(new Request(`${origin}/files/ada/web/1.0.0`, { method: 'HEAD' })).then(async a => ({ status: a.status, text: await a.text() })), 200)
+  const card = is(await nobody.ask('/@ada/web'), 200, '<b>1 download</b>').text
+  assert.ok(card.includes(`<meta property="og:image" content="${origin}/image/ada/web/1.0.0.png">`))
+  const image = Buffer.from(await (await serve(new Request(`${origin}/image/ada/web/1.0.0.png`))).arrayBuffer())
+  const chunks = {}
+  for (let at = 8; at < image.length;) {
+    const [size, body] = [image.readUInt32BE(at), at + 8]
+    assert.equal(crc32(image.subarray(at + 4, body + size)), image.readUInt32BE(body + size))
+    chunks[image.toString('latin1', at + 4, body)] = image.subarray(body, body + size)
+    at = body + size + 4
+  }
+  assert.deepEqual([chunks.IHDR.readUInt32BE(0), chunks.IHDR.readUInt32BE(4), inflateSync(chunks.IDAT).length], [1200, 630, 630 * 3601])
+
+  // Whoever is let in can publish, and no longer when out. The last one stays.
+  const change = (action, person) => ({ action, org: 'ada', person })
+  is(await act(eve, stolen, change('add-member', 'eve')), 404)
+  is(await act(ada, phone, change('add-member', 'nobody')), 404, 'sign in and make a passkey first')
+  is(await act(ada, phone, change('remove-member', 'ada')), 409, 'the last one')
+  is(await act(ada, phone, change('add-member', 'Eve')), 303, '/@ada')
+  is(await act(ada, phone, change('add-member', 'eve')), 409, 'already')
+  is(await offer('ada/web/1.0.5', data, token('github')), 201)
+  is(await eve.ask('/you'), 200, '/offer/ada/web/1.0.5')
+  is(await act(ada, phone, change('remove-member', 'eve')), 303)
+  is(await act(eve, stolen, { ...publish, version: '1.0.5' }), 404)
+  is(await act(ada, phone, change('add-member', 'eve')), 303)
+  is(await act(eve, stolen, { ...publish, action: 'discard', version: '1.0.5' }), 303, '/@ada')
+  assert.ok(!(await nobody.ask('/@ada')).text.includes('Members'))
+
   // The next version shows what changed. A discarded one can come again.
   const next = pack({ ...files, 'web.agua': files['web.agua'] + '// more\n' })
   is(await offer('ada/web/1.1.0', next, token('github', { event_name: 'workflow_dispatch' })), 201)
-  is(await ada.ask('/offer/web/1.1.0'), 200, '<ins>// more</ins>')
+  is(await ada.ask('/offer/ada/web/1.1.0'), 200, '<ins>// more</ins>')
   is(await act(ada, phone, { ...publish, action: 'discard', version: '1.1.0', hash: sha256(next).toString('hex') }), 303)
   is(await offer('ada/web/1.1.0', data, token('github')), 201)
   is(await act(ada, phone, { ...publish, version: '1.1.0' }), 303, '/@ada/web')
@@ -247,11 +289,12 @@ export async function play(serve, mails, sql) {
   is(await offer('ada/text/0.1.0', data, token('gitlab', { pipeline_source: 'merge_request_event' })), 401)
 
   // A withdrawn version says why, and those who have it can still build.
-  is(await act(ada, phone, { action: 'withdraw', gota: 'web', version: '1.0.0', why: 'it <b>leaks</b>' }), 303)
-  is(await act(ada, phone, { action: 'withdraw', gota: 'web', version: '1.0.0', why: 'again' }), 409)
+  is(await act(ada, phone, { action: 'withdraw', org: 'ada', gota: 'web', version: '1.0.0', why: 'it <b>leaks</b>' }), 303)
+  is(await act(ada, phone, { action: 'withdraw', org: 'ada', gota: 'web', version: '1.0.0', why: 'again' }), 409)
   assert.match((await nobody.ask('/versions/ada/web')).text, /^1\.1\.0 .* public \d+\n1\.0\.0 .* withdrawn \d+ it <b>leaks<\/b>\n$/)
   is(await nobody.ask('/@ada/web'), 200, 'withdrawn: it &lt;b&gt;leaks')
-  is(await nobody.ask(`/files/${hash}`), 200)
+  is(await nobody.ask('/files/ada/web/1.0.0'), 200)
+  is(await nobody.ask('/@ada/web'), 200, '<b>2 downloads</b>')
 
   // Every entry of the log vouches for the one before.
   let last = '-'
@@ -263,9 +306,9 @@ export async function play(serve, mails, sql) {
     last = hash
   }
   assert.deepEqual(entries.map(e => e.split(' ').slice(3, 6).join(' ')), [
-    'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0',
+    'organization ada github:1', 'organization agua-lang github:55', 'organization ada-3 github:3', 'trust ada/web github', 'trust ada/text gitlab', 'release ada/web 1.0.0', 'release ada/web 1.1.0', 'withdraw ada/web 1.0.0',
   ])
-  is(await nobody.ask('/log?after=4'), 200, '5 ')
+  is(await nobody.ask('/log?after=7'), 200, '8 ')
 
   // Not even a mistake in the program can change what is public.
   for (const bad of ["UPDATE log SET entry = 'x'", 'DELETE FROM log', "INSERT INTO log VALUES (99, 'x', 'x')", "UPDATE releases SET hash = 'x'", "UPDATE releases SET state = 'offered'", "DELETE FROM releases WHERE state <> 'offered'"]) {

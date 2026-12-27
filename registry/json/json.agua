@@ -146,6 +146,7 @@ fn hex_digit(c: Int) -> Int
 
 // How many bytes the character there has in UTF-8, or 0 if it is not UTF-8.
 pub fn character_size(text: Str, at: Int) -> Int
+  requires at <= text.size()
   ensures result >= 0 && result <= 4
 {
   let c = peek(text, at)

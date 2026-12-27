@@ -1,24 +1,30 @@
 // Gotas and their releases: offered by a pipeline, made public by a person, and never changed again.
 
-struct Gota { id: Int, owner: Str, name: Str, provider: Str, repository: Str, workflow: Str, repository_id: Str, email: Str }
+struct Gota { id: Int, org: Str, organization: Int, name: Str, provider: Str, repository: Str, workflow: Str, repository_id: Str }
 struct Release { version: Str, hash: Str, state: Str, commit: Str, run: Str, changed: Int, why: Str }
 
-fn find_gota(owner: Str, name: Str) -> Option<Gota> needs worker::Database fails Refusal {
-  let sql = "SELECT g.id, g.provider, g.repository, g.workflow, g.repository_id, a.email FROM gotas g JOIN accounts a ON a.id = g.account WHERE a.name = ? AND g.name = ?"
-  let found = rows(sql, [worker::Text(owner), worker::Text(name)])?
+fn find_gota(w: Which) -> Option<Gota> needs worker::Database fails Refusal {
+  let sql = "SELECT g.id, g.provider, g.repository, g.workflow, g.repository_id, o.id FROM gotas g JOIN organizations o ON o.id = g.organization WHERE o.name = ? AND g.name = ?"
+  let found = rows(sql, [worker::Text(w.org), worker::Text(w.name)])?
   if found == [] {
     None
   } else {
     let r = found[0]
-    Some(Gota { id: as_int(r[0]), owner, name, provider: as_text(r[1]), repository: as_text(r[2]), workflow: as_text(r[3]), repository_id: as_text(r[4]), email: as_text(r[5]) })
+    Some(Gota { id: as_int(r[0]), org: w.org, organization: as_int(r[5]), name: w.name, provider: as_text(r[1]), repository: as_text(r[2]), workflow: as_text(r[3]), repository_id: as_text(r[4]) })
   }
 }
 
-fn gota_called(owner: Str, name: Str) -> Gota needs worker::Database fails Refusal {
-  match find_gota(owner, name)? {
+fn gota_called(w: Which) -> Gota needs worker::Database fails Refusal {
+  match find_gota(w)? {
     Some(g) => g
-    None => fail Refused(404, "There is no gota ${owner}/${name}.")
+    None => fail Refused(404, "There is no gota ${full(w)}.")
   }
+}
+
+// A gota of an organization that this person is in.
+fn own_gota(a: Account, w: Which) -> Gota needs worker::Database fails Refusal {
+  let _ = organization_of(a, w.org)?
+  gota_called(w)?
 }
 
 fn releases_of(g: Gota) -> List<Release> needs worker::Database fails Refusal {
@@ -32,7 +38,7 @@ fn release_called(g: Gota, version: Str) -> Release needs worker::Database fails
   let found = for r in releases_of(g)? with found = None { if r.version == version { Some(r) } else { found } }
   match found {
     Some(r) => r
-    None => fail Refused(404, "There is no ${g.owner}/${g.name} ${version}.")
+    None => fail Refused(404, "There is no ${g.org}/${g.name} ${version}.")
   }
 }
 
@@ -52,25 +58,25 @@ fn parts_of(hash: Str) -> List<Part> needs worker::Bucket fails Refusal {
 
 // ---- Offering ----
 
-// A pipeline offers a version. It gets no further than this: nobody can see or use it before its owner agrees.
-fn offer(r: Request, owner: Str, name: Str, version: Str) -> Response
+// A pipeline offers a version. It gets no further than this: nobody can use it before a member of its organization agrees.
+fn offer(r: Request, w: Which, version: Str) -> Response
   needs worker::Database, worker::Bucket, worker::Http, worker::Crypto, worker::Email, Console, Clock, Process
   fails Refusal
 {
   let bearer = header(r, "authorization")
   if !bearer.starts_with("Bearer ") { fail no_token("there is none") }
   let run = read_run(bearer.slice(7, bearer.size()))?
-  let g = trusting(find_gota(owner, name)?, run)?
+  let g = trusting(find_gota(w)?, run)?
   if !is_version(version) { fail Refused(422, "A version is three numbers, as in 1.2.3.") }
   let data = bytes_of(r.body)
   let _ = read_package(data)?
   let hash = hex(worker::Crypto.sha256(data))
-  let link = "${origin()}/offer/${g.name}/${version}"
+  let link = "${origin()}/offer/${full(w)}/${version}"
   let before = for old in releases_of(g)? with before = None { if old.version == version { Some(old) } else { before } }
   match before {
     Some(old) => {
-      if old.hash != hash { fail Refused(409, "${owner}/${name} ${version} exists with other files. Use a new version.") }
-      plain(200, "${owner}/${name} ${version} sha256-${hash} is ${old.state} already.\n")
+      if old.hash != hash { fail Refused(409, "${full(w)} ${version} exists with other files. Use a new version.") }
+      plain(200, "${full(w)} ${version} sha256-${hash} is ${old.state} already.\n")
     }
     None => {
       let _ = worker::Bucket.create(file_key(hash), data) catch { p => fail Broken("${p}") }
@@ -79,8 +85,8 @@ fn offer(r: Request, owner: Str, name: Str, version: Str) -> Response
         statement("UPDATE gotas SET repository_id = ? WHERE id = ? AND repository_id IS NULL", [worker::Text(run.repository_id), worker::Number(g.id)]),
         statement("INSERT INTO releases (gota, version, hash, state, source, run, changed) VALUES (?, ?, ?, 'offered', ?, ?, ?)", values),
       ], "Somebody else offered ${version} at the same moment.")?
-      tell(g.email, "${owner}/${name} ${version} waits for you", "${run.url}\noffers ${owner}/${name} ${version}. Nobody can use it before you agree:\n${link}\n\nIf you did not start this, discard it and look at your pipeline.\n")
-      plain(201, "${owner}/${name} ${version} sha256-${hash} waits for its owner at ${link}\n")
+      tell_members(g.organization, "${full(w)} ${version} waits for you", "${run.url}\noffers ${full(w)} ${version}. Nobody can use it before you agree:\n${link}\n\nIf you did not start this, discard it and look at your pipeline.\n")?
+      plain(201, "${full(w)} ${version} sha256-${hash} waits for someone of ${w.org} at ${link}\n")
     }
   }
 }
@@ -114,42 +120,42 @@ fn logged(entry: Str, only_if: Str, values: List<worker::Value>) -> worker::Stat
 
 fn moved_on() -> Str { "Something changed in the meantime, so nothing was done. Please look at it again." }
 
-fn trust(a: Account, gota: Str, provider: Str, repository: Str, workflow: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
-  let values = [worker::Number(a.id), worker::Text(gota), worker::Text(provider), worker::Text(repository), worker::Text(workflow)]
+fn trust(a: Account, w: Which, p: Pipeline) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
+  let id = organization_of(a, w.org)?
+  let values = [worker::Number(id), worker::Text(w.name), worker::Text(p.provider), worker::Text(p.repository), worker::Text(p.workflow)]
   change([
-    logged("${now()} trust ${a.name}/${gota} ${provider} ${repository} ${workflow}", "", [])?,
-    statement("INSERT INTO gotas (account, name, provider, repository, workflow) VALUES (?, ?, ?, ?, ?) ON CONFLICT (account, name) DO UPDATE SET provider = excluded.provider, repository = excluded.repository, workflow = excluded.workflow, repository_id = NULL", values),
+    logged("${now()} trust ${full(w)} ${p.provider} ${p.repository} ${p.workflow}", "", [])?,
+    statement("INSERT INTO gotas (organization, name, provider, repository, workflow) VALUES (?, ?, ?, ?, ?) ON CONFLICT (organization, name) DO UPDATE SET provider = excluded.provider, repository = excluded.repository, workflow = excluded.workflow, repository_id = NULL", values),
   ], moved_on())?
-  tell(a.email, "${a.name}/${gota} trusts a pipeline", "${workflow} of ${repository} on ${shown_provider(provider)} can now offer releases of ${a.name}/${gota}.\n")
+  tell_members(id, "${full(w)} trusts a pipeline", "${a.name} let ${p.workflow} of ${p.repository} on ${shown_provider(p.provider)} offer releases of ${full(w)}.\n")?
 }
 
-fn publish(a: Account, gota: Str, version: Str, hash: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
-  let g = gota_called(a.name, gota)?
+fn publish(a: Account, w: Which, version: Str, hash: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
+  let g = own_gota(a, w)?
   let release = release_called(g, version)?
   let which = [worker::Number(g.id), worker::Text(version), worker::Text(hash)]
   change([
-    logged("${now()} release ${a.name}/${gota} ${version} sha256-${hash} ${release.commit} ${release.run}", "FROM releases WHERE gota = ? AND version = ? AND hash = ? AND state = 'offered'", which)?,
+    logged("${now()} release ${full(w)} ${version} sha256-${hash} ${release.commit} ${release.run}", "FROM releases WHERE gota = ? AND version = ? AND hash = ? AND state = 'offered'", which)?,
     statement("UPDATE releases SET state = 'public', changed = ? WHERE gota = ? AND version = ? AND hash = ?", [worker::Number(now())] ++ which),
   ], moved_on())?
-  tell(a.email, "${a.name}/${gota} ${version} is public", "You published ${a.name}/${gota} ${version} with your passkey.\nsha256-${hash}\n\nIf this was not you, withdraw it and tell us.\n")
+  tell_members(g.organization, "${full(w)} ${version} is public", "${a.name} published ${full(w)} ${version} with a passkey.\nsha256-${hash}\n\nIf this is wrong, withdraw it and tell us.\n")?
 }
 
-fn discard(a: Account, gota: Str, version: Str, hash: Str) needs worker::Database fails Refusal {
-  let g = gota_called(a.name, gota)?
+fn discard(a: Account, w: Which, version: Str, hash: Str) needs worker::Database fails Refusal {
+  let g = own_gota(a, w)?
   let gone = rows("DELETE FROM releases WHERE gota = ? AND version = ? AND hash = ? AND state = 'offered' RETURNING version", [worker::Number(g.id), worker::Text(version), worker::Text(hash)])?
   if gone == [] { fail Refused(409, moved_on()) }
 }
 
-// Nothing is offered to new programs any more. The file stays, so that programs with it in
-// their lock file still build.
-fn withdraw(a: Account, gota: Str, version: Str, why: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
-  let g = gota_called(a.name, gota)?
+// Nothing is offered to new programs any more. The file stays, so that programs with it in their lock file still build.
+fn withdraw(a: Account, w: Which, version: Str, why: Str) needs worker::Database, worker::Crypto, worker::Email, Console, Clock, Process fails Refusal {
+  let g = own_gota(a, w)?
   let which = [worker::Number(g.id), worker::Text(version)]
   change([
-    logged("${now()} withdraw ${a.name}/${gota} ${version} ${why}", "FROM releases WHERE gota = ? AND version = ? AND state = 'public'", which)?,
+    logged("${now()} withdraw ${full(w)} ${version} ${why}", "FROM releases WHERE gota = ? AND version = ? AND state = 'public'", which)?,
     statement("UPDATE releases SET state = 'withdrawn', why = ? WHERE gota = ? AND version = ?", [worker::Text(why)] ++ which),
   ], moved_on())?
-  tell(a.email, "${a.name}/${gota} ${version} is withdrawn", "You withdrew ${a.name}/${gota} ${version}: ${why}\n")
+  tell_members(g.organization, "${full(w)} ${version} is withdrawn", "${a.name} withdrew ${full(w)} ${version}: ${why}\n")?
 }
 
 // An email that cannot be sent does not undo what happened, so it only goes to the Worker's log.
@@ -171,23 +177,38 @@ fn plain(status: Int, body: Str) -> Response requires status >= 200 && status <=
 
 // One line for each version, the newest first: the version, its hash, its state and when it became public. Then comes why, if
 // it was withdrawn.
-fn versions(owner: Str, name: Str) -> Response needs worker::Database fails Refusal {
-  let lines = for r in releases_of(gota_called(owner, name)?)? with lines = "" {
+fn versions(w: Which) -> Response needs worker::Database fails Refusal {
+  let lines = for r in releases_of(gota_called(w)?)? with lines = "" {
     if r.state == "offered" { lines } else { "${lines}${r.version} sha256-${r.hash} ${r.state} ${r.changed}${if r.why == "" { "" } else { " ${r.why}" }}\n" }
   }
   plain(200, lines)
 }
 
-fn download(hash: Str) -> Response needs worker::Database, worker::Bucket fails Refusal {
-  let known = rows("SELECT hash FROM releases WHERE hash = ? AND state <> 'offered' LIMIT 1", [worker::Text(hash)])?
-  if known == [] { fail Refused(404, "There is no file with this hash.") }
-  match worker::Bucket.read(file_key(hash)) catch { p => fail Broken("${p}") } {
-    Some(data) => Response {
-      status: 200, body: data.copy_text(0, data.byte_count()),
-      headers: [Header { name: "content-type", value: "application/octet-stream" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }],
-    }
-    None => fail Broken("the file ${hash} is gone")
+// Every download counts, except those that only ask whether the file is there.
+fn download(r: Request, w: Which, version: Str) -> Response needs worker::Database, worker::Bucket, Console, Clock fails Refusal {
+  let g = gota_called(w)?
+  let release = release_called(g, version)?
+  if release.state == "offered" { fail Refused(404, "There is no ${full(w)} ${version}.") }
+  let data = match worker::Bucket.read(file_key(release.hash)) catch { p => fail Broken("${p}") } {
+    Some(data) => data
+    None => fail Broken("the file ${release.hash} is gone")
   }
+  if r.method == "GET" {
+    let sql = "INSERT INTO downloads (gota, version, day, count) VALUES (?, ?, ?, 1) ON CONFLICT (gota, version, day) DO UPDATE SET count = count + 1"
+    let one = statement(sql, [worker::Number(g.id), worker::Text(version), worker::Number(now() / 86400)])
+    // A download is worth more than its count.
+    change([one], "") catch { problem => Console.print_error("a download was not counted: ${problem}") }
+  }
+  Response {
+    status: 200, body: data.copy_text(0, data.byte_count()),
+    headers: [Header { name: "content-type", value: "application/octet-stream" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }],
+  }
+}
+
+// The downloads of today and the six days before.
+fn weekly(g: Gota) -> Int needs worker::Database, Clock fails Refusal {
+  let sql = "SELECT COALESCE(SUM(count), 0) FROM downloads WHERE gota = ? AND day > ?"
+  as_int(rows(sql, [worker::Number(g.id), worker::Number(now() / 86400 - 7)])?[0][0])
 }
 
 // The entries after a number, up to a thousand: the number, the hash and the entry.

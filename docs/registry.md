@@ -2,19 +2,24 @@
 
 [`registry`](../registry) is a server in Agua for Cloudflare Workers. It is not online yet.
 
-A pipeline can only **offer** a release. It becomes public when its owner confirms it with a passkey, and from then on it
-never changes. There are no publishing tokens, so none can be stolen.
+A pipeline can only **offer** a release. It becomes public when a member of its organization confirms it with a passkey, and
+from then on it never changes. There are no publishing tokens, so none can be stolen.
 
 ## Publishing
 
-1. Sign in with GitHub and make a passkey. The account gets the name of the GitHub account.
-2. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.
-3. The pipeline sends the package with its OIDC token, whose audience is the address of the registry:
-   `POST /offer/OWNER/NAME/VERSION`.
-4. The owner gets an email, reads what changed since the last version and publishes it.
+1. Sign in with GitHub and make a passkey.
+2. Create an organization. Every gota belongs to one, as in `agua-lang/json`. Its name is yours on GitHub, or that of an
+   organization you run there, so nobody can take the name of someone else.
+3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.
+4. The pipeline sends the package with its OIDC token, whose audience is the address of the registry:
+   `POST /offer/ORGANIZATION/NAME/VERSION`.
+5. The members get an email, and one of them reads what changed since the last version and publishes it.
 
 GitHub alone lets nobody change anything. Each change needs a passkey, which signs a number that belongs to that one change.
 So neither a stolen cookie nor a stolen GitHub account can publish or trust a pipeline.
+
+Every member of an organization can publish, trust pipelines, and add or remove members. The others hear of each change by
+email. The last member cannot be removed.
 
 ## What an offer has to be
 
@@ -32,13 +37,16 @@ names. `agua lock` hashes exactly these bytes.
 
 | Address | Answer |
 |---|---|
-| `/versions/OWNER/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public` or `withdrawn`, the time it became public, and why it was withdrawn |
-| `/files/HASH` | The package. Offered ones are not there |
+| `/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public` or `withdrawn`, the time it became public, and why it was withdrawn |
+| `/files/ORGANIZATION/NAME/VERSION` | The package. Offered ones are not there |
+| `/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
 | `/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
 
 A withdrawn version keeps its file, so that programs with it in `gotas.lock` still build.
 
-The log holds every trusted pipeline, release and withdrawal. The hash of an entry is the SHA-256 of
+A `GET` of a package counts as a download. The page of a gota shows those of today and the six days before.
+
+The log holds every organization, trusted pipeline, release and withdrawal. The hash of an entry is the SHA-256 of
 `NUMBER BEFORE ENTRY`, where `BEFORE` is the hash of the entry before it, or `-` for the first. Whoever keeps the last hash
 notices if anything before it changes.
 
