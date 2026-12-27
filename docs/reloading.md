@@ -106,21 +106,20 @@ not depend on the system. What does is how a program gets new code into memory, 
 | Where code is | The system picks for images; the program itself is below 4 GB | The system picks, above 4 GB | The system picks on ARM64, and can on x86-64 |
 | Word that announces an image | A page in a shared file | The same | A named file mapping |
 | Waiting for input or an image | `ppoll` | `poll` | Waits differently for a console and for a pipe |
-| Starting and watching the program | `sh`, `kill`, `sleep`, `rm` | The same commands | None of these exist |
+| Starting and watching the program | `clone`, `waitid`, `kill` | The same, through the system library | `CreateProcess` and what it returns |
 
-So most of the work is to stop relying on what only Linux allows. That can be done and tested on Linux first:
+So most of the work was to stop relying on what only Linux allows. The first three steps did that on Linux:
 
 1. **Keep addresses apart from code.** Done: no memory of a running program is both writable and executable.
 2. **Let code run at any address.** Done for images: their code counts from where it is, and the program fills in the
    addresses in their constants when it loads them. The same code for ARM64 will do for macOS. Released programs for Linux
    keep fixed addresses, since that makes them smaller on x86-64.
-3. **Start and watch programs without a shell.** `Process` gets operations to start a program without waiting for it, to ask
-   whether it still runs and to pause, and `Files` one to remove a folder.
+3. **Start and watch programs without a shell.** Done, with new operations in `Process`, `Clock` and `Files`.
 4. **macOS**, together with its native backend.
 5. **Windows**, together with its native backend.
 
 A new backend is only done when `agua dev` works on it. The reloading checks in `tests/run.agua` then run on every system
-that we release for. The checks themselves start programs through a shell too, so on Windows they need step 3 as well.
+that we release for. The checks themselves still start programs through a shell, which has to change for Windows.
 
 This is only about development. Released programs have no entries and never load code, so a program that Apple has to
 approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the

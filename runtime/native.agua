@@ -1622,17 +1622,18 @@ fn rt_live_first() -> Int { 4194304 }
 
 fn rt_live_start() {
   rt_change(rt_live_first(), rt_live_first() + 232)
-  let folder = rt_variable(rt_environment(), rt_ptr("AGUA_LIVE="))
+  // The folder is where the program itself is, as `program`.
+  let path = rt_load(rt_load(rt_global(1)) + 8)
   let s = rt_alloc(48)
   rt_store(s, 0)
-  rt_store(s + 8, if folder == 0 { rt_text(0, 0) } else { rt_text(folder, rt_c_size(folder, 0)) })
+  rt_store(s + 8, rt_text(path, rt_c_size(path, 0) - 8))
   rt_store(s + 16, 0)
   rt_store(rt_global(127), s)
   // Shows each line at once, whoever watches.
   rt_store(rt_global(7), 1)
-  let path = rt_live_path(s, rt_ptr("pending"))
-  let f = rt_open(path, 2, 0)
-  rt_rel(path)
+  let pending = rt_live_path(s, rt_ptr("pending"))
+  let f = rt_open(pending, 2, 0)
+  rt_rel(pending)
   let page = rt_syscall(9, 0, 4096, 3, if f < 0 { 34 } else { 1 }, f, 0)
   if page < 0 { rt_die(rt_ptr("cannot watch for new code")) }
   rt_store(rt_global(126), page)

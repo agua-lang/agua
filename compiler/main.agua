@@ -23,7 +23,7 @@ fn usage() -> Str {
 // A release writes its number into this file before it builds.
 fn version() -> Str { embed "version.txt" }
 
-fn main() needs Console, Files, Process {
+fn main() needs Clock, Console, Files, Process {
   let status = command(Process.args()) catch { message => {
     Console.print_error(message)
     2
@@ -31,7 +31,7 @@ fn main() needs Console, Files, Process {
   Process.exit(status)
 }
 
-fn command(given: List<Str>) -> Int needs Console, Files, Process fails Str {
+fn command(given: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
   let building = given.get(0) == Some("build")
   let optimize = building && given.contains("--optimize")
   let asked = if building { given.split_at("--target") } else { [given] }
@@ -308,7 +308,7 @@ fn written(path: Str, program: Bytes) -> Str needs Files fails FileError {
 // Leaves out unused code, symbols, unwind tables and padding between sections.
 fn small(opt: Str) -> List<Str> needs Process {
   let shared = [opt, "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables"]
-  if Process.run(["sh", "-c", "test \"\$(uname)\" = Linux"]) == 0 {
+  if Process.platform().starts_with("linux") {
     shared ++ ["-s", "-no-pie", "-Wl,--gc-sections,--build-id=none,--hash-style=gnu,-z,norelro,-z,noseparate-code"]
   } else {
     shared ++ ["-Wl,-dead_strip,-x"]
