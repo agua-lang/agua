@@ -17,7 +17,10 @@ fn wide(n: Int) -> Wide {
   Wide { hi: (n - lo) / 4294967296, lo }
 }
 
-fn wide_sum(a: Wide, b: Wide) -> Wide {
+fn wide_sum(a: Wide, b: Wide) -> Wide
+  requires a.hi >= -4611686018427387904 && a.hi < 4611686018427387904
+  requires b.hi >= -4611686018427387904 && b.hi < 4611686018427387904
+{
   let lo = a.lo + b.lo
   if lo >= 4294967296 { Wide { hi: a.hi + b.hi + 1, lo: lo - 4294967296 } } else { Wide { hi: a.hi + b.hi, lo } }
 }
@@ -33,6 +36,7 @@ fn wide_times(a: Wide, by: Int) -> Wide
 
 // Rounds down.
 fn wide_over(a: Wide, by: Int) -> Wide
+  requires a.hi >= -4611686018427387904 && a.hi < 4611686018427387904
   requires by > 0 && by <= 16777216
 {
   let hi = if a.hi >= 0 || a.hi % by == 0 { a.hi / by } else { a.hi / by - 1 }
