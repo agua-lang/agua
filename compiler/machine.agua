@@ -61,8 +61,9 @@ service Machine {
   // The first instructions of a program: `limit` is how much stack it may use. Without a place for the globals, it is a
   // program for macOS, which starts as a C function does, or for Windows.
   fn enter_program(globals: Int, limit: Int)
-  // Starts a function. With `overflow`, it jumps there when the stack is used up.
-  fn open_frame(overflow: Option<Key>)
+  // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
+  // place, so some of its slots need addresses.
+  fn open_frame(overflow: Option<Key>, provides: Bool)
   // Counts down the steps that a test may still take, and jumps there when none are left.
   fn count_step(stop: Key)
   // Sets the frame size of the function being written, in words.
@@ -116,8 +117,8 @@ service Machine {
 
   fn call_piece(to: Key)
   fn jump_piece(to: Key)
-  // Calls operation `op` of the layer in register 0.
-  fn call_op(op: Int)
+  // Calls operation `op` of the layer in register 0, which takes `n` arguments with that.
+  fn call_op(op: Int, n: Int)
   // The system call with this number on x86-64, which register 0 holds too.
   fn call_system(number: Int)
   // Calls a function of the system's C library with registers 1 to 6.
@@ -225,7 +226,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
-  fn open_frame(overflow: Option<Key>) {
+  fn open_frame(overflow: Option<Key>, _provides: Bool) {
     // push rbp; mov rbp, rsp; sub rsp, ..
     become code = code.push_bytes(3850979413, 4).push_bytes(15499592, 3)
     become frame = code.byte_count()
@@ -369,7 +370,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = code.push_bytes(233, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
-  fn call_op(op: Int) {
+  fn call_op(op: Int, _n: Int) {
     // mov r11, [rax]; call [r11 + ..]
     let started = x_mem(code, 139, 1, 11, 0, 0).push_bytes(65, 1).push_bytes(255, 1)
     become code = if op < 16 {
@@ -604,7 +605,7 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
-  fn open_frame(overflow: Option<Key>) {
+  fn open_frame(overflow: Option<Key>, _provides: Bool) {
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..
     become code = a_word(a_word(code, 2847898621), 2432697341)
     become frame = code.byte_count()
@@ -805,7 +806,7 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
     become code = a_word(code, 335544320)
   }
-  fn call_op(op: Int) {
+  fn call_op(op: Int, _n: Int) {
     become code = a_word(a_mem(a_mem(code, true, 16, 0, 0), true, 16, 16, 8 * op), 3594453504)
   }
   fn call_system(number: Int) {

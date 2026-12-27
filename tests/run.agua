@@ -7,7 +7,7 @@ struct Under { agua: Str, folder: Str }
 
 fn main() needs Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + web(under)? + cache(under)? + reloading(under)? + itself(under)?
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -36,7 +36,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "compiler", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
+  let paths = ["tests/semantics.agua", "compiler", "site", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua"]
   for path in paths with failed = 0 {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
@@ -214,6 +214,33 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
     failed + verdict("clang agrees on ${path}", ok, mine)
   }
+}
+
+// WebAssembly needs a host, which is Node here. A program has to do there what it does natively, traps included.
+fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let node = Under { ..under, agua: "node" }
+  let wrong = "fn main() needs Console { let big = 9223372036854775807; Console.print(\"\${big - 1}\"); Console.print(\"\${big * 2}\") }"
+  Files.write("${under.folder}/wrong.agua", wrong)?
+  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "${under.folder}/wrong.agua"]
+  let failed = for path in paths with failed = 0 {
+    let exe = "${under.folder}/program"
+    let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?
+    let native = agua(under, ["run", path])?
+    let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "run", "${exe}.wasm"])? } else { built }
+    failed + verdict("WebAssembly agrees on ${path}", built.status == 0 && ran == native, ran)
+  }
+  let server = [
+    "fn respond(request: Request) -> Response needs Clock {",
+    "  if request.path == \"/trap\" { trap(\"asked to\") }",
+    "  let status = if Clock.now_ms() > 0 { 201 } else { 200 }",
+    "  Response { status, headers: [Header { name: \"x-query\", value: request.query }], body: \"got \${request.body}\" }",
+    "}",
+  ].join("\n")
+  Files.write("${under.folder}/server.agua", server)?
+  let built = agua(under, ["build", "${under.folder}/server.agua", "--worker", "-o", "${under.folder}/server"])?
+  let ran = if built.status == 0 { agua(node, ["tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
+  let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
+  failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal"), ran)
 }
 
 struct Edit { from: Str, to: Str }

@@ -4,8 +4,6 @@
 // Windows wants texts in UTF-16, so names of files are converted on the way. The number of an open file is its handle, which
 // is never 0, 1 or 2; those stand for the standard input and outputs.
 
-// Whether the program is for Windows. The compiler knows, and leaves out what follows from the other answer.
-fn rt_on_windows() -> Bool
 // As `rt_library`, for functions with up to 10 arguments, which are in the words at `args`.
 fn rt_library_long(name: Str, args: Int) -> Int
 

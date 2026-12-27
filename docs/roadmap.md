@@ -74,8 +74,15 @@ functions and tests in 15 ms, and in the compiler 8 of 47 in 0.9 s. Next, in thi
 ## 1. WebAssembly
 
 The code generator talks to a processor through the `Machine` service, which has one layer for x86-64 and one for ARM64.
-WebAssembly has no registers or jumps to labels, so it needs a layer that keeps the structure of `if` and loops. One
-backend then serves the browser, servers and hot reloading during development.
+The one for WebAssembly notes jumps and puts blocks and loops around them at the end. One backend serves the browser,
+servers and hot reloading during development.
+
+`--target wasm` works: the compiler runs as WebAssembly in Node, reproduces itself, and builds the same bytes for Linux, macOS
+and Windows as the native one. `--worker` makes a [server](language.md#servers) for Cloudflare. Still missing:
+
+- **`agua test` and `agua dev`** for programs in WebAssembly. Both have to leave a function from deep inside a call.
+- **Calls to other servers and databases** from a Worker, which need a function that can wait.
+- **Smaller files:** `hello` takes 6.5 KB, 1.4 times its size on Linux.
 
 **Done when** the test suite passes on WebAssembly.
 

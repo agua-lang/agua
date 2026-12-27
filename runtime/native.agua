@@ -37,6 +37,10 @@ fn rt_call_at(f: Int, x: Int) -> Int
 // Linux on x86-64 numbers system calls differently from ARM64; `n` is the x86-64 number.
 fn rt_syscall(n: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int
 
+// Whether the program is for this target. The compiler knows, and leaves out what follows from the other answer. It has to be
+// all that an `if` asks.
+fn rt_on(target: Str) -> Bool
+
 // ---- Memory ----
 
 // Blocks come in sizes: multiples of 16 up to 1024, then powers of two.
@@ -51,7 +55,8 @@ fn rt_alloc(n: Int) -> Int {
     rt_store(head, rt_load(p))
     p
   } else if n > 65536 && rt_load(rt_global(125)) == 0 {
-    rt_pages(n)
+    // Memory never goes back to the host of WebAssembly, so there every block is used again.
+    if rt_on("wasm") { rt_carve(rt_shl(1024, c - 64)) } else { rt_pages(n) }
   } else {
     rt_carve(if c <= 64 { c * 16 } else { rt_shl(1024, c - 64) })
   }
@@ -1164,6 +1169,7 @@ fn host_Files_list(path: Int, t: Int, e: Int) -> Int fails Int {
   let f = rt_open(path, 0, 0)
   if f < 0 { fail rt_file_error(path, f, e) }
   let buffer = rt_alloc(32768)
+  if rt_on("wasm") { rt_store(rt_global(124), 0) } else {}
   let out = rt_list_more(f, buffer, rt_list(t, 0, 8))
   rt_give_back(buffer, 32768)
   rt_close(f)
@@ -1246,6 +1252,14 @@ fn host_Process_args(t: Int) -> Int {
   }
 }
 fn host_Process_program() -> Int {
+  if rt_on("wasm") {
+    let path = rt_load(rt_load(rt_global(1)) + 8)
+    rt_text(path, rt_c_size(path, 0))
+  } else {
+    rt_own_file()
+  }
+}
+fn rt_own_file() -> Int {
   let buffer = rt_alloc(4096)
   let n = rt_syscall(267, -100, rt_ptr("/proc/self/exe") + 32, buffer, 4096, 0, 0)
   if n < 0 { rt_die(rt_ptr("cannot find the file of this program")) }
@@ -1312,7 +1326,10 @@ fn host_Process_is_running(id: Int) -> Bool { id > 0 && rt_syscall(62, id, 0, 0,
 fn rt_launch(command: Int) -> Int {
   let n = rt_load(command + 16)
   rt_flush()
-  if rt_on_windows() {
+  if rt_on("wasm") {
+    rt_rel(command)
+    -1
+  } else if rt_on("windows-x64") {
     let child = if n == 0 { -1 } else { rt_windows_launch(command) }
     rt_rel(command)
     child
@@ -1484,7 +1501,10 @@ fn rt_split_work(w: Int, i: Int, n: Int) -> Int {
   let left = (rt_now() - rt_load(w + 40)) / i * (n - i)
   if left < 2000000 {
     i
-  } else if rt_on_windows() {
+  } else if rt_on("wasm") {
+    rt_store(w + 48, 1)
+    i
+  } else if rt_on("windows-x64") {
     // It cannot copy a process.
     rt_store(w + 48, 1)
     i

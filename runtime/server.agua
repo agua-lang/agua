@@ -1,0 +1,31 @@
+// What turns `fn respond(request: Request) -> Response` into a program. The compiler adds a `main` with what `respond` needs.
+//
+// The host gives the request as a file named `request` and takes the answer from one named `response`. Both have lines: for
+// a request its method, its path and its query, and for a response its status. Then come how many headers there are, the name
+// and the value of each, and the body, which is the rest.
+
+struct ServerLines { text: Str, at: Int, headers: List<Header> }
+
+fn server_line(s: ServerLines) -> Str { s.text.slice(s.at, server_line_end(s)) }
+fn server_line_end(s: ServerLines) -> Int { s.text.find_text("\n", s.at).or(s.text.size()) }
+fn after_server_line(s: ServerLines) -> ServerLines { ServerLines { ..s, at: server_line_end(s) + 1 } }
+
+fn server_request(text: Str) -> Request {
+  let method = ServerLines { text, at: 0, headers: [] }
+  let path = after_server_line(method)
+  let query = after_server_line(path)
+  let count = after_server_line(query)
+  let rest = for _ in 0..server_line(count).parse_int().or(0) with s = after_server_line(count) {
+    let value = after_server_line(s)
+    let header = Header { name: server_line(s), value: server_line(value) }
+    ServerLines { ..after_server_line(value), headers: s.headers.push(header) }
+  }
+  Request {
+    method: server_line(method), path: server_line(path), query: server_line(query), headers: rest.headers, body: text.slice(rest.at, text.size()),
+  }
+}
+
+fn server_answer(r: Response) -> Str {
+  let head = for h in r.headers with out = "${r.status}\n${r.headers.len()}\n" { out ++ "${h.name}\n${h.value}\n" }
+  head ++ r.body
+}

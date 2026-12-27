@@ -1,0 +1,616 @@
+// WebAssembly: a layer that writes code for it, and the format of its files.
+//
+// Registers and slots are variables of a function, except in a function that provides layers: its slots are in memory,
+// because others need their addresses. A function takes its first 8 arguments as parameters and returns registers 0 and 1.
+//
+// WebAssembly has no jumps to a place, only out of a block or back to the start of a loop. So jumps are noted while the code
+// is written, and `finished` puts blocks and loops around it. References take as few bytes as their values need, since
+// nothing inside a function depends on distances. So a piece leaves them out, and the linker puts them in.
+
+// ---- Where things are in memory ----
+
+// Arguments beyond the eighth, then the stack for layers in place, which grows down, then the globals and the constants.
+fn wasm_stack_end() -> Int { 262144 }
+fn wasm_globals() -> Int { wasm_stack_end() }
+
+// ---- Numbers ----
+
+fn uleb(b: Bytes, n: Int) -> Bytes requires n >= 0 {
+  if n < 128 { b.push_bytes(n, 1) } else { uleb(b.push_bytes(bit_and(n, 127) + 128, 1), n / 128) }
+}
+fn sleb(b: Bytes, n: Int) -> Bytes {
+  let low = bit_and(n, 127)
+  let rest = (n - low) / 128
+  if rest == 0 && low < 64 || rest == -1 && low >= 64 { b.push_bytes(low, 1) } else { sleb(b.push_bytes(low + 128, 1), rest) }
+}
+
+test "numbers take as few bytes as they need" {
+  assert uleb(empty_bytes(), 624485) == empty_bytes().push_bytes(2526949, 3)
+  assert sleb(empty_bytes(), -123456) == empty_bytes().push_bytes(7912384, 3)
+  assert sleb(empty_bytes(), 64) == empty_bytes().push_bytes(192, 2)
+  assert sleb(empty_bytes(), -64) == empty_bytes().push_bytes(64, 1)
+  assert sleb(empty_bytes(), -9223372036854775807 - 1).byte_count() == 10
+}
+
+// ---- Instructions ----
+
+fn w_op(b: Bytes, op: Int) -> Bytes { b.push_bytes(op, 1) }
+fn w_get(b: Bytes, i: Int) -> Bytes { uleb(b.push_bytes(32, 1), i) }
+fn w_set(b: Bytes, i: Int) -> Bytes { uleb(b.push_bytes(33, 1), i) }
+fn w_tee(b: Bytes, i: Int) -> Bytes { uleb(b.push_bytes(34, 1), i) }
+fn w_number(b: Bytes, n: Int) -> Bytes { sleb(b.push_bytes(66, 1), n) }
+fn w_small(b: Bytes, n: Int) -> Bytes { sleb(b.push_bytes(65, 1), n) }
+// An address in 32 bits, from the variable with 64.
+fn w_place(b: Bytes, i: Int) -> Bytes { w_op(w_get(b, i), 167) }
+// Loads or stores 8 bytes, or one. Alignment is only a hint.
+fn w_load(b: Bytes, offset: Int) -> Bytes { uleb(b.push_bytes(809, 2), offset) }
+fn w_store(b: Bytes, offset: Int) -> Bytes { uleb(b.push_bytes(823, 2), offset) }
+
+// The variables after the 8 registers: one for scratch and, in functions with slots in memory, the stack from before.
+fn w_spare() -> Int { 8 }
+fn w_frame() -> Int { 9 }
+
+fn w_condition(condition: Int) -> Int {
+  match condition {
+    4 => 81
+    5 => 82
+    12 => 83
+    13 => 89
+    14 => 87
+    15 => 85
+    _ => trap("condition ${condition} has no number in WebAssembly")
+  }
+}
+
+// The address of a slot in memory, in 32 bits.
+fn w_slot(b: Bytes, slot: Int) -> Bytes { w_op(w_small(w_get(b, w_frame()), -8 * (slot + 1)), 106) }
+fn w_operand(b: Bytes, by: Operand, framed: Bool) -> Bytes {
+  match by {
+    Num(n) => w_number(b, n)
+    InSlot(slot) => if framed { w_load(w_slot(b, slot), 0) } else { w_get(b, w_frame() + slot) }
+    Second => w_get(b, 1)
+  }
+}
+// Whether the last comparison came out as `condition`, in 32 bits.
+fn w_flag(b: Bytes, c: Compared, condition: Int, framed: Bool) -> Bytes {
+  if c.right == Num(0) && condition == if_equal() {
+    w_op(w_get(b, c.left), 80)
+  } else {
+    w_op(w_operand(w_get(b, c.left), c.right, framed), w_condition(condition))
+  }
+}
+fn w_registers(b: Bytes, n: Int) -> Bytes { for i in 0..n with out = b { w_get(out, i) } }
+fn w_results(b: Bytes) -> Bytes { w_set(w_set(b, 1), 0) }
+
+// Before something overwrites a register that was compared, its value moves aside.
+fn w_kept(b: Bytes, c: Option<Compared>, reg: Int) -> Bytes {
+  match c {
+    Some(x) => {
+      if x.right == Second && reg == 1 { trap("a comparison lost its second value") }
+      if x.left == reg { w_set(w_get(b, reg), w_spare()) } else { b }
+    }
+    None => b
+  }
+}
+fn w_moved(c: Option<Compared>, reg: Int) -> Option<Compared> {
+  match c {
+    Some(x) => Some(if x.left == reg { Compared { ..x, left: w_spare() } } else { x })
+    None => None
+  }
+}
+
+// ---- Functions ----
+
+// Functions of the host, as WASI defines them: a letter for each argument, `i` for 32 bits and `l` for 64. All but one
+// return a number that is 0 when it worked.
+fn host_types(name: Str) -> Str {
+  match name {
+    "fd_write" => "iiii"
+    "fd_read" => "iiii"
+    "fd_close" => "i"
+    "fd_seek" => "ilii"
+    "fd_readdir" => "iiili"
+    "fd_prestat_get" => "ii"
+    "fd_prestat_dir_name" => "iii"
+    "path_open" => "iiiiillii"
+    "path_create_directory" => "iii"
+    "path_remove_directory" => "iii"
+    "path_unlink_file" => "iii"
+    "path_rename" => "iiiiii"
+    "args_sizes_get" => "ii"
+    "args_get" => "ii"
+    "environ_sizes_get" => "ii"
+    "environ_get" => "ii"
+    "clock_time_get" => "ili"
+    "poll_oneoff" => "iiii"
+    "random_get" => "ii"
+    "proc_exit" => "i"
+    _ => trap("the host has no `${name}`")
+  }
+}
+
+// How many registers a piece takes. The entry has a type of its own, without a result.
+fn taken(names: Names, key: Key) -> Int {
+  let n = match key {
+    FuncKeyOf(name, _) => must(names.sigs.lookup(name)).params.len()
+    PreKey(name, _) => must(names.sigs.lookup(name)).params.len()
+    LayerOpKey(name, op) => must(names.services.lookup(must(names.layers.lookup(name)).implements))[op].sig.params.len() + 1
+    HostOpKey(name, op) => must(names.services.lookup(name))[op].sig.params.len() + 1
+    EntryKey => 0
+    _ => 1
+  }
+  if n > 8 { 8 } else { n }
+}
+fn entry_type() -> Int { 9 }
+// What a function of the host answers goes to register 0.
+fn w_answer(name: Str, b: Bytes) -> Bytes { if name == "proc_exit" { b } else { w_set(w_op(b, 173), 0) } }
+
+// What the last comparison was: a variable with another operand.
+struct Compared { left: Int, right: Operand }
+// The register that `copy` wrote last, where from, and where the code ended.
+struct Copied { end: Int, to: Int, from: Int }
+
+// `n` is how many registers arrive. `fixes` has the places of jumps and their labels, and `places` the labels in the order
+// they were placed. A piece starts with its type. `framed` says that slots are in memory.
+layer Wasm(
+  names: Names, own: Key, code: Bytes, labels: List<Int>, places: List<Int>, fixes: List<Int>, refs: List<Ref>, framed: Bool,
+  words: Int, compared: Option<Compared>, copied: Copied,
+) for Machine {
+  fn new_label() -> Int {
+    become labels = labels.push(-1)
+    labels.len() - 1
+  }
+  fn place_label(label: Int) {
+    become labels = labels.set(label, code.byte_count())
+    become places = places.push(label)
+    become compared = None
+  }
+  // Memory starts out as zeros, and the host sets up the stack.
+  fn enter_program(_globals: Int, _limit: Int) {}
+  // The host notices when the stack is used up.
+  fn open_frame(_overflow: Option<Key>, provides: Bool) { become framed = provides }
+  fn count_step(_stop: Key) { trap("WebAssembly cannot search for counterexamples yet") }
+  fn close_frame(n: Int) { become words = n }
+  fn leave_frame() {
+    if framed { become code = uleb(w_op(w_get(code, w_frame()), 36), 0) }
+    become code = w_op(w_get(w_get(code, 0), 1), 15)
+  }
+  fn leave_to(_to: Key) { trap("WebAssembly cannot load new code yet") }
+
+  fn number(reg: Int, n: Int) {
+    become code = w_set(w_number(w_kept(code, compared, reg), n), reg)
+    become compared = w_moved(compared, reg)
+  }
+  fn address(reg: Int, of: Key, add: Int) {
+    let started = w_op(w_kept(code, compared, reg), 66)
+    become compared = w_moved(compared, reg)
+    become refs = refs.push(Ref { at: started.byte_count(), to: of, add, width: -7 })
+    become code = w_set(started, reg)
+  }
+  fn copy(to: Int, from: Int) {
+    become code = w_set(w_get(w_kept(code, compared, to), from), to)
+    become compared = w_moved(compared, to)
+    become copied = Copied { end: code.byte_count(), to, from }
+  }
+  fn load_slot(reg: Int, slot: Int) {
+    let start = w_kept(code, compared, reg)
+    become compared = w_moved(compared, reg)
+    become code = w_set(if framed { w_load(w_slot(start, slot), 0) } else { w_get(start, w_frame() + slot) }, reg)
+  }
+  fn store_slot(slot: Int, reg: Int) {
+    become code = if framed { w_store(w_get(w_slot(code, slot), reg), 0) } else { w_set(w_get(code, reg), w_frame() + slot) }
+  }
+  fn clear_slot(slot: Int) {
+    become code = if framed { w_store(w_number(w_slot(code, slot), 0), 0) } else { w_set(w_number(code, 0), w_frame() + slot) }
+  }
+  fn slot_address(reg: Int, slot: Int) {
+    if !framed { trap("a slot without an address") }
+    become code = w_set(w_op(w_slot(code, slot), 173), reg)
+  }
+  fn load_extra(reg: Int, i: Int) { become code = w_set(w_load(w_small(code, 0), 8 * i), reg) }
+  fn store_extra(i: Int, reg: Int) { become code = w_store(w_get(w_small(code, 0), reg), 8 * i) }
+  fn load_global(reg: Int, i: Int) { become code = w_set(w_load(w_small(code, 0), wasm_globals() + 8 * i), reg) }
+  fn store_global(i: Int, reg: Int) { become code = w_store(w_get(w_small(code, 0), reg), wasm_globals() + 8 * i) }
+  fn global_address(reg: Int, i: Int) { become code = w_set(w_number(code, wasm_globals() + 8 * i), reg) }
+  fn load_at(reg: Int, base: Int, offset: Int) { become code = w_set(w_load(w_place(code, base), offset), reg) }
+  fn store_at(base: Int, offset: Int, reg: Int) { become code = w_store(w_get(w_place(code, base), reg), offset) }
+  fn load_byte(offset: Int) {
+    let near = offset >= 0
+    if !near { become code = w_set(w_op(w_number(w_get(code, 0), offset), 124), 0) }
+    become code = w_set(uleb(w_place(code, 0).push_bytes(49, 2), if near { offset } else { 0 }), 0)
+  }
+  fn store_byte(offset: Int) {
+    let near = offset >= 0
+    if !near { become code = w_set(w_op(w_number(w_get(code, 0), offset), 124), 0) }
+    become code = uleb(w_get(w_place(code, 0), 1).push_bytes(60, 2), if near { offset } else { 0 })
+  }
+  // There is only one process.
+  fn claim() {
+    let old = w_tee(w_load(w_place(w_place(code, 0), 0), 0), w_spare())
+    become code = w_set(w_get(w_store(w_op(w_get(old, 1), 124), 0), w_spare()), 0)
+  }
+  fn call_guarded() { trap("WebAssembly cannot leave a guarded call yet") }
+  fn call_at() { become code = w_results(w_place(w_get(code, 1), 0).push_bytes(273, 3)) }
+  fn give_up() { trap("WebAssembly cannot leave a guarded call yet") }
+
+  fn apply(op: Op, by: Operand, overflow: Option<Int>) {
+    if op == OpCompare {
+      // What follows may need register 0 for something else, and then the register it came from is still there.
+      let left = if copied.end == code.byte_count() && copied.to == 0 { copied.from } else { 0 }
+      become compared = Some(Compared { left, right: by })
+    } else {
+      let number = match op { OpAdd => 124, OpSub => 125, OpMul => 126, OpAnd => 131, OpOr => 132, _ => 133 }
+      match overflow {
+        None => { become code = w_set(w_op(w_operand(w_get(code, 0), by, framed), number), 0) }
+        Some(label) => {
+          if op == OpMul {
+            let start = w_op(w_operand(w_get(code, 0), by, framed), 16)
+            become refs = refs.push(Ref { at: start.byte_count(), to: raw("rt_product_overflows"), add: 0, width: -6 })
+            // Of its two results only the first counts.
+            become code = start.push_bytes(42778, 2).push_bytes(13, 1)
+            become fixes = fixes.push(code.byte_count()).push(label)
+            become code = w_set(w_op(w_operand(w_get(code, 0), by, framed), 126), 0)
+          } else {
+            let done = w_tee(w_op(w_operand(w_get(code, 0), by, framed), number), w_spare())
+            let added = match by {
+              Num(n) => if op == OpAdd { n } else { 0 - n }
+              _ => 0
+            }
+            let checked = match by {
+              // The result has to be on the side of the old value that the number points to.
+              Num(_) => w_op(w_get(done, 0), if added >= 0 { 83 } else { 85 })
+              _ => {
+                // The sign is wrong if it differs from both operands, or from the first when those differ.
+                let one = w_op(w_get(done, 0), 133)
+                let two = if op == OpAdd { w_op(w_operand(w_get(one, w_spare()), by, framed), 133) } else { w_op(w_operand(w_get(one, 0), by, framed), 133) }
+                w_op(w_number(w_op(two, 131), 0), 83)
+              }
+            }
+            become code = w_op(checked, 13)
+            become fixes = fixes.push(code.byte_count()).push(label)
+            become code = w_set(w_get(code, w_spare()), 0)
+          }
+        }
+      }
+    }
+  }
+  fn negate(overflow: Option<Int>) {
+    match overflow {
+      Some(label) => {
+        become code = w_op(w_op(w_number(w_get(code, 0), -9223372036854775807 - 1), 81), 13)
+        become fixes = fixes.push(code.byte_count()).push(label)
+      }
+      None => ()
+    }
+    become code = w_set(w_op(w_get(w_number(code, 0), 0), 125), 0)
+  }
+  fn divide(remainder: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if remainder { 129 } else { 127 }), 0) }
+  fn shift(left: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if left { 134 } else { 136 }), 0) }
+  fn shift_by(left: Bool, n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), if left { 134 } else { 136 }), 0) }
+  fn truth(condition: Int) {
+    become code = w_set(w_op(w_flag(code, must(compared), condition, framed), 173), 0)
+    become compared = None
+  }
+  fn jump(label: Int) {
+    become code = w_op(code, 12)
+    become fixes = fixes.push(code.byte_count()).push(label)
+  }
+  fn jump_if(condition: Int, label: Int) {
+    become code = w_op(w_flag(code, must(compared), condition, framed), 13)
+    become fixes = fixes.push(code.byte_count()).push(label)
+    become compared = None
+  }
+  fn load_item(outside: Int, byte_wide: Bool) {
+    become code = w_op(w_op(w_load(w_place(w_get(code, 1), 0), 16), 90), 13)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    let index = if byte_wide { w_get(w_get(code, 0), 1) } else { w_op(w_number(w_get(w_get(code, 0), 1), 3), 134) }
+    let at = w_op(w_op(index, 124), 167)
+    become code = w_set(if byte_wide { uleb(at.push_bytes(49, 2), 32) } else { w_load(at, 32) }, 0)
+  }
+  fn load_service(reg: Int, name: Str) {
+    let start = w_small(code, 0).push_bytes(809, 2)
+    become refs = refs.push(Ref { at: start.byte_count(), to: ServiceKey(name), add: 0, width: -8 })
+    become code = w_set(start, reg)
+  }
+  fn store_service(name: Str, reg: Int) {
+    let start = w_get(w_small(code, 0), reg).push_bytes(823, 2)
+    become refs = refs.push(Ref { at: start.byte_count(), to: ServiceKey(name), add: 0, width: -8 })
+    become code = start
+  }
+
+  fn call_piece(to: Key) {
+    let start = w_op(w_registers(code, taken(names, to)), 16)
+    become refs = refs.push(Ref { at: start.byte_count(), to, add: 0, width: -6 })
+    become code = w_results(start)
+  }
+  fn jump_piece(to: Key) {
+    let start = w_op(w_registers(code, taken(names, to)), 16)
+    become refs = refs.push(Ref { at: start.byte_count(), to, add: 0, width: -6 })
+    become code = w_op(start, 15)
+  }
+  fn call_op(op: Int, n: Int) {
+    let count = if n > 8 { 8 } else { n }
+    let found = w_op(w_load(w_op(w_load(w_place(w_registers(code, count), 0), 0), 167), 8 * op), 167)
+    become code = w_results(found.push_bytes(17, 1).push_bytes(count, 1).push_bytes(0, 1))
+  }
+  fn call_system(_number: Int) { trap("WebAssembly has no system calls") }
+  fn call_library(name: Str) {
+    if name == "memory.grow" {
+      become code = w_set(w_op(w_place(code, 1).push_bytes(64, 2), 172), 0)
+    } else {
+      let types = host_types(name)
+      let start = for i in 0..types.size() with out = code { if types.byte(i) == 105 { w_place(out, i + 1) } else { w_get(out, i + 1) } }
+      become refs = refs.push(Ref { at: start.byte_count() + 1, to: LibraryKey(name), add: 0, width: -6 })
+      become code = w_answer(name, w_op(start, 16))
+    }
+  }
+  fn call_library_long(name: Str) {
+    let types = host_types(name)
+    let start = for i in 0..types.size() with out = code {
+      let word = w_load(w_place(out, 1), 8 * i)
+      if types.byte(i) == 105 { w_op(word, 167) } else { word }
+    }
+    become refs = refs.push(Ref { at: start.byte_count() + 1, to: LibraryKey(name), add: 0, width: -6 })
+    become code = w_answer(name, w_op(start, 16))
+  }
+  fn add_owner() {
+    // Only counts above zero change.
+    let asked = w_number(w_tee(w_load(w_place(code, 0), 0), w_spare()), 0).push_bytes(85, 1).push_bytes(16388, 2)
+    become code = w_op(w_store(w_op(w_number(w_get(w_place(asked, 0), w_spare()), 1), 124), 0), 11)
+  }
+  fn release_routine(free: Key) {
+    // Stops at nothing, and at a constant.
+    let nothing = w_get(code.push_bytes(16386, 2), 0).push_bytes(80, 1).push_bytes(13, 2)
+    let counted = w_number(w_tee(w_load(w_place(nothing, 0), 0), 1), 1)
+    let owned = w_get(counted.push_bytes(83, 1).push_bytes(13, 2), 1)
+    let last = w_op(w_get(w_op(w_number(owned, 1), 81).push_bytes(16388, 2), 0), 16)
+    become refs = refs.push(Ref { at: last.byte_count(), to: free, add: 0, width: -6 })
+    let fewer = w_op(w_number(w_get(w_place(last.push_bytes(2831, 2), 0), 1), 1), 125)
+    become code = w_op(w_get(w_get(w_op(w_store(fewer, 0), 11), 0), 0), 15)
+  }
+
+  fn finished() -> Piece {
+    let n = taken(names, own)
+    let head = empty_bytes().push_bytes(if own == EntryKey { entry_type() } else { n }, 1)
+    let start = if framed {
+      let typed = head.push_bytes(2, 1).push_bytes(9 - n, 1).push_bytes(126, 1).push_bytes(1, 1).push_bytes(127, 1)
+      w_op(w_small(w_tee(typed.push_bytes(35, 2), w_frame()), 8 * words), 107).push_bytes(36, 2)
+    } else {
+      uleb(head.push_bytes(1, 1), 9 - n + words).push_bytes(126, 1)
+    }
+    let done = shaped(start, code, labels, places, fixes, refs)
+    // Every path has left by now, and this tells the host so.
+    Piece { ..done, bytes: done.bytes.push_bytes(2816, 2) }
+  }
+}
+
+// ---- Blocks and loops ----
+
+// A jump forward leaves a block that ends at its label, and one back repeats a loop that starts there. Every block opens at
+// the start of the innermost loop around it. `open` lists what is open: twice the label, and one more for a loop.
+struct Shaping { bytes: Bytes, refs: List<Ref>, open: List<Int>, from: Int, ref: Int }
+
+fn shaped(start: Bytes, code: Bytes, labels: List<Int>, places: List<Int>, fixes: List<Int>, refs: List<Ref>) -> Piece {
+  let unknown = for _ in labels with out = [] { out.push(-1) }
+  let count = fixes.len() / 2
+  let firsts = for k in 0..count with out = unknown {
+    let l = fixes[2 * k + 1]
+    if labels[l] >= fixes[2 * k] && out[l] < 0 { out.set(l, fixes[2 * k]) } else { out }
+  }
+  let backs = for k in 0..count with out = unknown {
+    let l = fixes[2 * k + 1]
+    if labels[l] < fixes[2 * k] { out.set(l, fixes[2 * k]) } else { out }
+  }
+  let loops = for l in places with out = [] { if backs[l] < 0 { out } else { out.push(l) } }
+  let owners = for l in places with out = unknown {
+    if firsts[l] < 0 {
+      out
+    } else {
+      let at = labels[l]
+      let owner = for o in loops with best = -1 {
+        if labels[o] <= at && at < backs[o] && o != l {
+          if firsts[l] < labels[o] { trap("a jump into a loop") }
+          o
+        } else {
+          best
+        }
+      }
+      out.set(l, owner)
+    }
+  }
+  let empty = Shaping { bytes: start, refs: [], open: [], from: 0, ref: 0 }
+  let begun = blocks_opened(empty, -1, places, firsts, owners)
+  let last = for k in 0..count with s = (Walking { shaping: begun, place: 0 }) {
+    let at = fixes[2 * k]
+    let l = fixes[2 * k + 1]
+    let before = placed_until(s, at, labels, places, firsts, backs, owners, code, refs)
+    let there = copied_until(before.shaping, code, refs, at)
+    let is_back = labels[l] < at
+    let depth = depth_of(there.open, if is_back { 2 * l + 1 } else { 2 * l }, 0)
+    let jumped = Shaping { ..there, bytes: uleb(there.bytes, depth) }
+    Walking { ..before, shaping: if is_back && backs[l] == at { block_ended(jumped, 2 * l + 1) } else { jumped } }
+  }
+  let rest = placed_until(last, code.byte_count() + 1, labels, places, firsts, backs, owners, code, refs)
+  let whole = copied_until(rest.shaping, code, refs, code.byte_count())
+  if whole.open != [] { trap("a block without an end") }
+  Piece { bytes: whole.bytes, refs: whole.refs }
+}
+struct Walking { shaping: Shaping, place: Int }
+
+// Opens the blocks of one loop, or with -1 of the function. The one that ends last is outermost.
+fn blocks_opened(s: Shaping, owner: Int, places: List<Int>, firsts: List<Int>, owners: List<Int>) -> Shaping {
+  let last = places.len() - 1
+  for i in 0..places.len() with s = s {
+    let l = places[last - i]
+    if firsts[l] >= 0 && owners[l] == owner {
+      Shaping { ..s, bytes: s.bytes.push_bytes(16386, 2), open: s.open.push(2 * l) }
+    } else {
+      s
+    }
+  }
+}
+
+fn block_ended(s: Shaping, what: Int) -> Shaping {
+  let n = s.open.len()
+  if n == 0 || s.open[n - 1] != what { trap("blocks that cross") }
+  Shaping { ..s, bytes: s.bytes.push_bytes(11, 1), open: for i in 0..n - 1 with out = [] { out.push(s.open[i]) } }
+}
+
+// How many blocks and loops a jump leaves on its way out.
+fn depth_of(open: List<Int>, what: Int, n: Int) -> Int {
+  if n == open.len() { trap("a jump to nowhere") }
+  if open[open.len() - 1 - n] == what { n } else { depth_of(open, what, n + 1) }
+}
+
+// The code up to `at`. References before that move with it.
+fn copied_until(s: Shaping, code: Bytes, refs: List<Ref>, at: Int) -> Shaping {
+  let moved = s.bytes.byte_count() - s.from
+  let next = refs_until(refs, s.ref, at)
+  let all = for i in s.ref..next with out = s.refs { out.push(Ref { ..refs[i], at: refs[i].at + moved }) }
+  Shaping { ..s, bytes: s.bytes.push_all(code.copy_bytes(s.from, at)), refs: all, from: at, ref: next }
+}
+fn refs_until(refs: List<Ref>, i: Int, at: Int) -> Int {
+  if i < refs.len() && refs[i].at <= at { refs_until(refs, i + 1, at) } else { i }
+}
+
+// Closes and opens what the labels before `end` ask for.
+fn placed_until(
+  w: Walking, end: Int, labels: List<Int>, places: List<Int>, firsts: List<Int>, backs: List<Int>, owners: List<Int>, code: Bytes, refs: List<Ref>,
+) -> Walking {
+  if w.place == places.len() || labels[places[w.place]] >= end {
+    w
+  } else {
+    let l = places[w.place]
+    let there = if firsts[l] >= 0 || backs[l] >= 0 { copied_until(w.shaping, code, refs, labels[l]) } else { w.shaping }
+    let out = if firsts[l] >= 0 { block_ended(there, 2 * l) } else { there }
+    let inside = if backs[l] >= 0 {
+      blocks_opened(Shaping { ..out, bytes: out.bytes.push_bytes(16387, 2), open: out.open.push(2 * l + 1) }, l, places, firsts, owners)
+    } else {
+      out
+    }
+    placed_until(Walking { shaping: inside, place: w.place + 1 }, end, labels, places, firsts, backs, owners, code, refs)
+  }
+}
+
+// ---- The file ----
+
+struct Numbering { functions: List<Int>, addresses: List<Int>, imports: List<Int>, code: Int, end: Int }
+
+fn is_import(x: Placed) -> Bool { !x.at.is_code && x.count == 1 && x.data.byte_at(x.refs + 8) == 24 }
+fn import_name(x: Placed) -> Str { x.data.copy_text(x.code + 8, x.code + 8 + name_size(x.data, x.code + 8, 0)) }
+fn name_size(b: Bytes, at: Int, n: Int) -> Int { if b.byte_at(at + n) == 0 { n } else { name_size(b, at, n + 1) } }
+
+fn target_of(x: Placed, targets: Bytes, r: Int) -> Int {
+  targets.number_at(x.at.targets + 8 * shift_right(x.data.number_at(x.refs + 16 * r, 8), 32), 8)
+}
+fn width_of(x: Placed, r: Int) -> Int { x.data.byte_at(x.refs + 16 * r + 8) - 8 }
+
+// Imported functions have the first numbers. A function whose address is taken gets a place in a table, from 1 on.
+fn numbering(all: List<Placed>) -> Numbering {
+  let imports = for i in 0..all.len() with out = [] { if is_import(all[i]) { out.push(i) } else { out } }
+  let none = for _ in all with out = [] { out.push(0) }
+  let named = for k in 0..imports.len() with out = none { out.set(imports[k], k) }
+  let start = Numbering { functions: named, addresses: none, imports, code: 0, end: wasm_globals() + globals_size() }
+  let placed = for i in 0..all.len() with n = start {
+    if all[i].at.is_code {
+      Numbering { ..n, functions: n.functions.set(i, imports.len() + n.code), code: n.code + 1 }
+    } else if is_import(all[i]) {
+      n
+    } else {
+      Numbering { ..n, addresses: n.addresses.set(i, n.end), end: n.end + all[i].size }
+    }
+  }
+  placed
+}
+
+// The functions in the table, by piece.
+fn table_of(all: List<Placed>, targets: Bytes) -> List<Int> {
+  let found: Map<Int, Bool> = for x in all with found = map() {
+    for r in 0..x.count with found = found {
+      let to = target_of(x, targets, r)
+      let width = width_of(x, r)
+      if to >= 0 && (width == 8 || width == -7) && all[to].at.is_code { found.put(to, true) } else { found }
+    }
+  }
+  found.keys()
+}
+
+// The bytes of a piece with its references filled in.
+fn wasm_piece(x: Placed, targets: Bytes, n: Numbering) -> Bytes {
+  let done = for r in 0..x.count with s = (Filling { bytes: empty_bytes(), from: 0 }) {
+    let at = x.data.number_at(x.refs + 16 * r, 4)
+    let width = width_of(x, r)
+    let add = shift_right(x.data.number_at(x.refs + 16 * r + 8, 8), 8) - 1099511627776
+    let id = target_of(x, targets, r)
+    let before = s.bytes.push_all(x.data.copy_bytes(x.code + s.from, x.code + at))
+    if width == -6 {
+      Filling { bytes: uleb(before, n.functions[id]), from: at }
+    } else if width == -8 {
+      Filling { bytes: uleb(before, wasm_globals() + 1024 + 8 * (-2 - id)), from: at }
+    } else {
+      let to = add + (if id >= 0 { n.addresses[id] } else { x.line * 1024 })
+      if width == 8 { Filling { bytes: before.push_bytes(to, 8), from: at + 8 } } else { Filling { bytes: sleb(before, to), from: at } }
+    }
+  }
+  done.bytes.push_all(x.data.copy_bytes(x.code + done.from, x.code + x.size))
+}
+struct Filling { bytes: Bytes, from: Int }
+
+fn wasm_section(b: Bytes, id: Int, count: Int, items: Bytes) -> Bytes {
+  if count == 0 {
+    b
+  } else {
+    let body = uleb(empty_bytes(), count).push_all(items)
+    uleb(b.push_bytes(id, 1), body.byte_count()).push_all(body)
+  }
+}
+fn wasm_name(b: Bytes, s: Str) -> Bytes { uleb(b, s.size()).push_text(s) }
+
+fn wasm_file(all: List<Placed>, targets: Bytes) -> Bytes {
+  let table = table_of(all, targets)
+  let first = numbering(all)
+  let n = Numbering { ..first, addresses: for k in 0..table.len() with out = first.addresses { out.set(table[k], k + 1) } }
+  // Functions of 0 to 8 numbers that return two, the entry, then one type for each import.
+  let own = for k in 0..9 with b = empty_bytes() {
+    let taking = for _ in 0..k with b = b.push_bytes(96, 1).push_bytes(k, 1) { b.push_bytes(126, 1) }
+    taking.push_bytes(8289794, 3)
+  }
+  let types = for i in n.imports with b = own.push_bytes(96, 3) {
+    let name = import_name(all[i])
+    let letters = host_types(name)
+    let taking = for k in 0..letters.size() with b = b.push_bytes(96, 1).push_bytes(letters.size(), 1) {
+      b.push_bytes(if letters.byte(k) == 105 { 127 } else { 126 }, 1)
+    }
+    if name == "proc_exit" { taking.push_bytes(0, 1) } else { taking.push_bytes(32513, 2) }
+  }
+  let imports = for k in 0..n.imports.len() with b = empty_bytes() {
+    uleb(b.wasm_name("wasi_snapshot_preview1").wasm_name(import_name(all[n.imports[k]])).push_bytes(0, 1), 10 + k)
+  }
+  let start = Filed { types: empty_bytes(), code: empty_bytes(), data: empty_bytes(), entry: 0 }
+  let made = for i in 0..all.len() with s = start {
+    let x = all[i]
+    if x.at.is_code {
+      let bytes = wasm_piece(x, targets, n)
+      let kind = bytes.byte_at(0)
+      let size = bytes.byte_count() - 1
+      let code = uleb(s.code, size).push_all(bytes.copy_bytes(1, size + 1))
+      Filed { ..s, types: s.types.push_bytes(kind, 1), code, entry: if kind == entry_type() { n.functions[i] } else { s.entry } }
+    } else if is_import(x) {
+      s
+    } else {
+      Filed { ..s, data: s.data.push_all(wasm_piece(x, targets, n)) }
+    }
+  }
+  let elements = for i in table with b = empty_bytes().push_bytes(184631552, 4).uleb(table.len()) { uleb(b, n.functions[i]) }
+  let head = empty_bytes().push_bytes(1836278016, 4).push_bytes(1, 4)
+  let typed = wasm_section(wasm_section(head, 1, 10 + n.imports.len(), types), 2, n.imports.len(), imports)
+  let tabled = wasm_section(wasm_section(typed, 3, n.code, made.types), 4, 1, uleb(empty_bytes().push_bytes(112, 2), table.len() + 1))
+  let pages = uleb(empty_bytes().push_bytes(0, 1), (n.end + 65535) / 65536)
+  let stack = sleb(empty_bytes().push_bytes(4260223, 3), wasm_stack_end()).push_bytes(11, 1)
+  let exports = uleb(empty_bytes().wasm_name("memory").push_bytes(2, 2).wasm_name("_start").push_bytes(0, 1), made.entry)
+  let public = wasm_section(wasm_section(wasm_section(tabled, 5, 1, pages), 6, 1, stack), 7, 2, exports)
+  let coded = wasm_section(wasm_section(public, 9, if table == [] { 0 } else { 1 }, elements), 10, n.code, made.code)
+  let data = uleb(sleb(empty_bytes().push_bytes(16640, 2), wasm_globals() + globals_size()).push_bytes(11, 1), made.data.byte_count())
+  wasm_section(coded, 11, 1, data.push_all(made.data))
+}
+struct Filed { types: Bytes, code: Bytes, data: Bytes, entry: Int }

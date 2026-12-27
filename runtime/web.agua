@@ -1,0 +1,185 @@
+// What the runtime asks of the host, in a program for WebAssembly. As in macos.agua, there is a function here for each system
+// call of Linux that the rest of the runtime uses, by its number on x86-64. They go through WASI, whose addresses and sizes
+// have 32 bits. Paths count from the folder that the host opened first.
+
+// Whether a product does not fit. The processor does not say.
+fn rt_product_overflows(a: Int, b: Int) -> Bool {
+  // Two factors of 32 bits always fit.
+  if bit_or(rt_shr(a + 2147483648, 32), rt_shr(b + 2147483648, 32)) == 0 || a == 0 || b == 0 {
+    false
+  } else if a == -1 || b == -1 {
+    a * b == -9223372036854775807 - 1
+  } else {
+    a * b / b != a
+  }
+}
+
+fn rt_half(at: Int) -> Int { bit_and(rt_load(at), 4294967295) }
+// A mistake, as Linux returns it.
+fn rt_web_mistake(code: Int) -> Int {
+  0 - (if code == 44 { 2 }
+    else if code == 2 || code == 63 || code == 76 { 13 }
+    else if code == 20 { 17 }
+    else if code == 54 { 20 }
+    else if code == 31 { 21 }
+    else if code == 55 { 39 }
+    else if code == 8 { 9 }
+    else { 1000 + code })
+}
+
+// The same block that Linux gives a program: how many arguments, their addresses, 0, the addresses of the variables, 0.
+fn rt_web_start() {
+  let sizes = rt_alloc(16)
+  let _ = rt_library("args_sizes_get", sizes, sizes + 4, 0, 0, 0, 0)
+  let _ = rt_library("environ_sizes_get", sizes + 8, sizes + 12, 0, 0, 0, 0)
+  let args = rt_half(sizes)
+  let variables = rt_half(sizes + 8)
+  let lists = rt_alloc((args + variables) * 4 + 8)
+  let _ = rt_library("args_get", lists, rt_alloc(rt_half(sizes + 4) + 1), 0, 0, 0, 0)
+  let _ = rt_library("environ_get", lists + args * 4, rt_alloc(rt_half(sizes + 12) + 1), 0, 0, 0, 0)
+  let block = rt_alloc((args + variables) * 8 + 24)
+  rt_store(block, args)
+  for i in 0..args { rt_store(block + 8 + i * 8, rt_half(lists + i * 4)) }
+  rt_store(block + 8 + args * 8, 0)
+  for i in 0..variables { rt_store(block + 16 + (args + i) * 8, rt_half(lists + (args + i) * 4)) }
+  rt_store(block + 16 + (args + variables) * 8, 0)
+  rt_store(rt_global(1), block)
+}
+
+// mmap, which only gives new memory. It comes in pages of 64 KiB.
+fn rt_web_9(_at: Int, n: Int) -> Int {
+  let before = rt_library("memory.grow", (n + 65535) / 65536, 0, 0, 0, 0, 0)
+  if before < 0 { -12 } else { before * 65536 }
+}
+fn rt_web_11() -> Int { 0 }
+fn rt_web_25() -> Int { -38 }
+
+// read and write
+fn rt_web_0(f: Int, at: Int, n: Int) -> Int {
+  let part = rt_web_part(at, n)
+  rt_web_moved(part, rt_library("fd_read", f, part, 1, part + 8, 0, 0))
+}
+fn rt_web_1(f: Int, at: Int, n: Int) -> Int {
+  let part = rt_web_part(at, n)
+  rt_web_moved(part, rt_library("fd_write", f, part, 1, part + 8, 0, 0))
+}
+fn rt_web_part(at: Int, n: Int) -> Int {
+  let part = rt_alloc(16)
+  rt_store(part, at + rt_shl(n, 32))
+  rt_store(part + 8, 0)
+  part
+}
+fn rt_web_moved(part: Int, code: Int) -> Int {
+  let n = rt_half(part + 8)
+  rt_give_back(part, 16)
+  if code == 0 { n } else { rt_web_mistake(code) }
+}
+fn rt_web_done(code: Int) -> Int { if code == 0 { 0 } else { rt_web_mistake(code) } }
+fn rt_web_3(f: Int) -> Int { rt_web_done(rt_library("fd_close", f, 0, 0, 0, 0, 0)) }
+fn rt_web_8(f: Int, by: Int, from: Int) -> Int {
+  let place = rt_alloc(8)
+  let code = rt_library("fd_seek", f, by, from, place, 0, 0)
+  let at = rt_load(place)
+  rt_give_back(place, 8)
+  if code == 0 { at } else { rt_web_mistake(code) }
+}
+// ioctl, which only asks whether the output is a terminal
+fn rt_web_16() -> Int { -25 }
+
+// openat, mkdirat, unlinkat, renameat and fchmodat
+fn rt_web_path(path: Int) -> Int { if rt_load_byte(path) == 47 { rt_web_path(path + 1) } else { path } }
+fn rt_web_257(_folder: Int, full: Int, flags: Int) -> Int {
+  let path = rt_web_path(full)
+  let args = rt_alloc(80)
+  let out = rt_alloc(8)
+  rt_store(out, 0)
+  let writes = bit_and(flags, 3) != 0
+  rt_store(args, 3)
+  rt_store(args + 8, 1)
+  rt_store(args + 16, path)
+  rt_store(args + 24, rt_c_size(path, 0))
+  rt_store(args + 32, bit_and(rt_shr(flags, 6), 1) + bit_and(rt_shr(flags, 9), 1) * 8)
+  // Read, seek and look; with writing, also that and changing the size.
+  rt_store(args + 40, if writes { 4194404 } else { 2097190 + 16384 })
+  rt_store(args + 48, 0)
+  rt_store(args + 56, 0)
+  rt_store(args + 64, out)
+  let code = rt_library_long("path_open", args)
+  let f = rt_half(out)
+  rt_give_back(args, 80)
+  rt_give_back(out, 8)
+  if code == 0 { f } else { rt_web_mistake(code) }
+}
+fn rt_web_258(_folder: Int, path: Int) -> Int {
+  let own = rt_web_path(path)
+  rt_web_done(rt_library("path_create_directory", 3, own, rt_c_size(own, 0), 0, 0, 0))
+}
+fn rt_web_263(_folder: Int, path: Int, flags: Int) -> Int {
+  let own = rt_web_path(path)
+  let n = rt_c_size(own, 0)
+  rt_web_done(if flags == 0 {
+    rt_library("path_unlink_file", 3, own, n, 0, 0, 0)
+  } else {
+    rt_library("path_remove_directory", 3, own, n, 0, 0, 0)
+  })
+}
+fn rt_web_264(_from: Int, old: Int, _to: Int, new: Int) -> Int {
+  let a = rt_web_path(old)
+  let b = rt_web_path(new)
+  rt_web_done(rt_library("path_rename", 3, a, rt_c_size(a, 0), 3, b, rt_c_size(b, 0)))
+}
+fn rt_web_268() -> Int { 0 }
+// getdents64. WASI wants to know where to go on, which each entry says, so scratch word 124 keeps that. Its entries become
+// those of Linux, which are shorter.
+fn rt_web_217(f: Int, buffer: Int, n: Int) -> Int {
+  let used = rt_alloc(8)
+  rt_store(used, 0)
+  let from = rt_alloc(n)
+  let code = rt_library("fd_readdir", f, from, n, rt_load(rt_global(124)), used, 0)
+  let size = rt_half(used)
+  let end = if code == 0 { rt_web_entries(from, from + size, buffer) } else { buffer }
+  rt_give_back(used, 8)
+  rt_give_back(from, n)
+  if code == 0 { end - buffer } else { rt_web_mistake(code) }
+}
+// An entry has the place of the next one, a number, the size of its name and its kind, in 24 bytes, then the name. The last
+// one may be cut off.
+fn rt_web_entries(at: Int, end: Int, to: Int) -> Int {
+  let n = if at + 24 <= end { rt_half(at + 16) } else { 0 }
+  if at + 24 > end || at + 24 + n > end {
+    to
+  } else {
+    rt_store(rt_global(124), rt_load(at))
+    let size = n + 20
+    rt_store_byte(to + 16, size)
+    rt_store_byte(to + 17, rt_shr(size, 8))
+    rt_copy(to + 19, at + 24, n)
+    rt_store_byte(to + 19 + n, 0)
+    rt_web_entries(at + 24 + n, end, to + size)
+  }
+}
+// readlinkat, and what needs processes
+fn rt_web_267() -> Int { -38 }
+fn rt_web_61() -> Int { -38 }
+fn rt_web_62() -> Int { -38 }
+fn rt_web_247() -> Int { -38 }
+
+// nanosleep and clock_gettime
+fn rt_web_35(time: Int) -> Int {
+  let wait = rt_alloc(96)
+  for i in 0..12 { rt_store(wait + i * 8, 0) }
+  rt_store(wait + 16, 1)
+  rt_store(wait + 24, rt_load(time) * 1000000000 + rt_load(time + 8))
+  let code = rt_library("poll_oneoff", wait, wait + 48, 1, wait + 88, 0, 0)
+  rt_give_back(wait, 96)
+  rt_web_done(code)
+}
+fn rt_web_228(clock: Int, time: Int) -> Int {
+  let code = rt_library("clock_time_get", clock, 1000, time, 0, 0, 0)
+  let now = rt_load(time)
+  rt_store(time, now / 1000000000)
+  rt_store(time + 8, now % 1000000000)
+  rt_web_done(code)
+}
+fn rt_web_318(at: Int, n: Int) -> Int { rt_web_done(rt_library("random_get", at, n, 0, 0, 0, 0)) }
+fn rt_web_231(code: Int) -> Int { rt_library("proc_exit", code, 0, 0, 0, 0, 0) }

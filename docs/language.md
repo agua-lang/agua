@@ -176,6 +176,30 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 }
 ```
 
+## Servers
+
+A server is a program with `respond` instead of `main`. It is a function like any other, so tests call it and
+`agua test` searches its contracts, without a network.
+
+```rust
+fn respond(request: Request) -> Response {
+  if request.path == "/" {
+    Response { status: 200, headers: [Header { name: "content-type", value: "text/plain" }], body: "hello" }
+  } else {
+    Response { status: 404, headers: [], body: "" }
+  }
+}
+```
+
+A `Request` has a `method`, `path`, `query`, `headers` and `body`. The `path` is as the browser sent it, so special
+characters are still encoded. A `Response` has a `status` from 200 to 599, `headers` and a `body`. A `Header` has a `name`
+and a `value` on one line each.
+
+`agua build FILE --worker -o FOLDER` writes a Cloudflare Worker, which `npx wrangler deploy` in that folder puts online. Each
+request runs on its own with fresh memory. What `respond` prints with `Console` goes to the Worker's log. A trap goes there
+too, and the visitor gets status 500. `Clock.now_ms` works, but there are no files and no other programs. A server cannot
+reach other servers or a database yet. [`site`](../site) is an example.
+
 ## Built-in functions
 
 | On | Functions |

@@ -1,0 +1,54 @@
+// Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker.
+
+struct Page { title: Str, body: Str }
+
+fn respond(request: Request) -> Response {
+  if request.method != "GET" && request.method != "HEAD" {
+    Response { status: 405, headers: [Header { name: "allow", value: "GET, HEAD" }], body: "" }
+  } else if request.path == "/style.css" {
+    Response { status: 200, headers: [Header { name: "content-type", value: "text/css; charset=utf-8" }], body: embed "style.css" }
+  } else {
+    match page(request.path) {
+      Some(found) => shown(200, found)
+      None => shown(404, Page { title: "Not found", body: "<h1>Not found</h1>\n<p>There is no page at <code>${escaped(request.path)}</code>.</p>" })
+    }
+  }
+}
+
+fn page(path: Str) -> Option<Page> {
+  if path == "/" {
+    Some(Page { title: "Agua", body: embed "home.html" })
+  } else if path == "/gotas" {
+    Some(Page { title: "Gotas", body: embed "gotas.html" })
+  } else {
+    None
+  }
+}
+
+fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
+  let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
+  let html = (embed "layout.html").split("{title}").join(title).split("{body}").join(p.body)
+  Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }], body: html }
+}
+
+// Text that a browser shows as it is.
+fn escaped(text: Str) -> Str
+  ensures !result.chars().contains("<") && !result.chars().contains("\"")
+{
+  text.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split("\"").join("&quot;")
+}
+
+fn asked(path: Str) -> Request { Request { method: "GET", path, query: "", headers: [], body: "" } }
+
+test "pages" {
+  assert respond(asked("/")).status == 200
+  assert respond(asked("/gotas")).status == 200
+  assert respond(asked("/nothing")).status == 404
+  assert respond(Request { ..asked("/"), method: "POST" }).status == 405
+}
+
+test "every path gets an answer that cannot carry a script" (path: Str) {
+  let answer = respond(asked("/x<script>${path}"))
+  assert answer.status == 404
+  assert answer.body.find_text("<script>", 0) == None
+}

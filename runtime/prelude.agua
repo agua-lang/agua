@@ -5,6 +5,12 @@ enum Map<K, V> {} // implemented in runtime.c
 enum Bytes {}
 enum FileError { NotFound(Str), Denied(Str), Other(Str) }
 
+// What a server gets and gives. `query` is what follows the `?` of an address.
+struct Header { name: Str, value: Str }
+  where name.find_text("\n", 0) == None && value.find_text("\n", 0) == None
+struct Request { method: Str, path: Str, query: Str, headers: List<Header>, body: Str }
+struct Response { status: Int, headers: List<Header>, body: Str } where status >= 200 && status <= 599
+
 service Console {
   fn print(line: Str)
   fn print_error(line: Str)

@@ -302,6 +302,13 @@ struct Fresh {
   last: Map<Int, Bool>,
 }
 
+fn provides_layers(e: TExpr) -> Bool {
+  match e.kind {
+    KProvide(_, _, _) => true
+    _ => for c in children(e) with found = false { found || provides_layers(c) }
+  }
+}
+
 // Places in the code count from the line of `at`.
 fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool) needs Machine {
   let by = zip_types(f.sig.tparams, targs)
@@ -310,7 +317,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
     let top = Machine.new_label()
-    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) })
+    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) }, provides_layers(f.body))
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
@@ -355,7 +362,7 @@ fn receive(inputs: List<TInput>, first: Int, owned: Bool) needs Gen, Machine {
 fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: List<TExpr>, at: Int, vars: List<Option<Ty>>) needs Machine {
   let g = generator(w, by, None, at, false, vars)
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
-    Machine.open_frame(Some(raw("rt_overflow")))
+    Machine.open_frame(Some(raw("rt_overflow")), false)
     receive(inputs, 0, false)
     for i in 0..conds.len() {
       let next = Machine.new_label()
@@ -381,7 +388,7 @@ fn write_where(w: Whole, t: Ty) needs Machine {
       let inv = must(decl.invariant)
       let g = generator(w, by, None, inv.cond.span.start, false, inv.vars)
       provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
-        Machine.open_frame(Some(raw("rt_overflow")))
+        Machine.open_frame(Some(raw("rt_overflow")), false)
         for i in 0..fields.len() {
           let slot = Gen.new_slot()
           Machine.load_at(1, 0, 24 + 8 * i)
@@ -450,7 +457,7 @@ fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machin
   let types = types_of(f.sig.params)
   let g = generator(w, map(), None, f.sig.span.start, false, f.vars)
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
-    Machine.open_frame(None)
+    Machine.open_frame(None, false)
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
     if asking {
@@ -498,7 +505,7 @@ fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machin
 fn write_test_case(w: Whole, t: TTest) needs Machine {
   let g = Fresh { ..generator(w, map(), None, t.span.start, false, t.vars), last: last_uses_in(t.body, map()) }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
-    Machine.open_frame(Some(raw("rt_overflow")))
+    Machine.open_frame(Some(raw("rt_overflow")), provides_layers(t.body))
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
     for i in 0..t.params.len() {
@@ -592,6 +599,7 @@ fn write_entry(w: Whole) needs Machine {
   // Main threads get 8 MiB of stack.
   Machine.enter_program(fixed_globals(w), 6291456)
   if w.target == "windows-x64" { Machine.call_piece(raw("rt_windows_start")) }
+  if w.target == "wasm" && sig.uses.contains("Process") { Machine.call_piece(raw("rt_web_start")) }
   if w.live {
     // Where the program is, where it says what its entries lead to, and what finds functions of the system for later images.
     if w.target == "macos-arm64" {
@@ -762,7 +770,13 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
 fn item_start(w: Whole, name: Str) -> Int { extent(must(w.items.lookup(name))).start }
 
 fn code_piece(w: Whole, key: Key, typed: Outcome) -> Piece {
-  if w.target.ends_with("arm64") {
+  if w.target == "wasm" {
+    let none = Copied { end: -1, to: 0, from: 0 }
+    provide Wasm(w.names, key, empty_bytes(), [], [], [], [], false, 0, None, none) {
+      write_code(w, key, typed)
+      Machine.finished()
+    }
+  } else if w.target.ends_with("arm64") {
     provide Arm64(empty_bytes(), [], [], [], 0, Start) {
       write_code(w, key, typed)
       Machine.finished()
@@ -846,7 +860,9 @@ fn origin_of(w: Whole, key: Key) -> Int {
 
 // Lays the pieces out one after the other and fills in their references.
 fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
-  if target == "macos-arm64" {
+  if target == "wasm" {
+    wasm_file(all, targets)
+  } else if target == "macos-arm64" {
     let data_at = paged(mac_head() + code_size(all))
     let at = places_at(all, data_at, mac_head())
     let out = filled(all, targets, at, at)
