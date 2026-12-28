@@ -1,0 +1,7 @@
+// Edits a list in place.
+fn cross(xs: List<Int>, i: Int, step: Int) -> List<Int> { if i >= xs.len() { xs } else { cross(xs.set(i, 0), i + step, step) } }
+fn main() needs Console {
+  let start = for i in 0..4000000 with xs = [] { xs.push(1) }
+  let done = for i in 2..2000 with xs = start { if xs[i] == 1 { cross(xs, i * i, i) } else { xs } }
+  Console.print("${for x in done with s = 0 { s + x }}")
+}

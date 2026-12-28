@@ -1,0 +1,5 @@
+// A loop that reads a list.
+fn main() needs Console {
+  let xs = for i in 0..1000000 with xs = [] { xs.push(i) }
+  Console.print("${for r in 0..300 with s = 0 { for x in xs with s = s { bit_xor(s, x) + r } }}")
+}

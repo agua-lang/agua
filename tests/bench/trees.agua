@@ -1,0 +1,5 @@
+// Makes many small values and drops them again.
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+fn tree(n: Int) -> Tree { if n == 0 { Leaf } else { Node(tree(n - 1), n, tree(n - 1)) } }
+fn sum(t: Tree) -> Int { match t { Leaf => 0, Node(a, n, b) => sum(a) + n + sum(b) } }
+fn main() needs Console { Console.print("${for i in 0..60 with s = 0 { s + sum(tree(18)) }}") }

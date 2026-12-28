@@ -76,6 +76,8 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
 - To check ARM64 code on x86-64, install `qemu-user`, build with `--target linux-arm64` and run `qemu-aarch64 PROGRAM`.
   `tests/run.agua` runs `tests/phone.agua` in an iPhone simulator if one has started, and as an Android program on ARM64 Linux.
   The compiler built that way must produce the same bytes as the x86-64 one.
+- `build/agua run tests/bench.agua build/agua` compares the speed of programs with what clang makes of them. Run it before and after a
+  change to the runtime or to the code that Agua writes.
 - `tests/cross.agua` checks that a machine builds the same programs for every target as another one, without other tools, and runs
   those from there. CI does that between Linux, macOS and Windows. Wine is not enough for Windows: it allows calls with a stack
   that is not aligned to 16 bytes.

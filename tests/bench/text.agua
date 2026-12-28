@@ -1,0 +1,8 @@
+// Reads a text byte by byte.
+fn hash(s: Str, i: Int, h: Int) -> Int {
+  if i == s.size() { h } else { hash(s, i + 1, bit_and(bit_xor(h, s.byte(i)) * 16777619, 4294967295)) }
+}
+fn main() needs Console {
+  let s = for i in 0..200000 with s = "" { s ++ "hello" }
+  Console.print("${for r in 0..100 with h = 7 { hash(s, 0, h) }}")
+}

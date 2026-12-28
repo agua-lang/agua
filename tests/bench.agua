@@ -1,0 +1,72 @@
+// How fast programs are that Agua compiles itself, next to the same ones through clang.
+//
+//   agua run tests/bench.agua AGUA
+//
+// Each time is the shortest of 5 runs, in milliseconds. `--optimize` can go once no program takes more than 1.5 times as long as
+// with clang. This only fails if the two disagree on what a program prints, since times differ from machine to machine.
+
+fn main() needs Clock, Console, Files, Process fails FileError {
+  let agua = Process.args().get(0).or("build/agua")
+  let folder = Process.temp_dir()
+  Console.print("${Process.platform()}\n${row("", "agua", "clang", "times")}")
+  let names = ["calls", "list", "sieve", "text", "words", "numbers", "trees"]
+  let failed = for name in names with failed = 0 {
+    failed + compare(name, build(agua, "tests/bench/${name}.agua", folder)?, "exec \"\$0\" >\"\$1\"", folder)?
+  }
+  // Agua builds itself on all cores, and what clang made of it on one. Only Linux can keep both on one.
+  let compiler = if Process.platform().starts_with("linux") {
+    compare("agua", build(agua, "compiler", folder)?, "AGUA_CACHE= exec taskset -c 0 \"\$0\" build compiler -o \"\$1\"", folder)?
+  } else {
+    0
+  }
+  let _ = Process.run(["rm", "-r", folder])
+  Process.exit(if failed + compiler == 0 { 0 } else { 1 })
+}
+
+// The program that Agua makes, and the one that clang makes.
+struct Both { ours: Str, theirs: Str, ok: Bool }
+
+fn build(agua: Str, path: Str, folder: Str) -> Both needs Process fails FileError {
+  let ours = "${folder}/ours"
+  let theirs = "${folder}/theirs"
+  let ok = Process.run([agua, "build", path, "-o", ours]) == 0 && Process.run([agua, "build", path, "-o", theirs, "--optimize"]) == 0
+  Both { ours, theirs, ok }
+}
+
+fn compare(name: Str, both: Both, command: Str, folder: Str) -> Int needs Clock, Console, Files, Process fails FileError {
+  let ours = if both.ok { best(command, both.ours, "${folder}/a", 5) } else { None }
+  let theirs = if both.ok { best(command, both.theirs, "${folder}/b", 5) } else { None }
+  match ours {
+    Some(a) => match theirs {
+      Some(b) => {
+        let same = Files.read_bytes("${folder}/a")? == Files.read_bytes("${folder}/b")?
+        let hundredths = a * 100 / (if b == 0 { 1 } else { b })
+        let times = "${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10}"
+        Console.print(row(name, "${a}", "${b}", if same { times } else { "they disagree" }))
+        if same { 0 } else { 1 }
+      }
+      None => broken(name)
+    }
+    None => broken(name)
+  }
+}
+
+fn broken(name: Str) -> Int needs Console {
+  Console.print(row(name, "", "", "does not build or run"))
+  1
+}
+
+fn best(command: Str, program: Str, out: Str, runs: Int) -> Option<Int> needs Clock, Process {
+  for _ in 0..runs with least = Some(1000000) {
+    let start = Clock.now_ms()
+    let status = Process.run(["sh", "-c", command, program, out])
+    let time = Clock.now_ms() - start
+    match least {
+      Some(n) => if status != 0 { None } else if time < n { Some(time) } else { least }
+      None => None
+    }
+  }
+}
+
+fn row(name: Str, ours: Str, theirs: Str, times: Str) -> Str { "${wide(name, 10)}${wide(ours, 8)}${wide(theirs, 8)}${times}" }
+fn wide(text: Str, width: Int) -> Str { for _ in text.size()..width with out = text { out ++ " " } }

@@ -1,0 +1,8 @@
+// Counts numbers in a map.
+fn main() needs Console {
+  let m = for i in 0..3000000 with m = map() {
+    let k = i * 7919 % 50000
+    m.put(k, m.lookup(k).or(0) + 1)
+  }
+  Console.print("${m.keys().len()} ${m.lookup(4242)}")
+}
