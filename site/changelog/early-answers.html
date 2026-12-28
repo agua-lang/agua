@@ -1,0 +1,8 @@
+<p>Many functions that call themselves start with a simple case, such as <code>if n &lt; 2 { n } else { .. }</code>. Agua now answers it before it sets up anything for the rest of the function, so such a call takes 3 instructions on ARM64 where it took 17. You only have to build your programs again.</p>
+<p>These are the best times for a program that makes 331 million recursive calls, with 0.11.5 and now:</p>
+<ul>
+<li>Linux on ARM64: 1.52 times as long as the same program through clang before, 0.98 times now.</li>
+<li>Linux on x86-64: 279 ms before, 268 ms now.</li>
+</ul>
+<h2>What does not work yet</h2>
+<p>This works for functions whose arguments are all numbers or <code>Bool</code>s, and whose first case compares one of them with a number between -4095 and 4095. Programs for WebAssembly, programs under <code>agua dev</code> and searches by <code>agua test</code> work as before.</p>

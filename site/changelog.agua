@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "early-answers", title: "Faster recursive calls on ARM64", date: "2026-12-28", version: "0.11.6",
+      summary: "Functions that call themselves answer their simplest case at once, which takes a third off recursive calls on ARM64.",
+      body: embed "changelog/early-answers.html",
+    },
+    Update {
       slug: "short-texts", title: "Short texts without memory", date: "2026-12-28", version: "0.11.5",
       summary: "Counting short texts in a map and reading a text byte by byte take half the time.",
       body: embed "changelog/short-texts.html",
