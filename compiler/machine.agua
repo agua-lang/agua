@@ -2,7 +2,9 @@
 // and the linker fills those places in, so a piece does not depend on where anything ends up. `Machine` is what the code generator needs from a processor; a layer implements it for one.
 //
 // Registers have numbers from 0 to 7. Arguments arrive in them in order. A result is in 0, and 1 says whether it is a
-// failure. Nothing keeps its register across a call; what must survive is in a slot of the function's frame.
+// failure. None of them keeps its value across a call; what must survive is in a slot of the function's frame. The slots that
+// a function uses most have a register of their own instead, which every function leaves as it was. So a function is
+// written twice: `homes` says which slots these are, and the second time the layer starts with them.
 
 enum Op { OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpCompare }
 enum Operand { Num(Int), InSlot(Int), Second } // a number, a slot or register 1
@@ -44,6 +46,53 @@ fn holder(last: Last, at: Int, slot: Int) -> Int {
   match last {
     Holds(end, s, reg) => if end == at && s == slot { reg } else { -1 }
     _ => -1
+  }
+}
+
+// A slot and its register, by the processor's own number. The caller expects the value of a `kept` one to survive.
+struct Home { slot: Int, reg: Int, kept: Bool }
+
+// The register of a slot, or -1.
+fn home_at(homes: List<Home>, slot: Int) -> Int { for h in homes with found = -1 { if h.slot == slot { h.reg } else { found } } }
+
+// Notes that the code at `at` reads or writes a slot in memory.
+fn touch(all: List<Int>, slot: Int, at: Int) -> List<Int> { all.push(shift_left(slot, 32) + at) }
+
+// The code from `start` to `end` runs again and again.
+struct Again { label: Int, start: Int, end: Int }
+
+// The slots that are worth a register. One in `kept` costs a store and a load in every call, so only slots that are used
+// more often than that get one. Those in `free` cost nothing, but calls change them. Code in a loop counts 8 times, and
+// code after `left`, where the function first returns, is for what rarely happens. Jumps are at `fixes`, as in the layers below.
+fn best_homes(touched: List<Int>, labels: List<Int>, fixes: List<Int>, left: Int, free: List<Int>, kept: List<Int>) -> List<Home> {
+  let loops = for i in 0..fixes.len() / 2 with out = [] {
+    let at = fixes[2 * i]
+    let label = fixes[2 * i + 1]
+    if labels[label] > at { out } else { with_loop(out, Again { label, start: labels[label], end: at }) }
+  }
+  let uses = for t in touched with uses = [] {
+    let at = bit_and(t, 4294967295)
+    let slot = shift_right(t, 32)
+    let times = for l in loops with n = 1 { if at >= l.start && at < l.end && n < 512 { n * 8 } else { n } }
+    let long = for _ in uses.len()..slot + 1 with uses = uses { uses.push(0) }
+    if at > left && times == 1 { long } else { long.set(slot, long[slot] + times) }
+  }
+  most_used(uses, free, kept, [])
+}
+// Every jump back to one label belongs to the same loop.
+fn with_loop(all: List<Again>, l: Again) -> List<Again> {
+  let known = for k in 0..all.len() with known = -1 { if all[k].label == l.label { k } else { known } }
+  if known < 0 { all.push(l) } else { all.set(known, l) }
+}
+fn most_used(uses: List<Int>, free: List<Int>, kept: List<Int>, found: List<Home>) -> List<Home> {
+  let best = for i in 0..uses.len() with best = 0 { if uses[i] > uses[best] { i } else { best } }
+  let n = found.len()
+  let is_free = n < free.len()
+  if uses.len() == 0 || uses[best] < (if is_free { 2 } else { 5 }) || n == free.len() + kept.len() {
+    found
+  } else {
+    let home = Home { slot: best, reg: if is_free { free[n] } else { kept[n - free.len()] }, kept: !is_free }
+    most_used(uses.set(best, 0), free, kept, found.push(home))
   }
 }
 
@@ -134,6 +183,8 @@ service Machine {
   fn add_owner()
   // The routine that takes an owner from the value in register 0, if there is one, and jumps to `free` at the last.
   fn release_routine(free: Key)
+  // The slots that should have a register, the most used first.
+  fn homes() -> List<Home>
   fn finished() -> Piece
 }
 
@@ -184,14 +235,22 @@ fn x_number(code: Bytes, reg: Int, n: Int) -> Bytes {
 
 fn x_slot(slot: Int) -> Int { -8 * (slot + 1) }
 
-fn x_apply(code: Bytes, op: Op, by: Operand) -> Bytes {
+// Puts back what the registers of slots held before this function, which it kept in the frame.
+fn x_restored(code: Bytes, homes: List<Home>) -> Bytes {
+  for h in homes with out = code { if h.kept { x_mem(out, 139, 1, h.reg, 5, x_slot(h.slot)) } else { out } }
+}
+
+fn x_apply(code: Bytes, op: Op, by: Operand, homes: List<Home>) -> Bytes {
   // The number in the group of immediate instructions, and the opcode that takes a register or memory.
   let group = match op { OpAdd => 0, OpOr => 1, OpAnd => 4, OpSub => 5, OpXor => 6, OpCompare => 7, OpMul => 0 }
   let full = if op == OpMul { 44815 } else { group * 8 + 3 }
   let width = if op == OpMul { 2 } else { 1 }
   match by {
     Second => x_regs(code, full, width, 0, 1)
-    InSlot(slot) => x_mem(code, full, width, 0, 5, x_slot(slot))
+    InSlot(slot) => {
+      let home = home_at(homes, slot)
+      if home < 0 { x_mem(code, full, width, 0, 5, x_slot(slot)) } else { x_regs(code, full, width, 0, home) }
+    }
     Num(n) => {
       if !fits(n, 32) {
         x_regs(x_number(code, 11, n), full, width, 0, 11)
@@ -209,8 +268,12 @@ fn x_apply(code: Bytes, op: Op, by: Operand) -> Bytes {
 }
 
 // `fixes` holds the places of jumps and the labels they go to, one word each. With `moves`, the code works at any address,
-// which makes it longer.
-layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
+// which makes it longer. `touched` has the uses of slots in memory, unless `fixed` says that they have to stay there, and `left`
+// is where the function first returns. `calls` says that it calls others, and `arrived` is the last register with an argument.
+layer X64(
+  moves: Bool, homes: List<Home>, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last,
+  touched: List<Int>, fixed: Bool, left: Int, calls: Bool, arrived: Int,
+) for Machine {
   fn new_label() -> Int {
     become labels = labels.push(-1)
     labels.len() - 1
@@ -231,7 +294,8 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
-  fn open_frame(overflow: Option<Key>, _provides: Bool) {
+  fn open_frame(overflow: Option<Key>, provides: Bool) {
+    become fixed = provides
     // This jumps before anything is on the stack, so that it looks like a call. Windows wants rsp to be a multiple of 16.
     match overflow {
       Some(label) => {
@@ -244,6 +308,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = code.push_bytes(3850979413, 4).push_bytes(15499592, 3)
     become frame = code.byte_count()
     become code = code.push_bytes(0, 4)
+    for h in homes { if h.kept { become code = x_mem(code, 137, 1, h.reg, 5, x_slot(h.slot)) } }
   }
   fn count_step(stop: Key) {
     // dec qword [r15 + ..]; js ..
@@ -251,9 +316,13 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: stop, add: 0, width: 0 })
   }
   fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
-  fn leave_frame() { become code = code.push_bytes(50121, 2) }
+  fn leave_frame() {
+    if left < 0 { become left = code.byte_count() }
+    become code = x_restored(code, homes).push_bytes(50121, 2)
+  }
   fn leave_to(to: Key) {
-    become code = code.push_bytes(59849, 2).push_bytes(0, 4)
+    become calls = true
+    become code = x_restored(code, homes).push_bytes(59849, 2).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
 
@@ -274,7 +343,11 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
   fn copy(to: Int, from: Int) { become code = x_regs(code, 139, 1, x_reg(to), x_reg(from)) }
   fn load_slot(reg: Int, slot: Int) {
     let from = holder(last, code.byte_count(), slot)
-    if from < 0 {
+    let home = home_at(homes, slot)
+    if from < 0 && home >= 0 {
+      become code = x_regs(code, 139, 1, x_reg(reg), home)
+    } else if from < 0 {
+      become touched = touch(touched, slot, code.byte_count())
       become code = x_mem(code, 139, 1, x_reg(reg), 5, x_slot(slot))
     } else if from != reg {
       become code = x_regs(code, 139, 1, x_reg(reg), x_reg(from))
@@ -282,10 +355,21 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become last = Holds(code.byte_count(), slot, reg)
   }
   fn store_slot(slot: Int, reg: Int) {
-    become code = x_mem(code, 137, 1, x_reg(reg), 5, x_slot(slot))
+    if reg > arrived { become arrived = reg }
+    let home = home_at(homes, slot)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    become code = if home < 0 {
+      x_mem(code, 137, 1, x_reg(reg), 5, x_slot(slot))
+    } else {
+      x_regs(code, 139, 1, home, x_reg(reg))
+    }
     become last = Holds(code.byte_count(), slot, reg)
   }
-  fn clear_slot(slot: Int) { become code = x_mem(code, 131, 1, 4, 5, x_slot(slot)).push_bytes(0, 1) }
+  fn clear_slot(slot: Int) {
+    let home = home_at(homes, slot)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    become code = if home < 0 { x_mem(code, 131, 1, 4, 5, x_slot(slot)).push_bytes(0, 1) } else { x_number(code, home, 0) }
+  }
   fn slot_address(reg: Int, slot: Int) { become code = x_mem(code, 141, 1, x_reg(reg), 5, x_slot(slot)) }
   fn load_extra(reg: Int, i: Int) { become code = x_mem(code, 139, 1, x_reg(reg), 5, 16 + 8 * i) }
   fn store_extra(i: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 4, 8 * i) }
@@ -301,18 +385,34 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
   fn load_byte(offset: Int) { become code = x_mem(code, 46607, 2, 0, 0, offset) }
   fn store_byte(offset: Int) { become code = x_mem(code, 136, 1, 1, 0, offset) }
   // lock xadd [rax], rcx; mov rax, rcx
-  fn claim() { become code = code.push_bytes(37598742768, 5).push_bytes(13142344, 3) }
-  // push rbp; mov [rcx], rsp; call rax; pop rbp
-  fn call_guarded() { become code = code.push_bytes(26406967031973973, 7) }
+  fn claim() {
+    become calls = true
+    become code = code.push_bytes(37598742768, 5).push_bytes(13142344, 3)
+  }
+  // Giving up skips the ends of functions, so this keeps the registers of slots itself.
+  // push rbx; push r12; push r13; push r14; push rbp; mov [rcx], rsp; call rax; pop rbp; pop r14; pop r13; pop r12; pop rbx
+  fn call_guarded() {
+    become calls = true
+    let kept = code.push_bytes(83, 1).push_bytes(21569, 2).push_bytes(21825, 2).push_bytes(22081, 2)
+    let called = kept.push_bytes(26406967031973973, 7)
+    become code = called.push_bytes(24129, 2).push_bytes(23873, 2).push_bytes(23617, 2).push_bytes(91, 1)
+  }
   // xchg rax, rcx; call rcx
-  fn call_at() { become code = code.push_bytes(3523187016, 4) }
+  fn call_at() {
+    become calls = true
+    become code = code.push_bytes(3523187016, 4)
+  }
   fn call_far() { trap("x86-64 calls no functions of Apple") }
   fn call_wide() { trap("x86-64 calls no functions of Apple") }
   // mov rsp, [rax]; sub rsp, 8; xor eax, eax; ret
   fn give_up() { become code = code.push_bytes(2511848408648520, 7).push_bytes(12828721, 3) }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {
-    become code = x_apply(code, op, by)
+    match by {
+      InSlot(slot) => { become touched = touch(touched, slot, code.byte_count()) }
+      _ => ()
+    }
+    become code = x_apply(code, op, by, homes)
     match overflow {
       Some(label) => {
         become code = code.push_bytes(32783, 2).push_bytes(0, 4)
@@ -371,6 +471,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
   }
 
   fn call_piece(to: Key) {
+    become calls = true
     become code = code.push_bytes(232, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
@@ -379,6 +480,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
   fn call_op(op: Int, _n: Int) {
+    become calls = true
     // mov r11, [rax]; call [r11 + ..]
     let started = x_mem(code, 139, 1, 11, 0, 0).push_bytes(65, 1).push_bytes(255, 1)
     become code = if op < 16 {
@@ -388,12 +490,14 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     }
   }
   fn call_system(number: Int) {
+    become calls = true
     // The kernel wants the number in rax and the arguments in rdi, rsi, rdx, r10, r8 and r9.
     become code = x_regs(code, 139, 1, 10, 7)
     become code = x_regs(code, 139, 1, 7, 1)
     become code = x_regs(code, 135, 1, 2, 6).push_bytes(1295, 2)
   }
   fn call_library(name: Str) {
+    become calls = true
     // Windows wants the first four in rcx, rdx, r8 and r9, and the others above 32 bytes that the function may use.
     let saved = x_mem(x_mem(code.push_bytes(820806472, 4), 137, 1, 8, 4, 32), 137, 1, 9, 4, 40)
     become code = x_regs(x_regs(saved, 139, 1, 8, 6), 139, 1, 9, 7).push_bytes(5631, 2).push_bytes(0, 4)
@@ -401,6 +505,7 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = code.push_bytes(818185032, 4)
   }
   fn call_library_long(name: Str) {
+    become calls = true
     // sub rsp, 80; mov r11, rcx
     let start = x_regs(code.push_bytes(1357677384, 4), 139, 1, 11, 1)
     let rest = for i in 4..10 with b = start { x_mem(x_mem(b, 139, 1, 0, 11, 8 * i), 137, 1, 0, 4, 8 * i) }
@@ -421,6 +526,11 @@ layer X64(moves: Bool, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: L
     become code = code.push_bytes(589640, 3).push_bytes(195, 1)
   }
 
+  fn homes() -> List<Home> {
+    // r8, r9 and r10, then rbx, r12, r13 and r14.
+    let free = if calls { [] } else { for i in 5..8 with free = [] { if i > arrived { free.push(x_reg(i)) } else { free } } }
+    if fixed { [] } else { best_homes(touched, labels, fixes, left, free, [3, 12, 13, 14]) }
+  }
   fn finished() -> Piece { x_shortened(code, labels, fixes, refs, frame) }
 }
 
@@ -596,7 +706,17 @@ fn a_merge(code: Bytes, at: Int, bits: Int) -> Bytes {
   code.set_bytes(at, bit_or(old, bits), 4)
 }
 
-layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last) for Machine {
+fn a_restored(code: Bytes, homes: List<Home>) -> Bytes {
+  for h in homes with out = code { if h.kept { a_mem(out, true, h.reg, 29, -8 * (h.slot + 1)) } else { out } }
+}
+
+// Where a function goes from this label when the stack is used up.
+struct Full { label: Int, to: Key }
+
+layer Arm64(
+  homes: List<Home>, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last,
+  touched: List<Int>, fixed: Bool, left: Int, calls: Bool, arrived: Int, full: Option<Full>,
+) for Machine {
   fn new_label() -> Int {
     become labels = labels.push(-1)
     labels.len() - 1
@@ -616,20 +736,25 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
-  fn open_frame(overflow: Option<Key>, _provides: Bool) {
+  fn open_frame(overflow: Option<Key>, provides: Bool) {
+    become fixed = provides
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..
     become code = a_word(a_word(code, 2847898621), 2432697341)
     become frame = code.byte_count()
     become code = a_word(code, 0)
     match overflow {
-      Some(label) => {
-        // ldr x16, [x28]; cmp sp, x16; b.hs +8; b ..
-        become code = a_word(a_word(a_mem(code, true, 16, 28, 0), 3945817087), 1409286210)
-        become refs = refs.push(Ref { at: code.byte_count(), to: label, add: 0, width: -1 })
-        become code = a_word(code, 335544320)
+      Some(to) => {
+        // ldr x16, [x28]; cmp sp, x16; b.lo ..
+        become code = a_word(a_mem(code, true, 16, 28, 0), 3945817087)
+        // A jump with a condition does not reach far, so it goes to one at the end of the function.
+        become full = Some(Full { label: labels.len(), to })
+        become fixes = fixes.push(code.byte_count()).push(labels.len())
+        become labels = labels.push(-1)
+        become code = a_word(code, 1409286147)
       }
       None => ()
     }
+    for h in homes { if h.kept { become code = a_mem(code, false, h.reg, 29, -8 * (h.slot + 1)) } }
   }
   fn count_step(stop: Key) {
     // ldr x16, [x28, ..]; subs x16, x16, 1; str x16, [x28, ..]; b.pl +8; b ..
@@ -644,11 +769,23 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     // The instruction takes 12 bits, or 12 bits times 4096.
     let bits = if size < 4096 { size } else { (size + 4095) / 4096 + 4096 }
     become code = code.set_bytes(frame, 3506439167 + bits * 1024, 4)
+    match full {
+      Some(f) => {
+        become labels = labels.set(f.label, code.byte_count())
+        become refs = refs.push(Ref { at: code.byte_count(), to: f.to, add: 0, width: -1 })
+        become code = a_word(code, 335544320)
+      }
+      None => ()
+    }
   }
   // mov sp, x29; ldp x29, x30, [sp], 16; ret
-  fn leave_frame() { become code = a_word(a_word(a_word(code, 2432697279), 2831252477), 3596551104) }
+  fn leave_frame() {
+    if left < 0 { become left = code.byte_count() }
+    become code = a_word(a_word(a_word(a_restored(code, homes), 2432697279), 2831252477), 3596551104)
+  }
   fn leave_to(to: Key) {
-    become code = a_word(a_word(code, 2432697279), 2831252477)
+    become calls = true
+    become code = a_word(a_word(a_restored(code, homes), 2432697279), 2831252477)
     become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
     become code = a_word(code, 335544320)
   }
@@ -667,7 +804,11 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
   fn copy(to: Int, from: Int) { become code = a_regs(code, 2852126720, to, 31, from) }
   fn load_slot(reg: Int, slot: Int) {
     let from = holder(last, code.byte_count(), slot)
-    if from < 0 {
+    let home = home_at(homes, slot)
+    if from < 0 && home >= 0 {
+      become code = a_regs(code, 2852126720, reg, 31, home)
+    } else if from < 0 {
+      become touched = touch(touched, slot, code.byte_count())
       become code = a_mem(code, true, reg, 29, -8 * (slot + 1))
     } else if from != reg {
       become code = a_regs(code, 2852126720, reg, 31, from)
@@ -675,10 +816,21 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become last = Holds(code.byte_count(), slot, reg)
   }
   fn store_slot(slot: Int, reg: Int) {
-    become code = a_mem(code, false, reg, 29, -8 * (slot + 1))
+    if reg > arrived { become arrived = reg }
+    let home = home_at(homes, slot)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    become code = if home < 0 {
+      a_mem(code, false, reg, 29, -8 * (slot + 1))
+    } else {
+      a_regs(code, 2852126720, home, 31, reg)
+    }
     become last = Holds(code.byte_count(), slot, reg)
   }
-  fn clear_slot(slot: Int) { become code = a_mem(code, false, 31, 29, -8 * (slot + 1)) }
+  fn clear_slot(slot: Int) {
+    let home = home_at(homes, slot)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    become code = if home < 0 { a_mem(code, false, 31, 29, -8 * (slot + 1)) } else { a_number(code, home, 0) }
+  }
   fn slot_address(reg: Int, slot: Int) { become code = a_add(code, reg, 29, -8 * (slot + 1)) }
   fn load_extra(reg: Int, i: Int) { become code = a_mem(code, true, reg, 29, 16 + 8 * i) }
   fn store_extra(i: Int, reg: Int) { become code = a_mem(code, false, reg, 31, 8 * i) }
@@ -698,23 +850,34 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(code, 956301313 + (if direct { offset } else { 0 }) * 1024)
   }
   fn claim() {
+    become calls = true
     // again: ldaxr x9, [x0]; add x10, x9, x1; stlxr w11, x10, [x0]; cbnz w11, again; mov x0, x9
     let added = a_word(a_word(code, 3361733641), 2332098858)
     become code = a_word(a_word(a_word(added, 3356228618), 905969579), 2852717536)
   }
   fn call_guarded() {
+    become calls = true
+    // Giving up skips the ends of functions, so this keeps the registers of slots itself, at sp to sp + 80.
     // adr x9, end; stp x29, x9, [sp, -16]!; mov x10, sp; str x10, [x1]; blr x0; end: ldp x29, x9, [sp], 16
-    let kept = a_word(a_word(a_word(code, 268435625), 2847877117), 2432697322)
-    become code = a_word(a_word(a_word(kept, 4177526826), 3594452992), 2831230973)
+    let room = a_add(code, 31, 31, -80)
+    let saved = for i in 0..9 with out = room { a_mem(out, false, 19 + i, 31, 8 * i) }
+    let kept = a_word(a_word(a_word(saved, 268435625), 2847877117), 2432697322)
+    let called = a_word(a_word(a_word(kept, 4177526826), 3594452992), 2831230973)
+    become code = a_add(for i in 0..9 with out = called { a_mem(out, true, 19 + i, 31, 8 * i) }, 31, 31, 80)
   }
   // mov x9, x0; mov x0, x1; blr x9
-  fn call_at() { become code = a_word(a_word(a_word(code, 2852127721), 2852193248), 3594453280) }
+  fn call_at() {
+    become calls = true
+    become code = a_word(a_word(a_word(code, 2852127721), 2852193248), 3594453280)
+  }
   fn call_far() {
+    become calls = true
     // mov x16, x0; then the arguments from x0 on; blr x16
     let moved = for i in 0..6 with out = a_regs(code, 2852126720, 16, 31, 0) { a_regs(out, 2852126720, i, 31, i + 1) }
     become code = a_word(moved, 3594453504)
   }
   fn call_wide() {
+    become calls = true
     // mov x16, x0; str x1, [sp, -16]!; ldp d0, d1, [x1, 48]; ldp d2, d3, [x1, 64]; ldp x2, x3, [x1, 16]; ldp x4, x5, [x1, 32]
     // ldp x0, x1, [x1]; blr x16; ldr x1, [sp], 16; stp d0, d1, [x1, 48]; stp d2, d3, [x1, 64]
     let before = [2852127728, 4162785249, 1833108512, 1833176098, 2839612450, 2839680036, 2839544864]
@@ -732,10 +895,14 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
       Num(n) => (op == OpAdd || op == OpSub || op == OpCompare) && n > -4096 && n < 4096
       _ => false
     }
-    let other = if by == Second { 1 } else { 17 }
+    let home = match by { InSlot(slot) => home_at(homes, slot), _ => -1 }
+    let other = if by == Second { 1 } else if home >= 0 { home } else { 17 }
     match by {
       Num(n) => if !small { become code = a_number(code, 17, n) }
-      InSlot(slot) => { become code = a_mem(code, true, 17, 29, -8 * (slot + 1)) }
+      InSlot(slot) => if home < 0 {
+        become touched = touch(touched, slot, code.byte_count())
+        become code = a_mem(code, true, 17, 29, -8 * (slot + 1))
+      }
       Second => ()
     }
     match op {
@@ -822,6 +989,7 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
   }
 
   fn call_piece(to: Key) {
+    become calls = true
     become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
     become code = a_word(code, 2483027968)
   }
@@ -830,14 +998,17 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(code, 335544320)
   }
   fn call_op(op: Int, _n: Int) {
+    become calls = true
     become code = a_word(a_mem(a_mem(code, true, 16, 0, 0), true, 16, 16, 8 * op), 3594453504)
   }
   fn call_system(number: Int) {
+    become calls = true
     // The kernel wants the number in x8 and the arguments from x0 on.
     let moved = for i in 0..6 with out = a_number(code, 8, a_system(number)) { a_regs(out, 2852126720, i, 31, i + 1) }
     become code = a_word(moved, 3556769793)
   }
   fn call_library(name: Str) {
+    become calls = true
     let moved = for i in 0..6 with out = code { a_regs(out, 2852126720, i, 31, i + 1) }
     // stp x2, x3, [sp, -16]!; adrp x16, ..; add x16, x16, ..; ldr x16, [x16]; blr x16; add sp, sp, 16
     let saved = a_word(moved, 2847870946)
@@ -859,6 +1030,10 @@ layer Arm64(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, f
     become code = a_word(a_mem(a_add(a_word(code, 335544320), 16, 16, -1), false, 16, 0, 0), 3596551104)
   }
 
+  fn homes() -> List<Home> {
+    let free = if calls { [] } else { [9, 10, 11, 12, 13, 14, 15] }
+    if fixed { [] } else { best_homes(touched, labels, fixes, left, free, [19, 20, 21, 22, 23, 24, 25, 26, 27]) }
+  }
   fn finished() -> Piece {
     let bytes = for i in 0..fixes.len() / 2 with out = code {
       let at = fixes[2 * i]

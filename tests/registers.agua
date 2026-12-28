@@ -1,0 +1,63 @@
+// Functions with more busy variables than any processor has registers for them, which call each other from loops and leave
+// in every way. What this prints is the same through clang.
+fn mix(a: Int, b: Int, times: Int) -> Int {
+  for i in 0..times with s = a {
+    let p = s % 1009 + i
+    let q = p * 3 - b
+    let r = q % 101 + p
+    let t = r * q % 997
+    for k in 0..3 with s = s % 100003 { s + p * k - q + r * t % 13 + i + a % 7 }
+  }
+}
+// Fails from inside a loop, with values that have owners.
+fn checked(n: Int, name: Str) -> Int fails Str {
+  for i in 0..n with s = 0 {
+    let part = "${name}${i}"
+    if s > 40 && i % 5 == 3 { fail "${part} at ${s}" }
+    s + part.size() + mix(s, i, 2) % 5
+  }
+}
+fn passes_on(n: Int, name: Str) -> Int fails Str {
+  let a = n * 3
+  let b = checked(n, name)?
+  for i in 0..4 with s = a { s + b * i + a }
+}
+// A loop by calling itself, which swaps its arguments.
+fn turn(a: Int, b: Int, c: Int, text: Str, left: Int) -> Str {
+  if left == 0 { "${a} ${b} ${c} ${text}" } else { turn(b, c + left, a, if left % 9 == 0 { text ++ "${b % 10}" } else { text }, left - 1) }
+}
+fn many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int) -> Int {
+  for n in 0..50 with s = 0 { (s * 3 + a * n + b - c * d + e * n - f + g * h - i + j * n + mix(n, s, 1)) % 1000003 }
+}
+fn tree(depth: Int, seed: Int) -> List<Int> {
+  if depth == 0 { [seed] } else { for i in 0..3 with all = [depth] { all ++ tree(depth - 1, seed * 3 + i) } }
+}
+
+service Counter {
+  fn add(n: Int) -> Int
+}
+layer Kept(total: Int, names: List<Str>) for Counter {
+  fn add(n: Int) -> Int {
+    for i in 0..n {
+      become total = total + mix(i, total, 2) % 11
+      if i % 4 == 0 { become names = names.push("${total}") }
+    }
+    total * 100 + names.len()
+  }
+}
+fn counted(n: Int) -> Int needs Counter { for i in 0..n with s = 0 { (s * 7 + Counter.add(i) + i) % 1000003 } }
+
+fn main() needs Console {
+  let a = 11
+  let b = 22
+  let words = ["one", "two", "three"]
+  let end = for i in 0..12 with sum = 5 {
+    let said = passes_on(i, words[i % 3]) catch { why => why.size() * 1000 + a }
+    let next = sum + said + mix(i, b, 5) + many(i, a, b, sum, 5, 6, 7, 8, said, i)
+    Console.print("${i} ${said} ${next} ${a} ${b} ${words[i % 3]} ${turn(i, a, b, "t", 30)}")
+    next % 10007
+  }
+  provide Kept(3, []) { Console.print("${counted(20)} ${counted(3)} ${end + b}") }
+  let all = tree(6, 1)
+  Console.print("${all.len()} ${for x in all with s = 0 { (s * 31 + x) % 1000003 }}")
+}

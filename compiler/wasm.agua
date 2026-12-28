@@ -374,6 +374,8 @@ layer Wasm(
     become code = w_op(w_get(w_get(w_op(w_store(fewer, 0), 11), 0), 0), 15)
   }
 
+  // The slots are variables of WebAssembly already.
+  fn homes() -> List<Home> { [] }
   fn finished() -> Piece {
     let n = taken(names, own)
     let head = empty_bytes().push_bytes(if own == EntryKey { entry_type() } else { n }, 1)
