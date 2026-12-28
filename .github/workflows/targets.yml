@@ -52,14 +52,17 @@ jobs:
       - shell: pwsh
         run: |
           [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-          foreach ($file in 'hello','cross','agua') {
-            foreach ($v in 6, 602, 603, 10) {
+          foreach ($file in 'hello') {
+            foreach ($v in 0..63) {
               $bytes = [IO.File]::ReadAllBytes("cross/$file-windows-arm64.exe")
-              foreach ($p in 128,136) {
-                if ($v -gt 100) { $bytes[$p+2] = $v % 100 } else { $bytes[$p] = $v }
-              }
+              if ($v -band 1) { $bytes[90]=14 }
+              if ($v -band 2) { $bytes[128]=10; $bytes[136]=10 }
+              if ($v -band 4) { $bytes[70]=2; $bytes[376]=0; $bytes[377]=0x40; $bytes[378]=2; $bytes[407]=0xc0 }
+              if ($v -band 8) { [array]::Clear($bytes,296,8) }
+              if ($v -band 16) { $bytes[112]=0; $bytes[114]=0; $bytes[115]=64; $bytes[116]=1 }
+              if ($v -band 32) { $bytes[159]=1; $bytes[158]=64 }
               [IO.File]::WriteAllBytes("$file$v.exe", $bytes)
-              try { & ".\$file$v.exe" version; Write-Host "$file $v status $LASTEXITCODE" } catch { Write-Host $_ }
+              try { & ".\$file$v.exe" version; Write-Host "$file $v status $LASTEXITCODE" } catch { Write-Host "rejected $v" }
             }
           }
           exit 0
