@@ -34,8 +34,10 @@ So the executables are the smallest here, but memory is not always. A Zig progra
 calls Linux itself is smaller still: 1.7 KB to print a line. Blood's executables also need the system's C library, and the
 others need nothing.
 
-Programs built natively run slower than clang's: on one core the compiler takes 1.2 times as long, and loops over lists or programs
-that mostly allocate take about 3 times as long. ARM64 has run on Linux under emulation and on an M5 Pro with macOS 27. We have not compared build
+`tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes between 0.7 and 1.1 times as long for
+calls, loops over a list, texts, trees, counting words and the compiler on one core, 1.3 times for editing a list and 1.4 times for
+counting numbers. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for most, 1.5 times for loops over a list, 1.6 times
+for counting numbers and 1.6 times for calls. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
@@ -53,7 +55,10 @@ It is done when the whole test suite passes on it, with [`agua dev`](#2-hot-relo
 
 Also next:
 
-- **Faster code**: values in registers instead of memory, and fewer changes to owner counts. Counting words shows the need.
+- **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: no memory for an `Option` that is taken apart at
+  once, one search for a `lookup` and the `put` after it, and small functions of the runtime written in place. Counting numbers in a map
+  shows the need: C written by hand for only that takes 12 times less time. Once no benchmark takes more than
+  1.5 times as long as with clang, `--optimize` goes.
 - **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
 
 ## Proofs

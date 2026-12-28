@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "faster-maps", title: "Loops and maps in half the time", date: "2026-12-28", version: "0.11.2",
+      summary: "Agua keeps the busiest variables in registers, and maps and small values take less time.",
+      body: embed "changelog/faster-maps.html",
+    },
+    Update {
       slug: "every-machine", title: "Build for every system from any machine", date: "2026-12-27", version: "0.11.1",
       summary: "Linux and macOS write the same programs for each target, without other tools. Programs for Windows have now run there too.",
       body: embed "changelog/every-machine.html",

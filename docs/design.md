@@ -35,8 +35,8 @@ that shows it.
 - **Contracts always run**, also in optimized builds. An expensive `ensures` slows the program down.
 - **`needs` is exact.** Declaring a service and not using it is an error.
 - **A failure has one type** per function. Combining errors takes an explicit `catch`.
-- **Agua writes machine code itself**, one function at a time and without optimizing across them. Builds are fast and
-  programs small, but they run slower than clang's. `agua build --optimize` still goes through C and clang.
+- **Agua writes machine code itself**, one function at a time and without optimizing across them. A function keeps its busiest variables in
+  registers. Builds are fast and programs small, and some run slower than clang's. `agua build --optimize` still goes through C and clang.
   For WebAssembly it runs `wasm-opt` on Agua's own code instead, which gave smaller and faster programs than clang did.
   It stays a choice: `parallel for` runs in order there, so a program that uses many cores can get slower.
 - **The native runtime is written in Agua**, in [`runtime/native.agua`](../runtime/native.agua), with a few functions that

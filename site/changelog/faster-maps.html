@@ -1,0 +1,10 @@
+<p>Programs that Agua compiles itself now keep their busiest variables in registers, and spend less time on maps, texts and small values. You only have to build them again.</p>
+<p>These are times on one Linux machine with an x86-64 processor, for the same programs with 0.11.1 and now:</p>
+<ul>
+<li>Making and counting 3 million short texts in a map: 522 ms before, 201 ms now.</li>
+<li>Counting 3 million numbers in a map: 176 ms before, 76 ms now.</li>
+<li>Reading a list of a million numbers 300 times: 226 ms before, 114 ms now.</li>
+<li>Making and dropping trees of small values: 368 ms before, 214 ms now.</li>
+</ul>
+<h2>What does not work yet</h2>
+<p>Recursive calls hardly got faster. On ARM64 with Linux, they and maps with numbers still take about 1.6 times as long as with <code>--optimize</code>, which uses clang.</p>
