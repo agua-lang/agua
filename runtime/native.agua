@@ -518,7 +518,7 @@ fn rt_order_from(a: Int, b: Int, i: Int) -> Int {
 
 fn rt_mix(h: Int, x: Int) -> Int {
   let m = bit_xor(h, x) * -7046029254386353131
-  bit_xor(m, rt_shr(m, 29))
+  bit_xor(m, rt_shr(m, 44))
 }
 
 fn rt_hash(v: Int, t: Int) -> Int {
@@ -977,7 +977,7 @@ fn rt_find(m: Int, key: Int) -> Int {
 // The same for a key that is a number or a `Bool`, which the compiler calls when it knows that.
 fn rt_find_word(m: Int, key: Int) -> Int {
   let x = bit_xor(key, 1) * -7046029254386353131
-  rt_probe_word(m, key, bit_xor(x, rt_shr(x, 29)))
+  rt_probe_word(m, key, bit_xor(x, rt_shr(x, 44)))
 }
 // Looks in the slots from `h` on, which counts on past their end.
 fn rt_probe_word(m: Int, key: Int, h: Int) -> Int {
