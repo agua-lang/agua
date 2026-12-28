@@ -9,7 +9,7 @@
 // Kinds: 0 Int, 1 Bool, 2 Unit, 3 Str, 4 List, 5 data, 6 Map, 7 Bytes.
 //
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
-// 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 121 and 122 waiting input, 123 and 124 scratch,
+// 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input.
 
@@ -963,6 +963,7 @@ fn rt_probe_word(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
   if n == 0 {
     0
   } else if rt_load(entries + n * 16) == key {
+    rt_store(rt_global(120), entries + n * 16)
     entries + n * 16
   } else {
     rt_probe_word(slots, entries, key, bit_and(i + 1, mask), mask)
@@ -973,6 +974,7 @@ fn rt_probe_text(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
   if n == 0 {
     0
   } else if rt_same_text(rt_load(entries + n * 16), key) {
+    rt_store(rt_global(120), entries + n * 16)
     entries + n * 16
   } else {
     rt_probe_text(slots, entries, key, bit_and(i + 1, mask), mask)
@@ -1020,10 +1022,19 @@ fn rt_map_room(m: Int) -> Int {
     big
   }
 }
+// Whether these are the same number or text. For other kinds it may say no when they are the same.
+fn rt_is_key(a: Int, b: Int, kind: Int) -> Bool { a == b || kind == 3 && rt_same_text(a, b) }
 fn rt_put(m: Int, key: Int, value: Int) -> Int {
   let out = if rt_load(m) == 1 && rt_load(m + 16) < rt_load(m + 24) { m } else { rt_map_room(m) }
   let t = rt_load(out + 8)
-  let found = rt_find(out, key)
+  // A `put` often follows a `lookup` of the same key, so the entry found last may be the one.
+  let last = rt_load(rt_global(120))
+  let entries = rt_load(out + 32)
+  let found = if last >= entries && last < entries + rt_load(out + 16) * 16 && rt_is_key(rt_load(last), key, rt_load(rt_load(t + 8))) {
+    last
+  } else {
+    rt_find(out, key)
+  }
   if found != 0 {
     let old = rt_load(found + 8)
     rt_store(found + 8, value)

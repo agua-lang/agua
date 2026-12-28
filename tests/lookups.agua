@@ -1,0 +1,75 @@
+// A `lookup` that is taken apart at once makes no `Option`, and a `put` first tries the entry that was found last. What this
+// prints is the same through clang, which does neither.
+enum Shape { Dot, Line(Int, Str), Both(Shape, List<Str>) }
+struct Box { items: Map<Str, List<Str>>, counts: Map<Int, Int> }
+
+fn say(n: Int) -> Str { "text number ${n}" }
+fn shape(m: Map<Str, Shape>, key: Str) -> Str {
+  match m.lookup(key) {
+    Some(Both(Line(n, s), more)) => "both ${n} ${s} ${more}"
+    Some(Line(3, s)) => "three ${s}"
+    Some(Line(n, _)) => "line ${n}"
+    None => "nothing at ${key}"
+    Some(other) => "other ${other}"
+  }
+}
+fn number(m: Map<Int, Int>, key: Int) -> Str {
+  match m.lookup(key) { Some(0) => "zero", Some(n) => if n == key { "same" } else { "${n}" }, _ => "none" }
+}
+fn known(m: Map<Str, Str>, key: Str) -> Bool { match m.lookup(key) { Some(_) => true, None => false } }
+// Leaves early while it holds what it found.
+fn strict(m: Map<Str, Str>, key: Str) -> Str fails Str {
+  let found = match m.lookup(key) {
+    Some(s) => if s.size() > 14 { fail "long ${s}" } else { s ++ "!" }
+    None => fail key
+  }
+  found ++ found
+}
+fn whole(m: Map<Str, Str>, key: Str) -> Str { match m.lookup(key) { Some(s) => s, all => "${all} ${all == None}" } }
+// Follows a chain by calling itself from an arm.
+fn follow(m: Map<Str, Str>, key: Str, path: Str) -> Str {
+  match m.lookup(key) { Some(next) => follow(m, next, path ++ "." ++ key), None => path ++ "|" ++ key }
+}
+// The last use of the map, the key and the default.
+fn last(m: Map<Str, Str>, key: Str, default: Str) -> Str { m.lookup(key).or(default) }
+fn aliased(m: Map<Str, List<Str>>, key: Str) -> List<Str> { m.lookup(key).or([]).push("more") }
+fn counted(b: Box, i: Int) -> Box {
+  let key = "k${i % 3}"
+  Box { items: b.items.put(key, b.items.lookup(key).or([]).push(say(i))), counts: b.counts.put(i % 5, b.counts.lookup(i % 5).or(-1) + i) }
+}
+fn once(round: Int) -> Str {
+  let dots = map().put("d", Dot).put("l", Line(3, say(round))).put("m", Line(round, "m")).put("b", Both(Line(round, say(1)), [say(2)])).put("c", Both(Dot, []))
+  let shapes = for k in ["d", "l", "m", "b", "c", "z"] with s = "" { s ++ shape(dots, k) ++ ";" }
+  let texts = for i in 0..20 with m = map() { m.put(say(i), say(i + 1)) }
+  let failed = for k in [say(1), say(12), "no"] with s = "" { s ++ (strict(texts, k) catch { why => "<${why}>" }) }
+  let lists = map().put("a", ["x"]).put("b", [])
+  let grown = aliased(lists, "a") ++ aliased(lists, "b") ++ aliased(lists, "c")
+  let box = for i in 0..30 with b = (Box { items: map(), counts: map() }) { counted(b, i + round) }
+  let ends = "${last(texts, say(3), say(99))} ${last(texts, say(77), say(99))} ${last(map(), "", "e")} ${whole(texts, say(4))} ${whole(texts, "?")}"
+  "${shapes} ${failed} ${grown} ${lists} ${box} ${ends} ${known(texts, say(0))} ${known(texts, "")} ${follow(texts, say(5), "")}"
+}
+// Two maps with the same keys in turn, copies that share entries, and maps that move while they grow.
+fn turns() -> Str {
+  let pair = for i in 0..2000 with p = [map(), map()] {
+    let one = p[0].put(i % 97, p[1].lookup(i % 89).or(i))
+    let two = p[1].put(i % 89, one.lookup(i % 97).or(0) + p[0].lookup(i % 7).or(1) % 10)
+    [one, two]
+  }
+  let base = for i in 0..50 with m = map() { m.put(say(i % 40), i) }
+  let copies = for i in 0..50 with s = 0 {
+    let seen = base.lookup(say(i)).or(-5)
+    let other = base.put(say(i), seen * 2)
+    s * 3 % 100003 + other.lookup(say(i)).or(0) + base.lookup(say(i)).or(7) + other.keys().len()
+  }
+  let growing = for i in 0..5000 with m = map() { m.put(i, m.lookup(i - 1).or(0) + i) }
+  "${pair[0]} ${pair[1]} ${copies} ${growing.lookup(4999)} ${growing.keys().len()}"
+}
+fn main() needs Console {
+  let m = map().put(0, 0).put(4, 4).put(-1, 9)
+  Console.print("${number(m, 0)} ${number(m, 4)} ${number(m, -1)} ${number(m, 7)} ${number(map(), 7)}")
+  Console.print(once(3))
+  Console.print("${for i in 0..2000 with s = 0 { (s * 31 + once(i % 9).size()) % 1000003 }}")
+  Console.print(turns())
+  let flags = map().put([1], true).put([2], false)
+  Console.print("${flags.lookup([1]).or(false)} ${flags.lookup([2]).or(true)} ${flags.lookup([3]).or(true)}")
+}

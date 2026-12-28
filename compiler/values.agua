@@ -236,6 +236,12 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       put_place(1, place_of(e.span))
       Machine.call_piece(raw("rt_trap"))
     }
+    KCall("or", _, args) => match looked_up_in(args[0]) {
+      Some(of) => found_or(of, args[1])
+      None => {
+        let _ = call(e, tail)
+      }
+    }
     KCall(_, _, _) => {
       let _ = call(e, tail)
     }
@@ -362,16 +368,21 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KMatch(subject, cases) => {
       let depth = Gen.depth()
       let count = Gen.held().len()
-      let seen = look(subject, true)
-      let slot = match seen {
-        Theirs(slot) => slot
-        Ours(slot, _) => slot
-        Cheap(plain) => {
-          load_easy(0, plain)
-          stash(TyInt)
+      match if binds_all(cases) { None } else { looked_up_in(subject) } {
+        Some(of) => match_found(cases, find_entry(of), tail)
+        None => {
+          let seen = look(subject, true)
+          let slot = match seen {
+            Theirs(slot) => slot
+            Ours(slot, _) => slot
+            Cheap(plain) => {
+              load_easy(0, plain)
+              stash(TyInt)
+            }
+          }
+          match_arms(cases, seen, slot, tail)
         }
       }
-      match_arms(cases, seen, slot, tail)
       Gen.set_held(first_holds(Gen.held(), count))
       Gen.set_depth(depth)
     }
@@ -1229,12 +1240,7 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
     // The checker proved the arms cover everything, so the last one needs no test.
     if i + 1 < cases.len() { test_pattern(cases[i].pat, slot, [], next) }
     let around = Gen.open_region()
-    for part in parts_of(cases[i].pat, [], []) {
-      load_path(slot, part.path)
-      let t = known_type(part.ty)
-      if is_boxed(t) { Machine.add_owner() }
-      Gen.set_var(part.id, stash(t))
-    }
+    bind_parts(cases[i].pat, slot)
     match subject {
       Ours(own, t) => if is_boxed(t) { discard(own, t) }
       _ => ()
@@ -1253,6 +1259,134 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
   match subject {
     Ours(own, t) => if is_boxed(t) { let _ = Gen.give(own) }
     _ => ()
+  }
+}
+
+// ---- Lookups ----
+
+// A `lookup` whose `Option` is taken apart at once needs none in memory: `entry` is a slot that is 0 if there was nothing,
+// and `value` one with what was found. A `value` with an owner is 0 too if there was nothing, which releasing it allows.
+struct InMap { entry: Int, value: Int, ty: Ty }
+
+// The map and the key, if this is a `lookup`.
+fn looked_up_in(e: TExpr) -> Option<List<TExpr>> {
+  match e.kind { KCall("lookup", _, args) => Some(args), _ => None }
+}
+
+// Whether some arm needs the `Option` itself.
+fn binds_all(cases: List<TArm>) -> Bool {
+  for c in cases with any = false { any || (match c.pat { PBind(_, _) => true, _ => false }) }
+}
+
+fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
+  let ty = match known_type(of[0].ty) {
+    TyNamed(_, types) => types[1]
+    _ => trap("only a map has entries")
+  }
+  let entry = Gen.new_slot()
+  let slot = Gen.new_slot()
+  let depth = Gen.depth()
+  let m = look(of[0], is_moveless(of[1]))
+  let key = look(of[1], true)
+  fetch(0, m)
+  fetch(1, key)
+  Machine.call_piece(raw("rt_find"))
+  Machine.store_slot(entry, 0)
+  let none = Machine.new_label()
+  Machine.apply(OpCompare, Num(0), None)
+  Machine.jump_if(if_equal(), none)
+  Machine.load_at(0, 0, 8)
+  if is_boxed(ty) { Machine.add_owner() }
+  Machine.place_label(none)
+  done_looking([m, key])
+  Machine.store_slot(slot, 0)
+  if is_boxed(ty) { Gen.hold(slot, None) }
+  Gen.set_depth(depth)
+  InMap { entry, value: slot, ty }
+}
+
+// Goes to the label if nothing was found, or if something was.
+fn if_found(f: InMap, wanted: Bool, label: Int) needs Machine {
+  Machine.load_slot(0, f.entry)
+  Machine.apply(OpCompare, Num(0), None)
+  Machine.jump_if(if wanted { if_unequal() } else { if_equal() }, label)
+}
+
+fn found_or(of: List<TExpr>, default: TExpr) needs Gen, Machine {
+  let depth = Gen.depth()
+  let f = find_entry(of)
+  // The default is evaluated in any case, as for every call.
+  let other = waiting(default)
+  let none = Machine.new_label()
+  let end = Machine.new_label()
+  if_found(f, false, none)
+  if other >= 0 && is_boxed(f.ty) {
+    Machine.load_slot(0, other)
+    Machine.call_piece(ReleaseKey)
+  }
+  Machine.load_slot(0, f.value)
+  Machine.jump(end)
+  Machine.place_label(none)
+  if other < 0 { load_easy(0, default) } else { Machine.load_slot(0, other) }
+  Machine.place_label(end)
+  // Both ways took the values out of their slots.
+  if is_boxed(f.ty) {
+    let _ = Gen.give(f.value)
+    if other >= 0 { let _ = Gen.give(other) }
+  }
+  Gen.set_depth(depth)
+}
+
+fn match_found(cases: List<TArm>, f: InMap, tail: Bool) needs Gen, Machine {
+  let end = Machine.new_label()
+  for i in 0..cases.len() {
+    let depth = Gen.depth()
+    let count = Gen.held().len()
+    let next = Machine.new_label()
+    let inner = match cases[i].pat { PVariant(_, _, args) => args.get(0), _ => None }
+    let any = cases[i].pat == PAny
+    if i + 1 < cases.len() && !any {
+      if_found(f, inner == None, next)
+      match inner {
+        Some(p) => test_pattern(p, f.value, [], next)
+        None => ()
+      }
+    }
+    let around = Gen.open_region()
+    match inner {
+      Some(PBind(id, _)) => if is_boxed(f.ty) {
+        take_slot(0, f.value, f.ty)
+        Gen.set_var(id, stash(f.ty))
+      } else {
+        Gen.set_var(id, f.value)
+      }
+      Some(p) => {
+        bind_parts(p, f.value)
+        if is_boxed(f.ty) { discard(f.value, f.ty) }
+      }
+      None => if any && is_boxed(f.ty) { discard(f.value, f.ty) }
+    }
+    value(cases[i].body, tail)
+    close_scope(count, known_type(cases[i].body.ty))
+    Gen.set_region(around)
+    Gen.set_depth(depth)
+    if i + 1 < cases.len() {
+      if known_type(cases[i].body.ty) != TyNever { Machine.jump(end) }
+      Machine.place_label(next)
+    }
+  }
+  Machine.place_label(end)
+  // Every arm released the value.
+  if is_boxed(f.ty) { let _ = Gen.give(f.value) }
+}
+
+// Puts the parts of the value in `slot` that a pattern names in slots of their own.
+fn bind_parts(p: TPat, slot: Int) needs Gen, Machine {
+  for part in parts_of(p, [], []) {
+    load_path(slot, part.path)
+    let t = known_type(part.ty)
+    if is_boxed(t) { Machine.add_owner() }
+    Gen.set_var(part.id, stash(t))
   }
 }
 
