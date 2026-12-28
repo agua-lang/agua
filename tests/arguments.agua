@@ -1,0 +1,32 @@
+// Arguments that are variables are read after the others, so a variable may be moved, kept or read by a neighbour. What this prints
+// is the same through clang.
+struct P { a: Str, b: List<Str> }
+service Log { fn note(a: Str, n: Int, b: Str) -> Str }
+layer Kept(all: List<Str>) for Log { fn note(a: Str, n: Int, b: Str) -> Str {
+  become all = all.push("${a}${n}${b}")
+  all.join("|")
+} }
+fn three(a: Str, b: Str, c: Str) -> Str { "${a},${b},${c}" }
+fn cut(s: Str, n: Int) -> Str { if n > s.size() { s } else { s.slice(0, n) } }
+fn grow(xs: List<Str>, n: Int, more: List<Str>) -> List<Str> { if n == 0 { xs ++ more } else { grow(xs, n - 1, xs.push("long text number ${n}")) } }
+fn swap(a: Str, b: Str, n: Int) -> Str { if n == 0 { a ++ "/" ++ b } else { swap(b, a, n - 1) } }
+fn mixed(a: Str, b: Str, n: Int, xs: List<Str>) -> Str { if n == 0 { "${a}${b}${xs}" } else { mixed(b, a ++ b.slice(0, 1), n - 1, xs.push(a)) } }
+fn asked(s: Str, n: Int) -> Int requires n <= s.size() { if n == 0 { s.size() } else { asked(s, n - s.slice(0, 1).size()) } }
+fn risky(s: Str, n: Int) -> Int fails Str { if n > 5 { fail s } else { s.size() + n } }
+fn both(s: Str, n: Int, t: Str) -> Str { "${s}${n}${t}" }
+fn tries(s: Str) -> Str fails Str { both(s, risky(s, s.size())?, s) }
+fn note_all(s: Str) -> Str needs Log { Log.note(s, Log.note(s, s.size(), s).size(), s) }
+fn hash(s: Str, i: Int, h: Int) -> Int { if i == s.size() { h } else { hash(s, i + 1, bit_and(h * 31 + s.byte(i), 65535)) } }
+fn put_len(m: Map<Str, Int>, k: Str) -> Map<Str, Int> { m.put(k, m.lookup(k).or(k.size()) + 1) }
+fn main() needs Console {
+  for w in ["ab", "a longer text than seven", "seven77", "eight888"] {
+    let s = w ++ "!"
+    let p = P { a: s, b: [s] }
+    Console.print(three(s, cut(s, 3), s))
+    Console.print(three(p.a, cut(p.a, 9), s ++ p.a))
+    Console.print("${grow(p.b, 3, p.b)} ${swap(s, w, 3)} ${mixed(s, w, 4, [])} ${asked(s, 3)} ${hash(s, 0, 7)}")
+    Console.print("${tries(s) catch { e => "<${e}>" }} ${for i in 0..3 with m = map() { put_len(put_len(m, s), "${s}${i}") }}")
+    provide Kept([]) { Console.print(note_all(s) ++ note_all(w)) }
+    Console.print(three(s, three(s, three(s, s, cut(s, 1)), cut(s, 2)), s))
+  }
+}

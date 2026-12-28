@@ -114,17 +114,18 @@ fn into_second(o: Operand) needs Machine {
   }
 }
 
-// Puts arguments in registers, from `first` on. Heap values arrive owned.
-fn arguments(args: List<TExpr>, first: Int) needs Gen, Machine {
+// Evaluates arguments in this order and puts them in registers, from `first` on. Heap values arrive owned.
+fn arguments(args: List<TExpr>, order: List<Int>, first: Int) needs Gen, Machine {
   let depth = Gen.depth()
-  let last = for i in 0..args.len() with last = -1 { if is_easy(args[i]) { last } else { i } }
-  let slots = for i in 0..args.len() with slots = [] {
+  let last = for i in order with last = -1 { if is_easy(args[i]) { last } else { i } }
+  let none = for _ in args with slots = [] { slots.push(-1) }
+  let slots = for i in order with slots = none {
     if is_easy(args[i]) || i == last {
       if i == last { value(args[i], false) }
-      slots.push(-1)
+      slots
     } else {
       value(args[i], false)
-      slots.push(stash(known_type(args[i].ty)))
+      slots.set(i, stash(known_type(args[i].ty)))
     }
   }
   // Register 0 gets its own argument last, so it can carry the others to the frame first.
@@ -604,7 +605,7 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     }
   } else if op == "++" {
     let t = known_type(a.ty)
-    arguments([a, b], 0)
+    arguments([a, b], [0, 1], 0)
     Machine.call_piece(raw(if t == TyStr { "rt_cat_text" } else { "rt_cat_list" }))
   } else if op == "&&" || op == "||" {
     let end = Machine.new_label()
@@ -943,7 +944,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
       let sig = must(w.names.sigs.lookup(name))
       let targs = known_types(open_types)
       if !sig.has_body {
-        if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args) }
+        if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
         let again = match Gen.own() {
@@ -953,9 +954,10 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
         let checked = sig.pre != []
         if checked || again {
           let depth = Gen.depth()
-          let slots = for i in 0..args.len() with slots = [] {
+          let none = for _ in args with slots = [] { slots.push(-1) }
+          let slots = for i in turns(e) with slots = none {
             // A jump to the start changes the variables, so they cannot be read later.
-            slots.push(if constant(args[i]) != None || again && stays(args[i], i) { -1 } else { waiting_value(args[i]) })
+            if constant(args[i]) != None || again && stays(args[i], i) { slots } else { slots.set(i, waiting_value(args[i])) }
           }
           if checked {
             for i in 0..args.len() { if i >= 8 { pass_borrowed(i, args[i], slots[i]) } }
@@ -981,7 +983,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
           }
           Gen.set_depth(depth)
         } else {
-          arguments(args, 0)
+          arguments(args, turns(e), 0)
           // A function of the runtime that ends with a call needs its frame no more. Its values have no owners to release.
           let leaves = tail && Gen.is_raw() && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
           if leaves { Machine.leave_to(FuncKeyOf(name, targs)) } else { Machine.call_piece(FuncKeyOf(name, targs)) }
@@ -992,9 +994,9 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
     KOp(name, op, args) => {
       let operation = must(w.names.services.lookup(name))[op]
       if host_services().contains(name) && !w.layered.has(name) {
-        runtime_call("host_${name}_${operation.name}", operation.sig, map(), args)
+        runtime_call("host_${name}_${operation.name}", operation.sig, map(), args, turns(e))
       } else {
-        arguments(args, 1)
+        arguments(args, turns(e), 1)
         Machine.load_service(0, name)
         Machine.call_op(op, args.len() + 1)
       }
@@ -1055,9 +1057,9 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   }
 }
 
-fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) needs Gen, Machine {
+fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>, order: List<Int>) needs Gen, Machine {
   let more = result_types(must(Gen.whole().names.sigs.lookup(target)), sig, by)
-  arguments(args, 0)
+  arguments(args, order, 0)
   for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
   let by_key = if target != "rt_put" { target } else { match known_type(args[1].ty) { TyInt => "rt_put_word", TyBool => "rt_put_word", TyStr => "rt_put_name", _ => target } }
   Machine.call_piece(raw(by_key))
@@ -1186,7 +1188,7 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "rt_call_far" => {
-      arguments(args, 0)
+      arguments(args, in_order(args.len()), 0)
       Machine.call_far()
       true
     }
@@ -1201,7 +1203,7 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "rt_syscall" => {
-      arguments(args, 0)
+      arguments(args, in_order(args.len()), 0)
       let n = constant(args[0]).or(0)
       let target = Gen.whole().target
       if !on_linux(target) {
@@ -1215,7 +1217,7 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "rt_library" => {
       match args[0].kind {
         KStr(name) => {
-          arguments(for i in 1..args.len() with rest = [] { rest.push(args[i]) }, 1)
+          arguments(for i in 1..args.len() with rest = [] { rest.push(args[i]) }, in_order(args.len() - 1), 1)
           Machine.call_library(name)
         }
         _ => trap("`rt_library` needs a name")

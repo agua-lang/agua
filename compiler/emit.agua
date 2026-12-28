@@ -507,10 +507,11 @@ fn test_case(t: TTest) -> Str needs Writing {
 // A generated value and its type.
 struct Atom { name: Str, ty: Ty }
 
-fn emit_atoms(es: List<TExpr>) -> List<Atom> needs Writing {
-  for e in es with out = [] {
-    let name = emit_expr(e, false)
-    out.push(Atom { name, ty: actual(e.ty) })
+fn emit_atoms(es: List<TExpr>, order: List<Int>) -> List<Atom> needs Writing {
+  let none = for _ in es with out = [] { out.push(Atom { name: "", ty: TyUnit }) }
+  for i in order with out = none {
+    let name = emit_expr(es[i], false)
+    out.set(i, Atom { name, ty: actual(es[i].ty) })
   }
 }
 
@@ -588,7 +589,7 @@ fn emit_expr(e: TExpr, tail: Bool) -> Str needs Writing {
       t
     }
     KList(items) => {
-      let atoms = emit_atoms(items)
+      let atoms = emit_atoms(items, in_order(items.len()))
       let n = items.len()
       let desc = type_desc(ty)
       let t = hold(ty, "mklist(${desc}, ${n}, ${n})")
@@ -687,7 +688,7 @@ fn emit_try(ty: Ty, call: TExpr, tail: Bool, at: Span) -> Str needs Writing {
 }
 
 fn emit_make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) -> Str needs Writing {
-  let atoms = emit_atoms(for f in fields with out = [] { out.push(f.value) })
+  let atoms = emit_atoms(for f in fields with out = [] { out.push(f.value) }, in_order(fields.len()))
   let desc = type_desc(ty)
   match ty {
     TyNamed(name, targs) => {
@@ -808,7 +809,7 @@ fn emit_loop(ty: Ty, l: TLoop) -> Str needs Writing {
 }
 
 fn emit_provide(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) -> Str needs Writing {
-  let words = for a in emit_atoms(args) with out = [] { out.push("(I)${moved(a.ty, a.name)}") }
+  let words = for a in emit_atoms(args, in_order(args.len())) with out = [] { out.push("(I)${moved(a.ty, a.name)}") }
   let t = hold(ty, "0")
   let inst = Writing.fresh("i")
   let cur = "cur_${c_name(must(Writing.program().layers.lookup(name)).implements)}"
@@ -907,7 +908,7 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
     KCall(name, open_targs, args) => {
       let sig = must(p.sigs.lookup(name))
       let targs = actual_all(open_targs)
-      let atoms = emit_atoms(args)
+      let atoms = emit_atoms(args, turns(e))
       let values = for a in atoms with out = [] { out.push(moved(a.ty, a.name)) }
       if sig.has_body {
         let id = func_name(name, targs)
@@ -940,7 +941,7 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
     }
     KOp(name, op, args) => {
       let sig = must(p.services.lookup(name))[op].sig
-      let values = for a in emit_atoms(args) with out = ["cur_${c_name(name)}"] { out.push(moved(a.ty, a.name)) }
+      let values = for a in emit_atoms(args, turns(e)) with out = ["cur_${c_name(name)}"] { out.push(moved(a.ty, a.name)) }
       let types = for p in sig.params with out = "" { out ++ ", ${c_type(p.ty)}" }
       Some("((${c_return(sig, map())} (*)(Inst *${types}))cur_${c_name(name)}->ops[${op}])(${values.join(", ")})")
     }
