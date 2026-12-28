@@ -945,7 +945,9 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
           Gen.set_depth(depth)
         } else {
           arguments(args, 0)
-          Machine.call_piece(FuncKeyOf(name, targs))
+          // A function of the runtime that ends with a call needs its frame no more. Its values have no owners to release.
+          let leaves = tail && Gen.is_raw() && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
+          if leaves { Machine.leave_to(FuncKeyOf(name, targs)) } else { Machine.call_piece(FuncKeyOf(name, targs)) }
         }
         again
       }
@@ -1020,7 +1022,8 @@ fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) need
   let more = result_types(must(Gen.whole().names.sigs.lookup(target)), sig, by)
   arguments(args, 0)
   for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
-  Machine.call_piece(raw(target))
+  let by_word = target == "rt_put" && [TyInt, TyBool].contains(known_type(args[1].ty))
+  Machine.call_piece(raw(if by_word { "rt_put_word" } else { target }))
 }
 
 // Splits `x + 8` into `x` and 8, so that a load or store can add the 8 itself.
@@ -1309,7 +1312,7 @@ fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
   let key = look(of[1], true)
   fetch(0, m)
   fetch(1, key)
-  Machine.call_piece(raw("rt_find"))
+  Machine.call_piece(raw(if [TyInt, TyBool].contains(known_type(of[1].ty)) { "rt_find_word" } else { "rt_find" }))
   Machine.store_slot(entry, 0)
   let none = Machine.new_label()
   Machine.apply(OpCompare, Num(0), None)

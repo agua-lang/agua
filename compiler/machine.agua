@@ -277,6 +277,18 @@ fn x_apply(code: Bytes, op: Op, by: Operand, homes: List<Home>) -> Bytes {
   }
 }
 
+// The register of the variable that the last instruction copied to register 0, or -1.
+fn x_copied(code: Bytes, last: Last, homes: List<Home>) -> Int {
+  match last {
+    Holds(end, slot, 0) => {
+      let home = home_at(homes, slot)
+      let copied = home >= 0 && end == code.byte_count() && code.number_at(end - 3, 3) == x_rex(0, home) + 35584 + (192 + home % 8) * 65536
+      if copied { home } else { -1 }
+    }
+    _ => -1
+  }
+}
+
 // `fixes` holds the places of jumps and the labels they go to, one word each. With `moves`, the code works at any address,
 // which makes it longer. `touched` has the uses of slots in memory, unless `fixed` says that they have to stay there, and `left`
 // is where the function first returns. `calls` says that it calls others, and `arrived` is the last register with an argument.
@@ -328,12 +340,13 @@ layer X64(
   fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
   fn leave_frame() {
     if left < 0 { become left = code.byte_count() }
-    become code = x_restored(code, homes).push_bytes(50121, 2)
+    if last != Left(code.byte_count()) { become code = x_restored(code, homes).push_bytes(50121, 2) }
   }
   fn leave_to(to: Key) {
     become calls = true
     become code = x_restored(code, homes).push_bytes(59849, 2).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
+    become last = Left(code.byte_count())
   }
 
   fn number(reg: Int, n: Int) { become code = x_number(code, x_reg(reg), n) }
@@ -387,7 +400,17 @@ layer X64(
   fn store_global(i: Int, reg: Int) { become code = x_mem(code, 137, 1, x_reg(reg), 15, 8 * i) }
   fn global_address(reg: Int, i: Int) { become code = x_mem(code, 141, 1, x_reg(reg), 15, 8 * i) }
   fn load_at(reg: Int, base: Int, offset: Int) {
-    become code = x_mem(code, 139, 1, x_reg(reg), x_reg(base), offset)
+    // If the last instruction only copied a variable to the base, which this overwrites, this one reads the variable instead.
+    let from = if reg == 0 && base == 0 { x_copied(code, last, homes) } else { -1 }
+    become code = if from < 0 {
+      x_mem(code, 139, 1, x_reg(reg), x_reg(base), offset)
+    } else {
+      let whole = x_mem(empty_bytes(), 139, 1, 0, from, offset)
+      let start = code.set_bytes(code.byte_count() - 3, whole.number_at(0, 3), 3)
+      let more = whole.byte_count() - 3
+      if more == 0 { start } else { start.push_bytes(whole.number_at(3, more), more) }
+    }
+    become last = Start
   }
   fn store_at(base: Int, offset: Int, reg: Int) {
     become code = x_mem(code, 137, 1, x_reg(reg), x_reg(base), offset)
@@ -559,8 +582,8 @@ layer X64(
   }
 
   fn homes() -> List<Home> {
-    // r8, r9 and r10, then rbx, r12, r13 and r14.
-    let free = if calls { [] } else { for i in 5..8 with free = [] { if i > arrived { free.push(x_reg(i)) } else { free } } }
+    // rsi, rdi, r8, r9 and r10, which only arguments use, then rbx, r12, r13 and r14.
+    let free = if calls { [] } else { for i in 3..8 with free = [] { if i > arrived { free.push(x_reg(i)) } else { free } } }
     if fixed { [] } else { best_homes(touched, labels, fixes, left, free, [3, 12, 13, 14]) }
   }
   fn finished() -> Piece { x_shortened(code, labels, fixes, refs, frame) }
@@ -825,13 +848,16 @@ layer Arm64(
   // mov sp, x29; ldp x29, x30, [sp], 16; ret
   fn leave_frame() {
     if left < 0 { become left = code.byte_count() }
-    become code = a_word(a_word(a_word(a_restored(code, homes), 2432697279), 2831252477), 3596551104)
+    if last != Left(code.byte_count()) {
+      become code = a_word(a_word(a_word(a_restored(code, homes), 2432697279), 2831252477), 3596551104)
+    }
   }
   fn leave_to(to: Key) {
     become calls = true
     become code = a_word(a_word(a_restored(code, homes), 2432697279), 2831252477)
     become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
     become code = a_word(code, 335544320)
+    become last = Left(code.byte_count())
   }
 
   fn number(reg: Int, n: Int) { become code = a_number(code, reg, n) }
@@ -881,7 +907,17 @@ layer Arm64(
   fn load_global(reg: Int, i: Int) { become code = a_mem(code, true, reg, 28, 8 * i) }
   fn store_global(i: Int, reg: Int) { become code = a_mem(code, false, reg, 28, 8 * i) }
   fn global_address(reg: Int, i: Int) { become code = a_add(code, reg, 28, 8 * i) }
-  fn load_at(reg: Int, base: Int, offset: Int) { become code = a_mem(code, true, reg, base, offset) }
+  fn load_at(reg: Int, base: Int, offset: Int) {
+    // As in `apply`, this may take the place of a copy. An offset that needs two instructions does not fit there.
+    let near = offset >= 0 && offset < 32768 && offset % 8 == 0
+    let from = if reg == 0 && base == 0 && near { a_copied(code, last, homes) } else { -1 }
+    become code = if from < 0 {
+      a_mem(code, true, reg, base, offset)
+    } else {
+      code.set_bytes(code.byte_count() - 4, 4181721088 + offset / 8 * 1024 + from * 32, 4)
+    }
+    become last = Start
+  }
   fn store_at(base: Int, offset: Int, reg: Int) { become code = a_mem(code, false, reg, base, offset) }
   fn load_byte(offset: Int) {
     let direct = offset >= 0 && offset < 4096

@@ -949,8 +949,7 @@ fn rt_find(m: Int, key: Int) -> Int {
     // Entries count from 1 in the slots.
     let entries = rt_load(m + 32) - 16
     if kind < 2 {
-      let x = bit_xor(key, 1) * -7046029254386353131
-      rt_probe_word(rt_load(m + 48), entries, key, bit_and(bit_xor(x, rt_shr(x, 29)), mask), mask)
+      rt_find_word(m, key)
     } else if kind == 3 {
       rt_probe_text(rt_load(m + 48), entries, key, bit_and(rt_hash_bytes(key + 32, rt_load(key + 16), 7), mask), mask)
     } else {
@@ -958,15 +957,25 @@ fn rt_find(m: Int, key: Int) -> Int {
     }
   }
 }
-fn rt_probe_word(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
-  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+// The same for a key that is a number or a `Bool`, which the compiler calls when it knows that.
+fn rt_find_word(m: Int, key: Int) -> Int {
+  let x = bit_xor(key, 1) * -7046029254386353131
+  rt_probe_word(m, key, bit_xor(x, rt_shr(x, 29)))
+}
+// Looks in the slots from `h` on, which counts on past their end.
+fn rt_probe_word(m: Int, key: Int, h: Int) -> Int {
+  let i = bit_and(h, rt_load(m + 40) - 1)
+  // Shifting only looks at the lowest 6 bits of `i * 32`, which say what half of the word it is.
+  let n = bit_and(rt_shr(rt_load(rt_load(m + 48) + rt_shr(i, 1) * 8), i * 32), 4294967295)
+  // Entries count from 1 in the slots.
+  let entry = rt_load(m + 32) + n * 16 - 16
   if n == 0 {
     0
-  } else if rt_load(entries + n * 16) == key {
-    rt_store(rt_global(120), entries + n * 16)
-    entries + n * 16
+  } else if rt_load(entry) == key {
+    rt_store(rt_global(120), entry)
+    entry
   } else {
-    rt_probe_word(slots, entries, key, bit_and(i + 1, mask), mask)
+    rt_probe_word(m, key, i + 1)
   }
 }
 fn rt_probe_text(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
@@ -1041,12 +1050,30 @@ fn rt_put(m: Int, key: Int, value: Int) -> Int {
     if rt_load(rt_load(t + 16)) >= 3 { rt_rel(old) }
     if rt_load(rt_load(t + 8)) >= 3 { rt_rel(key) }
   } else {
-    let n = rt_load(out + 16)
-    let entry = rt_load(out + 32) + n * 16
-    rt_store(entry, key)
-    rt_store(entry + 8, value)
-    rt_add_slot(out, entry, n)
-    rt_store(out + 16, n + 1)
+    rt_add_entry(out, key, value)
+  }
+  out
+}
+fn rt_add_entry(m: Int, key: Int, value: Int) {
+  let n = rt_load(m + 16)
+  let entry = rt_load(m + 32) + n * 16
+  rt_store(entry, key)
+  rt_store(entry + 8, value)
+  rt_add_slot(m, entry, n)
+  rt_store(m + 16, n + 1)
+}
+// `rt_put` for a key that is a number or a `Bool`.
+fn rt_put_word(m: Int, key: Int, value: Int) -> Int {
+  let out = if rt_load(m) == 1 && rt_load(m + 16) < rt_load(m + 24) { m } else { rt_map_room(m) }
+  let last = rt_load(rt_global(120))
+  let entries = rt_load(out + 32)
+  let found = if last >= entries && last < entries + rt_load(out + 16) * 16 && rt_load(last) == key { last } else { rt_find_word(out, key) }
+  if found != 0 {
+    let old = rt_load(found + 8)
+    rt_store(found + 8, value)
+    if rt_load(rt_load(rt_load(out + 8) + 16)) >= 3 { rt_rel(old) }
+  } else {
+    rt_add_entry(out, key, value)
   }
   out
 }
