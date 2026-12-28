@@ -7,7 +7,7 @@ phones.
 ## Where we are
 
 On Linux, Agua writes x86-64 and ARM64 executables itself, without a C compiler, an assembler or a linker. Measured on a
-16-core x86-64 machine, against the same programs built through clang 18 with `--optimize`:
+16-core x86-64 machine, against the same programs built through C and clang 18, which Agua could do until 0.11.5:
 
 | Build | Nothing cached | One function edited | All cached | Through clang |
 |---|---|---|---|---|
@@ -36,7 +36,7 @@ others need nothing.
 
 `tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes 0.3 times as long for
 counting texts in a map, between 0.5 and 0.7 times for counting numbers, reading a text and trees, between 0.9 and 1.1 times for calls,
-loops over a list and the compiler on one core, and 1.2 times for editing a list. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for all of them but calls, which take 1.5 times as long. We have not compared build
+loops over a list and the compiler on one core, and 1.2 times for editing a list. On ARM64 with Linux it takes between 0.3 and 1.2 times as long for all of them. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
@@ -57,8 +57,7 @@ Also next:
 - **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: small functions of the runtime written in
   place, and no memory for an `Option` from other functions than `lookup` when it is taken apart at once. Counting numbers in a map
   went from 175 ms to 31 ms, and C written by hand for only that takes 6.5 ms. Counting short texts went from 522 ms to 67 ms, against
-  50 ms by hand. Once no benchmark takes more than
-  1.5 times as long as with clang, `--optimize` goes.
+  50 ms by hand.
 - **Smaller texts and maps**: a text of 8 bytes or more takes 33 bytes besides its characters.
 
 ## Proofs

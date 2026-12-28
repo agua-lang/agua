@@ -8,7 +8,12 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
-      slug: "early-answers", title: "Faster recursive calls on ARM64", date: "2026-12-28", version: "0.11.6",
+      slug: "native-only", title: "Native builds never need clang", date: "2026-12-28", version: "0.12.0",
+      summary: "The option --optimize is gone for native programs, since Agua's own code is fast enough without clang.",
+      body: embed "changelog/native-only.html",
+    },
+    Update {
+      slug: "early-answers", title: "Faster recursive calls on ARM64", date: "2026-12-28", version: "0.12.0",
       summary: "Functions that call themselves answer their simplest case at once, which takes a third off recursive calls on ARM64.",
       body: embed "changelog/early-answers.html",
     },

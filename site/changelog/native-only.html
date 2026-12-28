@@ -1,0 +1,5 @@
+<p><code>agua build</code> no longer runs clang. The option <code>--optimize</code> now only works together with <code>--target wasm</code>, where it runs <code>wasm-opt</code>. For any other target Agua stops and says to leave it out.</p>
+<p>So every native build works from any supported machine with nothing else installed. Before, an optimized build for another system needed Apple's SDK, the Android NDK, or a C library and a linker.</p>
+<h2>What to change</h2>
+<p>Remove <code>--optimize</code> from native builds. Agua's own code is now close to clang's: of eight programs we measure on Linux, on x86-64 and ARM64, none takes more than 1.25 times as long as through clang, and most take less time.</p>
+<p>On a Mac, editing a list in place takes up to 1.5 times as long as through clang, and the other six programs we measure there at most 1.1 times. A program unlike those can be slower than it was. If you need C, <code>agua emit</code> prints it, and you can pass it to clang yourself.</p>

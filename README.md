@@ -58,17 +58,8 @@ agua test examples/bank.agua
 ```
 
 Agua writes executables without a C compiler or linker, and signs those for macOS. So each of these machines builds for every
-target with nothing else installed, and all of them write the same bytes. Only `--optimize` needs other tools:
-
-| Target | `--optimize` needs |
-|---|---|
-| This machine | clang |
-| `linux-x64`, `linux-arm64` from another machine | clang, with the C library and a linker for that system, such as `gcc-aarch64-linux-gnu` on Ubuntu. A Mac has neither |
-| `macos-arm64` | A Mac, since Apple's SDK may only be used on one |
-| `ios-arm64`, `ios-sim-arm64` | A Mac with Xcode |
-| `android-arm64` | The Android NDK on a Mac or on Linux x86-64, with `ANDROID_NDK_HOME` set to its folder |
-| `wasm` | `wasm-opt`, from Binaryen |
-| `windows-x64` | Not possible yet |
+target with nothing else installed, and all of them write the same bytes. Only
+`--target wasm --optimize` needs another tool, `wasm-opt` from Binaryen.
 
 To build Agua itself, see [below](#work-on-the-compiler).
 
@@ -81,7 +72,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua test FILE [--runs N]` | Runs tests, and searches every contract with N inputs (default 500) |
 | `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
-| `agua build FILE --optimize` | Lets clang or `wasm-opt` optimize it: slower to build, usually faster to run |
+| `agua build FILE --target wasm --optimize` | Lets `wasm-opt` optimize it: smaller and faster, but slower to build |
 | `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-arm64`, `ios-arm64`, `ios-sim-arm64`, `android-arm64`, `windows-x64` or `wasm` |
 | `agua add ORG/NAME FOLDER` | Uses a [gota](docs/language.md#gotas), a package, from the [registry](https://agua-lang.org/gotas) |
 | `agua lock FOLDER` | Fetches the gotas of a program, and accepts them as they are now |

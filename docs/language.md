@@ -371,7 +371,6 @@ open, and keeps the state.
 - **`view` and `update` cannot need services**, so a window cannot read a file or wait for a server yet.
 - There is no keyboard, no scrolling, nothing for a screen reader, and only the font `6x13`. While someone drags the edge of a
   window, it shows what it had until they let go.
-- `--optimize` does not work for windows.
 
 ## Built-in functions
 

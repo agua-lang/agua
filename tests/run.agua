@@ -209,15 +209,15 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
 
 // Code from clang and code Agua writes itself must do the same.
 fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let ran = agua(under, ["build", "examples/hello.agua", "-o", "${under.folder}/refused", "--optimize", "--target", "windows-x64"])?
-  let refused = verdict("clang is not asked to build for Windows", ran.status == 2 && has_text(ran.output, "windows-x64 yet"), ran)
+  let ran = agua(under, ["build", "examples/hello.agua", "-o", "${under.folder}/refused", "--optimize"])?
+  let refused = verdict("only WebAssembly takes --optimize", ran.status == 2 && has_text(ran.output, "--optimize is only for --target wasm"), ran)
   for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
     let exe = "${under.folder}/program"
     let native = agua(under, ["build", path, "-o", exe])?
     let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
-    let optimized = agua(under, ["build", path, "-o", exe, "--optimize"])?
+    let compiled = agua(Under { ..under, agua: "sh" }, ["-c", "\"$0\" emit \"$1\" | clang -std=gnu11 -w -O2 -x c - -o \"$2\"", under.agua, path, exe])?
     let theirs = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
-    let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
+    let ok = native.status == 0 && compiled.status == 0 && mine.output != "" && mine == theirs
     failed + verdict("clang agrees on ${path}", ok, mine)
   }
 }

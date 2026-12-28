@@ -53,7 +53,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   into units, looks them up in the cache and compiles the rest in parallel. For that, `native` and `values` write machine
   code through the layers in `machine`, and link it (`macho` for macOS, `pe` for Windows, `wasm` for WebAssembly, with its layer), while `emit` writes C. `live` makes the images
   that `dev` loads into a running program. `main` is the command line.
-- `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `--optimize`. `native.agua` is
+- `runtime/` holds the prelude, the runtime of native programs in Agua, and the C runtime for `agua emit`, which `build.sh` starts from. `native.agua` is
   written for Linux's system calls, which Android shares. For macOS and iOS, each number it uses needs an `rt_system_NUMBER` in `macos.agua`,
   and for Windows an `rt_windows_NUMBER` in `windows.agua`, and for WebAssembly an `rt_web_NUMBER` in `web.agua`. `server.agua`
   and `worker.js` make a Cloudflare Worker of `respond`, and `worker.agua` is the module `worker`, whose requests `worker.js` answers; `site/` is Agua's own site, built that way.

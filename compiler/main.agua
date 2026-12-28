@@ -11,7 +11,7 @@ fn usage() -> Str {
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
-    "             [--optimize]         let clang or wasm-opt optimize it: slower to build, usually faster to run",
+    "             [--optimize]         with --target wasm, let wasm-opt optimize it: smaller and faster, but slower to build",
     "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64, ios-arm64, ios-sim-arm64,",
     "                                  android-arm64, windows-x64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
@@ -45,6 +45,7 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
   if asked.len() > 1 && !native_targets().contains(target) { fail "--target takes one of ${native_targets().join(", ")}" }
   let worker = building && line.contains("--worker")
   if worker && (optimize || asked.len() > 1) { fail "--worker chooses the target itself, so it goes without --target and --optimize" }
+  if optimize && target != "wasm" { fail "--optimize is only for --target wasm; leave it out, since Agua writes fast native programs itself" }
   let plain = asked[0] ++ (if asked.len() == 2 { without_first(asked[1]) } else { [] })
   let args = for a in plain with rest = [] { if building && (a == "--optimize" || a == "--worker") { rest } else { rest.push(a) } }
   let verb = args.get(0).or("")
@@ -491,10 +492,9 @@ fn window_main(title: Str, state: Str) -> Str {
   ].join("\n")
 }
 
-// `way` is a target or an option.
-fn check_window(files: List<Written>, way: Str) fails Str {
+fn check_window(files: List<Written>, target: Str) fails Str {
   let shown = for f in files with shown = false { shown || f.path == "(agua)" && f.text.find_text("ui::SystemWindow", 0) != None }
-  if shown && way != "macos-arm64" { fail "a program with a window only works for macos-arm64 so far, not ${way}; `agua test` works everywhere" }
+  if shown && target != "macos-arm64" { fail "a program with a window only works for macos-arm64 so far, not ${target}; `agua test` works everywhere" }
 }
 
 // The name by which worker.js finds a service, and what the settings of a Worker say to give it that.
@@ -586,89 +586,16 @@ fn written(path: Str, program: Bytes) -> Str needs Files fails FileError {
   ""
 }
 
-// ---- Running clang ----
-
-// The clang that builds for a target, and what it has to know. Without a triple, it builds for this machine.
-fn clang_for(target: Str) -> List<Str> needs Process fails Str {
-  let ndk = Process.variable("ANDROID_NDK_HOME").or("")
-  let tools = if Process.platform().starts_with("macos") { "darwin-x86_64" } else { "linux-x86_64" }
-  if target == Process.platform() && target != "windows-x64" {
-    ["clang"]
-  } else if target == "linux-x64" {
-    ["clang", "--target=x86_64-linux-gnu"]
-  } else if target == "linux-arm64" {
-    ["clang", "--target=aarch64-linux-gnu"]
-  } else if target == "macos-arm64" {
-    ["clang", "--target=arm64-apple-macos"]
-  } else if target == "ios-arm64" {
-    ["xcrun", "--sdk", "iphoneos", "clang", "--target=arm64-apple-ios14.0"]
-  } else if target == "ios-sim-arm64" {
-    ["xcrun", "--sdk", "iphonesimulator", "clang", "--target=arm64-apple-ios14.0-simulator"]
-  } else if target == "android-arm64" {
-    if ndk == "" { fail "--optimize needs the Android NDK for ${target}; set ANDROID_NDK_HOME to its folder" }
-    ["${ndk}/toolchains/llvm/prebuilt/${tools}/bin/clang", "--target=aarch64-linux-android28"]
-  } else {
-    fail "--optimize does not work for ${target} yet"
-  }
-}
-
-// Leaves out unused code, symbols, unwind tables and padding between sections.
-fn small(target: Str) -> List<Str> {
-  let shared = ["-O2", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables"]
-  if target == "android-arm64" {
-    // Its loader only takes programs that can move. Newer phones have pages of 16 KiB.
-    shared ++ ["-s", "-Wl,--gc-sections,--build-id=none,-z,max-page-size=16384"]
-  } else if on_linux(target) {
-    shared ++ ["-s", "-no-pie", "-Wl,--gc-sections,--build-id=none,--hash-style=gnu,-z,norelro,-z,noseparate-code"]
-  } else {
-    // As in macho.agua, for the stack.
-    shared ++ ["-Wl,-dead_strip,-x"] ++ (if target.starts_with("ios") { ["-Wl,-stack_size,0x800000"] } else { [] })
-  }
-}
-
-fn clang(c: Str, target: Str, folder: Str, out: Str) needs Files, Process fails Str {
-  let command = clang_for(target)?
-  let file = "${folder}/program.c"
-  Files.write(file, c) catch { e => fail "cannot write ${file}: ${explain(e)}" }
-  let foreign = target != Process.platform()
-  let status = Process.run(command ++ ["-std=gnu11", "-w"] ++ small(target) ++ [file, "-o", out])
-  Files.remove(file) catch { _ => () }
-  if status == 127 { fail "cannot run ${command[0]}, which --optimize needs for ${target}" }
-  if status != 0 && foreign { fail "clang could not build for ${target}; it needs the C library and a linker for that system, which Agua needs only for --optimize" }
-  if status != 0 { fail "this is a bug in Agua: clang refused the generated code" }
-}
-
 fn build(file: Str, out: Str, target: Str, optimize: Bool) -> Int needs Files, Process fails Str {
   if out == file { fail "the output would overwrite ${file}; choose another name with -o" }
-  if optimize && target == "wasm" {
+  if optimize {
     write_native(file, out, target)?
-    // Agua's own code needs no C library, and gets smaller and faster this way than C does through clang.
     let status = Process.run(["wasm-opt", "-O3", "--enable-multivalue", "--enable-bulk-memory", out, "-o", out])
     if status != 0 { Files.remove(out) catch { _ => () } }
     if status == 127 { fail "cannot run wasm-opt, which --optimize needs for wasm; it is part of Binaryen" }
     if status != 0 { fail "this is a bug in Agua: wasm-opt refused the program" }
-  } else if optimize {
-    // C code cannot draw yet.
-    check_window(read_files(file)?, "--optimize")?
-    check_lock(without_slash(file), load(file, false)?, true)?
-    let c = to_c(file, false)?
-    let folder = Process.temp_dir()
-    let result = built(c, target, folder, out)
-    Files.remove(folder) catch { _ => () }
-    if result != "" { fail result }
   } else {
     write_native(file, out, target)?
   }
   0
-}
-
-// The error message, or nothing.
-fn built(c: Str, target: Str, folder: Str, out: Str) -> Str needs Files, Process {
-  let done = built_text(c, target, folder, out) catch { message => message }
-  done
-}
-
-fn built_text(c: Str, target: Str, folder: Str, out: Str) -> Str needs Files, Process fails Str {
-  clang(c, target, folder, out)?
-  ""
 }
