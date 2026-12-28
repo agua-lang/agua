@@ -28,7 +28,7 @@ fn constant(e: TExpr) -> Option<Int> {
 
 fn load_easy(reg: Int, e: TExpr) needs Gen, Machine {
   match e.kind {
-    KStr(s) => Machine.address(reg, TextKey(s), 0)
+    KStr(s) => load_text(reg, s)
     KVar(id, _) => Machine.load_slot(reg, Gen.var_slot(id))
     KCall(_, _, args) => load_easy(reg, args[0])
     KMake(tag, _, _) => {
@@ -43,6 +43,33 @@ fn load_easy(reg: Int, e: TExpr) needs Gen, Machine {
     }
     KUnit => ()
     _ => Machine.number(reg, constant(e).or(0))
+  }
+}
+
+// A text of up to 7 bytes is a number that holds all of it, as `runtime/native.agua` says. A longer one is a constant.
+fn short_text(s: Str) -> Option<Int> {
+  let n = s.size()
+  if n > 7 { None } else { Some(empty_bytes().push_bytes(n * 2 + 1, 1).push_text(s).push_bytes(0, 7 - n).number_at(0, 8)) }
+}
+fn load_text(reg: Int, s: Str) needs Machine {
+  match short_text(s) {
+    Some(n) => Machine.number(reg, n)
+    None => Machine.address(reg, TextKey(s), 0)
+  }
+}
+
+test "a short text is a number" {
+  assert short_text("") == Some(1)
+  assert short_text("hé") == Some(7 + 104 * 256 + 43459 * 65536)
+  assert short_text("1234567") == Some(15 + 15540725856023089 * 256)
+  assert short_text("12345678") == None
+}
+
+// The number that is a text, if the expression is a short one.
+fn short_literal(s: Seen) -> Option<Int> {
+  match s {
+    Cheap(e) => match e.kind { KStr(text) => short_text(text), _ => None }
+    _ => None
   }
 }
 
@@ -201,7 +228,7 @@ fn done_looking(all: List<Seen>) needs Gen, Machine {
 
 fn discard(slot: Int, t: Ty) needs Gen, Machine {
   take_slot(0, slot, t)
-  Machine.call_piece(ReleaseKey)
+  Machine.drop_owner(t == TyStr)
 }
 
 // ---- Expressions ----
@@ -215,7 +242,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
         take_slot(0, slot, ty)
       } else {
         Machine.load_slot(0, slot)
-        if is_boxed(ty) { Machine.add_owner() }
+        if is_boxed(ty) { Machine.add_owner(ty == TyStr) }
       }
     }
     KInterp(parts) => interpolate(parts)
@@ -227,14 +254,14 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
           Machine.number(2, 0)
           Machine.store_at(1, 16 + 8 * i, 2)
         } else {
-          Machine.add_owner()
+          Machine.add_owner(ty == TyStr)
         }
       }
     }
     KLayerState(name, i) => {
       let base = for s in Gen.states() with base = 0 { if s.by == name { s.slot } else { base } }
       Machine.load_slot(0, base - i)
-      if is_boxed(ty) { Machine.add_owner() }
+      if is_boxed(ty) { Machine.add_owner(ty == TyStr) }
     }
     KCall("trap", _, args) => {
       value(args[0], false)
@@ -317,7 +344,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       let outside = Machine.new_label()
       Gen.add_cold(ColdItem(outside, place_of(e.span)))
       Machine.load_item(outside, false)
-      if is_boxed(ty) { Machine.add_owner() }
+      if is_boxed(ty) { Machine.add_owner(ty == TyStr) }
       done_looking([xs])
       Gen.set_depth(depth)
     }
@@ -415,7 +442,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
         Machine.load_at(2, 1, 16 + 8 * i)
         Machine.store_at(1, 16 + 8 * i, 0)
         Machine.copy(0, 2)
-        Machine.call_piece(ReleaseKey)
+        Machine.drop_owner(t == TyStr)
       } else {
         Machine.store_at(1, 16 + 8 * i, 0)
       }
@@ -460,7 +487,7 @@ fn part_of(seen: Seen, t: Ty, offset: Int) needs Gen, Machine {
     _ => {
       fetch(0, seen)
       Machine.load_at(0, 0, offset)
-      if is_boxed(t) { Machine.add_owner() }
+      if is_boxed(t) { Machine.add_owner(t == TyStr) }
     }
   }
 }
@@ -469,7 +496,7 @@ fn interpolate(parts: List<TExpr>) needs Gen, Machine {
   let depth = Gen.depth()
   // The program's own words are a constant, which the first part after them copies.
   let start = match parts[0].kind { KStr(s) => s, _ => "" }
-  Machine.address(0, TextKey(start), 0)
+  load_text(0, start)
   let out = stash(TyStr)
   let around = Gen.open_region() // the text is replaced after every part, so its slot always owns one
   for i in (if start == "" { 0 } else { 1 })..parts.len() {
@@ -516,7 +543,7 @@ fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) n
             if is_boxed(types[fields[i].index]) {
               Machine.store_slot(object, 0)
               Machine.load_at(0, 0, offset)
-              Machine.call_piece(ReleaseKey)
+              Machine.drop_owner(types[fields[i].index] == TyStr)
               Machine.load_slot(0, object)
             }
             argument(1, fields[i].value, slots[i])
@@ -632,9 +659,15 @@ fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
 
 // Leaves a number in register 0 that `op`'s condition tells apart from 0.
 fn compare_seen(op: Str, t: Ty, x: Seen, y: Seen) -> Int needs Gen, Machine {
+  let equality = op == "==" || op == "!="
+  let short = if equality { short_literal(y) } else { None }
   fetch(0, x)
-  fetch(1, y)
-  if op == "==" || op == "!=" {
+  if short != None {
+    // Only the same number is the same short text.
+    Machine.apply(OpXor, Num(must(short)), None)
+    condition_of(op)
+  } else if equality {
+    fetch(1, y)
     if t == TyStr {
       Machine.call_piece(raw("rt_same_text"))
     } else {
@@ -643,6 +676,7 @@ fn compare_seen(op: Str, t: Ty, x: Seen, y: Seen) -> Int needs Gen, Machine {
     }
     if op == "==" { if_unequal() } else { if_equal() }
   } else {
+    fetch(1, y)
     Machine.call_piece(raw("rt_order"))
     condition_of(op)
   }
@@ -724,7 +758,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
       TyList(item) => item
       _ => TyInt
     }
-    if is_boxed(item) { Machine.add_owner() }
+    if is_boxed(item) { Machine.add_owner(item == TyStr) }
     Gen.set_var(l.id, stash(item))
   } else {
     Machine.load_slot(0, k)
@@ -785,7 +819,7 @@ fn parallel_over(ty: Ty, l: TLoop) needs Gen, Machine {
       Machine.copy(1, 0)
       Machine.load_slot(0, from)
       Machine.load_item(done, false)
-      if is_boxed(item) { Machine.add_owner() }
+      if is_boxed(item) { Machine.add_owner(item == TyStr) }
       Gen.set_var(l.id, stash(item))
     }
     _ => {
@@ -814,7 +848,7 @@ fn replace_slot(slot: Int, t: Ty) needs Machine {
     Machine.load_slot(1, slot)
     Machine.store_slot(slot, 0)
     Machine.copy(0, 1)
-    Machine.call_piece(ReleaseKey)
+    Machine.drop_owner(t == TyStr)
   } else {
     Machine.store_slot(slot, 0)
   }
@@ -875,7 +909,7 @@ fn check_assert(cond: TExpr, at: Span) needs Gen, Machine {
       fetch(0, x)
       fetch(1, y)
       Machine.address(2, TypeKey(t), 0)
-      Machine.address(3, TextKey(text), 0)
+      load_text(3, text)
       put_place(4, place_of(at))
       Machine.call_piece(raw("rt_unequal"))
       Machine.place_label(fine)
@@ -1025,8 +1059,8 @@ fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>) need
   let more = result_types(must(Gen.whole().names.sigs.lookup(target)), sig, by)
   arguments(args, 0)
   for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
-  let by_word = target == "rt_put" && [TyInt, TyBool].contains(known_type(args[1].ty))
-  Machine.call_piece(raw(if by_word { "rt_put_word" } else { target }))
+  let by_key = if target != "rt_put" { target } else { match known_type(args[1].ty) { TyInt => "rt_put_word", TyBool => "rt_put_word", TyStr => "rt_put_name", _ => target } }
+  Machine.call_piece(raw(by_key))
 }
 
 // Splits `x + 8` into `x` and 8, so that a load or store can add the 8 itself.
@@ -1123,17 +1157,17 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "rt_platform" => {
-      Machine.address(0, TextKey(Gen.whole().target), 0)
+      load_text(0, Gen.whole().target)
       true
     }
     "rt_keep" => {
       value(args[0], false)
-      Machine.add_owner()
+      Machine.add_owner(true)
       true
     }
     "rt_rel" => {
       value(args[0], false)
-      Machine.call_piece(ReleaseKey)
+      Machine.drop_owner(true)
       true
     }
     "rt_claim" => {
@@ -1200,10 +1234,23 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "len" => size_of(args[0])
-    "size" => size_of(args[0])
+    "size" => {
+      let depth = Gen.depth()
+      let s = look(args[0], true)
+      fetch(0, s)
+      read_text(None)
+      done_looking([s])
+      Gen.set_depth(depth)
+      true
+    }
+    "rt_size" => {
+      value(args[0], false)
+      read_text(None)
+      true
+    }
     "byte_count" => size_of(args[0])
-    "byte" => byte_of(args)
-    "byte_at" => byte_of(args)
+    "byte" => byte_of(args, true)
+    "byte_at" => byte_of(args, false)
     _ => false
   }
 }
@@ -1237,7 +1284,36 @@ fn size_of(e: TExpr) -> Bool needs Gen, Machine {
   true
 }
 
-fn byte_of(args: List<TExpr>) -> Bool needs Gen, Machine {
+// Loads the size of the text in register 0, or the byte with the index in 1, which may be outside. The code for a short text
+// is apart, except in WebAssembly, which has no way back from there.
+fn read_text(outside: Option<Int>) needs Gen, Machine {
+  let short = Machine.new_label()
+  let end = Machine.new_label()
+  Machine.jump_if_short(short)
+  match outside {
+    Some(label) => Machine.load_item(label, true)
+    None => Machine.load_at(0, 0, 16)
+  }
+  if Gen.whole().target == "wasm" {
+    Machine.jump(end)
+    Machine.place_label(short)
+    read_short(outside)
+  } else {
+    Gen.add_cold(ColdShort(short, end, outside))
+  }
+  Machine.place_label(end)
+}
+fn read_short(outside: Option<Int>) needs Machine {
+  match outside {
+    Some(label) => Machine.load_short_byte(label)
+    None => {
+      Machine.apply(OpAnd, Num(254), None)
+      Machine.shift_by(false, 1)
+    }
+  }
+}
+
+fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
   let depth = Gen.depth()
   let s = look(args[0], is_moveless(args[1]))
   let i = look(args[1], true)
@@ -1245,7 +1321,7 @@ fn byte_of(args: List<TExpr>) -> Bool needs Gen, Machine {
   fetch(1, i)
   let outside = Machine.new_label()
   Gen.add_cold(ColdByte(outside))
-  Machine.load_item(outside, true)
+  if text { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
   done_looking([s])
   Gen.set_depth(depth)
   true
@@ -1321,7 +1397,7 @@ fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
   Machine.apply(OpCompare, Num(0), None)
   Machine.jump_if(if_equal(), none)
   Machine.load_at(0, 0, 8)
-  if is_boxed(ty) { Machine.add_owner() }
+  if is_boxed(ty) { Machine.add_owner(ty == TyStr) }
   Machine.place_label(none)
   done_looking([m, key])
   Machine.store_slot(slot, 0)
@@ -1347,7 +1423,7 @@ fn found_or(of: List<TExpr>, default: TExpr) needs Gen, Machine {
   if_found(f, false, none)
   if other >= 0 && is_boxed(f.ty) {
     Machine.load_slot(0, other)
-    Machine.call_piece(ReleaseKey)
+    Machine.drop_owner(f.ty == TyStr)
   }
   Machine.load_slot(0, f.value)
   Machine.jump(end)
@@ -1410,7 +1486,7 @@ fn bind_parts(p: TPat, slot: Int) needs Gen, Machine {
   for part in parts_of(p, [], []) {
     load_path(slot, part.path)
     let t = known_type(part.ty)
-    if is_boxed(t) { Machine.add_owner() }
+    if is_boxed(t) { Machine.add_owner(t == TyStr) }
     Gen.set_var(part.id, stash(t))
   }
 }
@@ -1442,10 +1518,18 @@ fn test_pattern(p: TPat, slot: Int, path: List<Int>, next: Int) needs Machine {
     }
     PStr(s) => {
       load_path(slot, path)
-      Machine.address(1, TextKey(s), 0)
-      Machine.call_piece(raw("rt_same_text"))
-      Machine.apply(OpCompare, Num(0), None)
-      Machine.jump_if(if_equal(), next)
+      match short_text(s) {
+        Some(n) => {
+          Machine.apply(OpCompare, Num(n), None)
+          Machine.jump_if(if_unequal(), next)
+        }
+        None => {
+          Machine.address(1, TextKey(s), 0)
+          Machine.call_piece(raw("rt_same_text"))
+          Machine.apply(OpCompare, Num(0), None)
+          Machine.jump_if(if_equal(), next)
+        }
+      }
     }
     PVariant(_, tag, args) => {
       load_path(slot, path)

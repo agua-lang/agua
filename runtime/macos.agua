@@ -105,9 +105,9 @@ fn rt_system_264(_from: Int, old: Int, _to: Int, new: Int) -> Int { rt_narrow(rt
 fn rt_system_268(_folder: Int, path: Int, access: Int) -> Int { rt_narrow(rt_library("chmod", path, access, 0, 0, 0, 0)) }
 // memfd_create. Nothing else can map memory for others now and for itself later, so this is a file without a name.
 fn rt_system_319() -> Int {
-  let path = rt_say(rt_text(0, 0), rt_ptr("/tmp/agua-XXXXXX"))
-  let f = rt_narrow(rt_library("mkstemp", path + 32, 0, 0, 0, 0, 0))
-  if f >= 0 { let _ = rt_library("unlink", path + 32, 0, 0, 0, 0, 0) }
+  let path = rt_say(rt_ptr("/tmp/agua-"), rt_ptr("XXXXXX"))
+  let f = rt_narrow(rt_library("mkstemp", rt_at(path), 0, 0, 0, 0, 0))
+  if f >= 0 { let _ = rt_library("unlink", rt_at(path), 0, 0, 0, 0, 0) }
   rt_rel(path)
   f
 }
@@ -176,13 +176,13 @@ fn rt_system_267(_folder: Int, _path: Int, at: Int, n: Int) -> Int {
 fn rt_call_far(f: Int, a: Int, b: Int, c: Int, d: Int, e: Int, g: Int) -> Int
 // Calls a function of any library that is loaded.
 fn rt_loaded(name: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int {
-  rt_call_far(rt_symbol(name + 32), a, b, c, d, e, f)
+  rt_call_far(rt_symbol(rt_at(name)), a, b, c, d, e, f)
 }
 // Sends a message to an object, which is how the libraries of Apple are used. Nothing answers with 0.
 fn rt_send(to: Int, message: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
-  rt_loaded(rt_ptr("objc_msgSend"), to, rt_loaded(rt_ptr("sel_registerName"), message + 32, 0, 0, 0, 0, 0), a, b, c, d)
+  rt_loaded(rt_ptr("objc_msgSend"), to, rt_loaded(rt_ptr("sel_registerName"), rt_at(message), 0, 0, 0, 0, 0), a, b, c, d)
 }
-fn rt_class_of(name: Int) -> Int { rt_loaded(rt_ptr("objc_getClass"), name + 32, 0, 0, 0, 0, 0) }
+fn rt_class_of(name: Int) -> Int { rt_loaded(rt_ptr("objc_getClass"), rt_at(name), 0, 0, 0, 0, 0) }
 fn rt_told(to: Int, message: Int, a: Int) { let _ = rt_send(to, message, a, 0, 0, 0) }
 fn rt_ns_text(at: Int) -> Int { rt_send(rt_class_of(rt_ptr("NSString")), rt_ptr("stringWithUTF8String:"), at, 0, 0, 0) }
 // The first of the images that something draws into.
@@ -223,18 +223,18 @@ fn rt_fine(n: Int) -> Int {
   answer
 }
 fn rt_problem(text: Int) -> Int {
-  let n = rt_load(text + 16)
+  let n = rt_size(text)
   let answer = rt_fine(n)
   rt_store(answer + 32, n)
-  rt_copy(answer + 40, text + 32, n)
+  rt_copy(answer + 40, rt_at(text), n)
   rt_rel(text)
   answer
 }
 
 // The GPU, or 0. From here on, functions of these libraries have an address.
 fn rt_metal_gpu() -> Int {
-  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Metal.framework/Metal") + 32, 2, 0, 0, 0, 0)
-  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/Foundation.framework/Foundation") + 32, 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_at(rt_ptr("/System/Library/Frameworks/Metal.framework/Metal")), 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_at(rt_ptr("/System/Library/Frameworks/Foundation.framework/Foundation")), 2, 0, 0, 0, 0)
   rt_loaded(rt_ptr("MTLCreateSystemDefaultDevice"), 0, 0, 0, 0, 0, 0)
 }
 fn rt_no_gpu() -> Int { rt_problem(rt_ptr("this system has no GPU for Metal")) }
@@ -256,8 +256,8 @@ fn rt_metal_plan(gpu: Int, code: Int, format: Int, ready: Int) -> Int {
   rt_store(error, 0)
   let all = rt_send(gpu, rt_ptr("newLibraryWithSource:options:error:"), rt_ns_text(code), 0, error, 0)
   let plan = rt_send(rt_class_of(rt_ptr("MTLRenderPipelineDescriptor")), rt_ptr("new"), 0, 0, 0, 0)
-  let corner = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_corner") + 32), 0, 0, 0)
-  let pixel = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_ptr("shape_pixel") + 32), 0, 0, 0)
+  let corner = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_at(rt_ptr("shape_corner"))), 0, 0, 0)
+  let pixel = rt_send(all, rt_ptr("newFunctionWithName:"), rt_ns_text(rt_at(rt_ptr("shape_pixel"))), 0, 0, 0)
   rt_told(plan, rt_ptr("setVertexFunction:"), corner)
   rt_told(plan, rt_ptr("setFragmentFunction:"), pixel)
   let colors = rt_first_color(plan)
@@ -371,12 +371,12 @@ fn rt_draw_image(gpu: Int, ready: Int, at: Int) -> Int {
 fn rt_call_wide(f: Int, box: Int) -> Int
 fn rt_send_wide(box: Int, to: Int, message: Int, a: Int, b: Int, c: Int) -> Int {
   rt_store(box, to)
-  rt_store(box + 8, rt_loaded(rt_ptr("sel_registerName"), message + 32, 0, 0, 0, 0, 0))
+  rt_store(box + 8, rt_loaded(rt_ptr("sel_registerName"), rt_at(message), 0, 0, 0, 0, 0))
   rt_store(box + 16, a)
   rt_store(box + 24, b)
   rt_store(box + 32, c)
   rt_store(box + 40, 0)
-  rt_call_wide(rt_symbol(rt_ptr("objc_msgSend") + 32), box)
+  rt_call_wide(rt_symbol(rt_at(rt_ptr("objc_msgSend"))), box)
 }
 // Sends a message with two floating-point numbers.
 fn rt_told_pair(box: Int, to: Int, message: Int, x: Int, y: Int) {
@@ -405,8 +405,8 @@ fn rt_floor(bits: Int) -> Int {
 }
 
 fn rt_open_window(at: Int) -> Int {
-  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/AppKit.framework/AppKit") + 32, 2, 0, 0, 0, 0)
-  let _ = rt_library("dlopen", rt_ptr("/System/Library/Frameworks/QuartzCore.framework/QuartzCore") + 32, 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_at(rt_ptr("/System/Library/Frameworks/AppKit.framework/AppKit")), 2, 0, 0, 0, 0)
+  let _ = rt_library("dlopen", rt_at(rt_ptr("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")), 2, 0, 0, 0, 0)
   let gpu = rt_metal_gpu()
   if gpu == 0 {
     rt_no_gpu()
@@ -451,10 +451,10 @@ fn rt_make_window(w: Int, title: Int) {
   rt_told(surface, rt_ptr("setDevice:"), rt_load(w + 32))
   rt_told(surface, rt_ptr("setPixelFormat:"), 80)
   // Otherwise the numbers would mean stronger colors on a screen that has them.
-  let colors = rt_loaded(rt_ptr("CGColorSpaceCreateWithName"), rt_load(rt_symbol(rt_ptr("kCGColorSpaceSRGB") + 32)), 0, 0, 0, 0, 0)
+  let colors = rt_loaded(rt_ptr("CGColorSpaceCreateWithName"), rt_load(rt_symbol(rt_at(rt_ptr("kCGColorSpaceSRGB")))), 0, 0, 0, 0, 0)
   rt_told(surface, rt_ptr("setColorspace:"), colors)
   // What is there does not stretch while the window changes its size.
-  rt_told(surface, rt_ptr("setContentsGravity:"), rt_ns_text(rt_ptr("topLeft") + 32))
+  rt_told(surface, rt_ptr("setContentsGravity:"), rt_ns_text(rt_at(rt_ptr("topLeft"))))
   let view = rt_send(window, rt_ptr("contentView"), 0, 0, 0, 0)
   rt_told(view, rt_ptr("setLayer:"), surface)
   rt_told(view, rt_ptr("setWantsLayer:"), 1)
@@ -472,10 +472,10 @@ fn rt_make_menu(app: Int, title: Int) {
   let bar = rt_send(rt_class_of(rt_ptr("NSMenu")), rt_ptr("new"), 0, 0, 0, 0)
   let place = rt_send(rt_class_of(rt_ptr("NSMenuItem")), rt_ptr("new"), 0, 0, 0, 0)
   let menu = rt_send(rt_class_of(rt_ptr("NSMenu")), rt_ptr("new"), 0, 0, 0, 0)
-  let name = rt_say(rt_say(rt_text(0, 0), rt_ptr("Quit ")), rt_text(title, rt_c_size(title, 0)))
-  let close = rt_loaded(rt_ptr("sel_registerName"), rt_ptr("performClose:") + 32, 0, 0, 0, 0, 0)
+  let name = rt_say(rt_ptr("Quit "), rt_text(title, rt_c_size(title, 0)))
+  let close = rt_loaded(rt_ptr("sel_registerName"), rt_at(rt_ptr("performClose:")), 0, 0, 0, 0, 0)
   let quit = rt_send(
-    menu, rt_ptr("addItemWithTitle:action:keyEquivalent:"), rt_ns_text(name + 32), close, rt_ns_text(rt_ptr("q") + 32), 0,
+    menu, rt_ptr("addItemWithTitle:action:keyEquivalent:"), rt_ns_text(rt_at(name)), close, rt_ns_text(rt_at(rt_ptr("q"))), 0,
   )
   rt_told(quit, rt_ptr("setEnabled:"), 1)
   rt_told(place, rt_ptr("setSubmenu:"), menu)
@@ -537,7 +537,7 @@ fn rt_window_next(w: Int) -> Int {
   }
   let app = rt_load(w)
   let window = rt_load(w + 8)
-  let mode = rt_ns_text(rt_ptr("kCFRunLoopDefaultMode") + 32)
+  let mode = rt_ns_text(rt_at(rt_ptr("kCFRunLoopDefaultMode")))
   let event = rt_send(app, rt_ptr("nextEventMatchingMask:untilDate:inMode:dequeue:"), -1, until, mode, 1)
   let kind = bit_and(rt_send(event, rt_ptr("type"), 0, 0, 0, 0), 4294967295)
   // The click that brings a window to the front does nothing else.

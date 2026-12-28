@@ -25,7 +25,7 @@ fn rt_win_mistake() -> Int {
 // Most functions return 0 for a mistake.
 fn rt_win_done(x: Int) -> Int { if rt_win(x) == 0 { rt_win_mistake() } else { 0 } }
 
-// UTF-16 with a zero at the end, as a text object. Its size is in bytes.
+// UTF-16 with a zero at the end, as a text object, however short. Its size is in bytes.
 fn rt_wide_text(at: Int, n: Int) -> Int {
   let s = rt_sized(rt_text_type(), 0, n * 2 + 2, 35 + n * 2)
   let units = if n == 0 { 0 } else { rt_win(rt_library("MultiByteToWideChar", 65001, 0, at, n, s + 32, n)) }
@@ -35,7 +35,7 @@ fn rt_wide_text(at: Int, n: Int) -> Int {
   s
 }
 fn rt_wide_path(path: Int) -> Int { rt_wide_text(path, rt_c_size(path, 0)) }
-// The text that `n` units of UTF-16 stand for.
+// The text that `n` units of UTF-16 stand for, as an object, however short.
 fn rt_from_wide(at: Int, n: Int) -> Int {
   let s = rt_sized(rt_text_type(), 0, n * 3, 33 + n * 3)
   let args = rt_alloc(80)
@@ -72,22 +72,27 @@ fn rt_windows_start() {
   rt_store(block + 16 + count * 8, 0)
   let next = block + 24 + count * 8
   // What other systems call these.
-  let folder = rt_text(rt_ptr("PWD=") + 32, 4)
-  rt_store(next, rt_say(folder, rt_known_folder(false)) + 32)
-  let scratch = rt_text(rt_ptr("TMPDIR=") + 32, 7)
-  rt_store(next + 8, rt_say(scratch, rt_known_folder(true)) + 32)
+  rt_store(next, rt_named(rt_ptr("PWD="), rt_known_folder(false)))
+  rt_store(next + 8, rt_named(rt_ptr("TMPDIR="), rt_known_folder(true)))
   let variables = rt_library("GetEnvironmentStringsW", 0, 0, 0, 0, 0, 0)
   let end = rt_variables(variables, next + 16)
   rt_store(end, 0)
   let home = rt_variable(next, rt_ptr("USERPROFILE="))
   if home != 0 && rt_variable(next, rt_ptr("HOME=")) == 0 {
-    let own = rt_text(rt_ptr("HOME=") + 32, 5)
-    let named = rt_add(own, home, rt_c_size(home, 0))
-    rt_slashes(named + 32, rt_load(named + 16))
-    rt_store(end, named + 32)
+    let named = rt_named(rt_ptr("HOME="), home)
+    rt_slashes(named, rt_c_size(named, 0))
+    rt_store(end, named)
     rt_store(end + 8, 0)
   }
   rt_store(rt_global(1), block + 8)
+}
+// The address of a variable, which nothing else uses. `value` is an address too.
+fn rt_named(name: Int, value: Int) -> Int {
+  let s = rt_add(name, value, rt_c_size(value, 0))
+  let at = rt_alloc(rt_size(s) + 1)
+  rt_copy(at, rt_at(s), rt_size(s) + 1)
+  rt_rel(s)
+  at
 }
 fn rt_known_folder(scratch: Bool) -> Int {
   let buffer = rt_alloc(65536)
@@ -105,7 +110,7 @@ fn rt_known_folder(scratch: Bool) -> Int {
     rt_store(path + 16, size - 1)
     rt_store_byte(path + 31 + size, 0)
   }
-  path
+  path + 32
 }
 fn rt_variables(at: Int, to: Int) -> Int {
   let n = rt_wide_size(at, 0)
@@ -407,14 +412,14 @@ fn rt_child(at: Int, id: Int) -> Int {
 // Starts a program, and returns its number.
 fn rt_windows_launch(command: Int) -> Int {
   let name = rt_load(command + 32)
-  let n = rt_load(name + 16)
-  let line = for i in 0..rt_load(command + 16) with line = rt_text(0, 0) {
+  let n = rt_size(name)
+  let line = for i in 0..rt_load(command + 16) with line = rt_ptr("") {
     let spaced = if i == 0 { line } else { rt_say(line, rt_ptr(" ")) }
-    rt_quoted(spaced, rt_load(command + 32 + i * 8) + 32)
+    rt_quoted(spaced, rt_at(rt_load(command + 32 + i * 8)))
   }
-  let wide = rt_wide_text(line + 32, rt_load(line + 16))
-  let has_folder = rt_line_byte(name + 32, 0, n, 47) < n
-  let path = if has_folder { rt_wide_path(name + 32) } else { 0 }
+  let wide = rt_wide_text(rt_at(line), rt_size(line))
+  let has_folder = rt_line_byte(rt_at(name), 0, n, 47) < n
+  let path = if has_folder { rt_wide_path(rt_at(name)) } else { 0 }
   // STARTUPINFOW with the standard input and outputs, then PROCESS_INFORMATION
   let info = rt_alloc(128)
   for i in 0..16 { rt_store(info + i * 8, 0) }
@@ -523,7 +528,7 @@ fn rt_windows_231(code: Int) -> Int { rt_library("ExitProcess", code, 0, 0, 0, 0
 
 // The address of a function of the system, for code that loads later.
 fn rt_windows_symbol(name: Int) -> Int {
-  let library = rt_wide_text(rt_ptr("kernel32.dll") + 32, 12)
+  let library = rt_wide_text(rt_at(rt_ptr("kernel32.dll")), 12)
   rt_library("GetProcAddress", rt_library("GetModuleHandleW", library + 32, 0, 0, 0, 0, 0), name, 0, 0, 0, 0)
 }
 fn rt_windows_9000() -> Int { -38 }

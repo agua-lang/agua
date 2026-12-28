@@ -466,7 +466,7 @@ fn is_builtin(name: Str) -> Bool {
     "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
     "find_text", "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
     "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest", "ask_host",
-    "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_text_type",
+    "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_size", "rt_text_type",
     "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_call_far", "rt_call_wide", "rt_syscall", "rt_library", "rt_library_long",
     "rt_on",
   ]

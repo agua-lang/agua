@@ -1,0 +1,128 @@
+// A text of up to 7 bytes is a number in native programs, and a longer one is an object. Texts of 0 to 16 bytes, made in every
+// way there is, have to be equal, hash alike and come in the same order. What this prints is the same through clang, which
+// has only one kind.
+enum Named { Name(Str), Pair(Str, Str) }
+struct Holder { text: Str, more: List<Str> }
+
+// `letters` are 16 bytes, once as literals of every size and once cut from a longer text.
+fn letters() -> Str { "aé-c 0\n\"z\$\\bcdefgh" }
+fn literal(n: Int) -> Str {
+  match n {
+    0 => ""
+    1 => "a"
+    2 => "ab"
+    3 => "aé"
+    4 => "aé-"
+    5 => "aé-c"
+    6 => "aé-c "
+    7 => "aé-c 0"
+    8 => "aé-c 0\n"
+    9 => "aé-c 0\n\""
+    10 => "aé-c 0\n\"z"
+    11 => "aé-c 0\n\"z\$"
+    12 => "aé-c 0\n\"z\$\\"
+    13 => "aé-c 0\n\"z\$\\b"
+    14 => "aé-c 0\n\"z\$\\bc"
+    15 => "aé-c 0\n\"z\$\\bcd"
+    _ => "aé-c 0\n\"z\$\\bcde"
+  }
+}
+fn by_bytes(s: Str) -> Bytes { for i in 0..s.size() with b = empty_bytes() { b.push_bytes(s.byte(i), 1) } }
+
+// Every way to make the same text.
+fn made(n: Int) -> List<Str> needs Files, Process fails FileError {
+  let s = literal(n)
+  let b = by_bytes(s)
+  let folder = Process.temp_dir()
+  let file = "${folder}/x"
+  Files.write(file, s)?
+  let read = Files.read(file)?
+  Files.replace(file, empty_bytes().push_text(s))?
+  let again = Files.read_bytes(file)?
+  Files.remove(file)?
+  Files.remove(folder)?
+  [
+    s, if n == 2 { "ab" } else { letters().slice(0, n) }, s.chars().join(""), "${s}|rest".split("|")[0], "rest|${s}".split("|")[1],
+    "\t ${s}".slice(2, n + 2), " x${s}x ".trim().slice(1, n + 1), b.copy_text(0, n), empty_bytes().push_bytes(7, 3).push_all(b).copy_text(3, n + 3),
+    "${s}", "" ++ s, s ++ "", "12345678${s}".slice(8, n + 8), read, again.copy_text(0, again.byte_count()),
+    for c in s.chars() with out = "" { out ++ c }, for c in s.chars() with out = "" { "${out}${c}" }, for c in s.chars().reverse() with out = "" { c ++ out },
+    s.split("é").join("é"), s.split("c 0").join("c 0"), Holder { text: s, more: [s] }.more[0], [s, s].join("").slice(n, 2 * n),
+  ]
+}
+
+fn sign(a: Str, b: Str) -> Str { if a < b { "<" } else if a > b { ">" } else { "=" } }
+fn kind(s: Str) -> Str {
+  match s { "" => "nothing", "a" => "one", "aé-c 0" => "seven", "aé-c 0\n" => "eight", "aé-c 0\n\"" => "nine", _ => "other" }
+}
+fn named(n: Named) -> Str {
+  match n {
+    Name("a") => "an a"
+    Name("aé-c 0\n") => "eight"
+    Pair("a", _) => "a first"
+    Pair(_, "aé-c 0") => "seven last"
+    Name(s) => "<${s}>"
+    Pair(a, b) => "<${a}, ${b}>"
+  }
+}
+
+fn check(n: Int) -> Str needs Files, Process fails FileError {
+  let s = literal(n)
+  let all = made(n)?
+  let different = for x in all with bad = 0 { if x == s && !(x != s) && x.size() == n && [x] == [s] && Name(x) == Name(s) && sign(x, s) == "=" { bad } else { bad + 1 } }
+  // All of them are one key, alone and inside other values.
+  let m = for x in all with m = map() { m.put(x, m.lookup(x).or(0) + 1) }
+  let lists = for x in all with m = map() { m.put([x, "k"], x) }
+  let pairs = for x in all with m = map() { m.put(Pair(x, "12345678"), x) }
+  let bytes = for i in 0..n with h = 0 { h * 31 % 1000003 + s.byte(i) }
+  let same = by_bytes(s) == empty_bytes().push_text(s) && by_bytes(s).digest(3) == empty_bytes().push_text(all[3]).digest(3)
+  "${n} ${different} ${m} ${lists.keys().len()} ${pairs.keys().len()} ${bytes} ${same} ${kind(s)} ${named(Name(s))} ${named(Pair(s, s))} ${[s]} ${Holder { text: s, more: [s, s] }}"
+}
+
+// Texts that end in zeros, and ones of the highest bytes.
+fn odd_ones() -> Str {
+  let zeros = for i in 0..10 with all = [] { all.push(empty_bytes().push_bytes(120, 8).push_bytes(0, 2).copy_text(0, i + 1)) }
+  let high = for i in 0..10 with all = [""] { all.push(all[i] ++ (if i % 2 == 0 { "\t" } else { "😀" })) }
+  let sorted = for a in zeros ++ high with s = "" { for b in zeros ++ high with s = s { s ++ sign(a, b) } }
+  let m = for x in zeros ++ high ++ zeros with m = map() { m.put(x, x.size()) }
+  "${sorted} ${m.keys().len()} ${for k in m.keys() with n = 0 { n + m.lookup(k).or(0) }}"
+}
+
+fn numbers() -> List<Str> {
+  for n in [0, 7, -7, 999999, 1000000, 9999999, -999999, -1000000, 10000000, 99999999, 100000000, -99999999, 9223372036854775807] with all = [] {
+    all.push("${n}").push("a${n}").push("${n}b").push("abcdef${n}").push("abcdefg${n}")
+  }
+}
+
+fn parts() -> Str {
+  let s = "ab,,cde,,,fghijklmn,,o"
+  let found = for p in ["a", ",", ",,", ",,,", "o", "z", "", "fghijkl", "fghijklm", "ab,,cde,,,fghijklmn,,op"] with out = "" {
+    "${out}${s.find_text(p, 0)}${s.find_text(p, 5)}${"ab,,cd".find_text(p, 1)}${"".find_text(p, 0)} "
+  }
+  let split = for p in [",", ",,", "ab,,cde,", "x"] with out = "" { "${out}${s.split(p)}${"a,b,,c".split(p)}${"".split(p)}" }
+  let numbers = for p in ["", "-", "0", "-0", "42", "-1234567", "12345678", "1x", "9223372036854775808", "-9223372036854775808", " 1"] with out = "" { "${out}${p.parse_int()} " }
+  let ends = "${"abc".starts_with("ab")}${"abc".starts_with("")}${"abc".starts_with("abcd")}${"abcdefghi".ends_with("hi")}${"abcdefghi".ends_with("bcdefghi")}"
+  "${found} ${split} ${numbers} ${ends} ${"".chars()} ${"".trim()}${" \t\n ".trim()}| ${"é水".chars()}"
+}
+
+// Many of them, which come and go, in lists, maps and loops over several cores.
+fn many() -> Int {
+  let words = parallel for i in 0..40000 { "${i % 9}" ++ "xyzxyzxyzx".slice(0, i % 11) ++ (if i % 7 == 0 { "${i}" } else { "" }) }
+  let m = for w in words with m = map() { m.put(w, m.lookup(w).or(0) + 1) }
+  for k in m.keys() with n = m.keys().len() { (n * 7 + m.lookup(k).or(-1) * k.size()) % 1000003 }
+}
+
+fn main() needs Console, Files, Process fails FileError {
+  for n in 0..17 { Console.print(check(n)?) }
+  Console.print(for i in 0..17 with s = "" { for j in 0..17 with s = s { s ++ sign(literal(i), literal(j)) } })
+  Console.print(odd_ones())
+  Console.print("${numbers()}")
+  Console.print(parts())
+  Console.print("${many()}")
+  // The lines that tests/run.agua writes.
+  Console.print("${for line in ["one", "", "1234567", "12345678", "last", "none"] with all = [] { all.push(Console.read_line() == Some(line)) }}")
+  // Short arguments, and names of programs, variables and files, go to the system.
+  let joined = "[ \"\$0\$1\$2\$3\" = a123456712345678 ]"
+  Console.print("${Process.run(["true"])} ${Process.run(["sh", "-c", joined, "a", "", "1234567", "12345678"])} ${Process.run(["no"])} ${Process.run(["/no"])}")
+  Console.print("${Process.variable("NO")} ${Process.variable("NO_SUCH_ONE")}")
+  Console.print("${(Files.read("no") catch { e => "${e}" })} ${(Files.read("no-such-file") catch { e => "${e}" })} ${Files.list("/")?.len() > 0}")
+}

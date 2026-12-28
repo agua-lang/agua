@@ -69,12 +69,13 @@ struct Again { label: Int, start: Int, end: Int }
 
 // The slots that are worth a register. One in `kept` costs a store and a load in every call, so only slots that are used
 // more often than that get one. Those in `free` cost nothing, but calls change them. Code in a loop counts 8 times, and
-// code after `left`, where the function first returns, is for what rarely happens. Jumps are at `fixes`, as in the layers below.
+// code after `left`, where the function first returns, is for what rarely happens, so a jump back from there makes no loop.
+// Jumps are at `fixes`, as in the layers below.
 fn best_homes(touched: List<Int>, labels: List<Int>, fixes: List<Int>, left: Int, free: List<Int>, kept: List<Int>) -> List<Home> {
   let loops = for i in 0..fixes.len() / 2 with out = [] {
     let at = fixes[2 * i]
     let label = fixes[2 * i + 1]
-    if labels[label] > at { out } else { with_loop(out, Again { label, start: labels[label], end: at }) }
+    if labels[label] > at || left > 0 && at > left { out } else { with_loop(out, Again { label, start: labels[label], end: at }) }
   }
   let uses = for t in touched with uses = [] {
     let at = bit_and(t, 4294967295)
@@ -172,6 +173,10 @@ service Machine {
   fn jump_if(condition: Int, label: Int)
   // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
   fn load_item(outside: Int, byte_wide: Bool)
+  // Jumps if the text in register 0 is a short one, as `short_text` makes them.
+  fn jump_if_short(label: Int)
+  // As `load_item`, for a byte of a short text.
+  fn load_short_byte(outside: Int)
   // The item of a list for a loop, which has the list and the index in slots.
   fn load_next(list: Int, index: Int, outside: Int)
   // Adds 1 to a slot, which cannot overflow.
@@ -189,9 +194,11 @@ service Machine {
   fn call_library(name: Str)
   // The same with the 10 words at the address in register 1.
   fn call_library_long(name: Str)
-  // Adds an owner to the value in register 0.
-  fn add_owner()
-  // The routine that takes an owner from the value in register 0, if there is one, and jumps to `free` at the last.
+  // Adds an owner to the value in register 0. `text` says that it may be a short text, which has none.
+  fn add_owner(text: Bool)
+  // Takes an owner from the value in register 0, if there is one. `text` is as above.
+  fn drop_owner(text: Bool)
+  // The routine that does so, which jumps to `free` at the last.
   fn release_routine(free: Key)
   // The slots that should have a register, the most used first.
   fn homes() -> List<Home>
@@ -569,9 +576,29 @@ layer X64(
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
     become code = code.push_bytes(1355055944, 4)
   }
-  fn add_owner() {
+  fn jump_if_short(label: Int) {
+    // test al, 1; jne ..
+    become code = code.push_bytes(424, 2).push_bytes(34063, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(label)
+  }
+  fn load_short_byte(outside: Int) {
+    // movzx r11d, al; shr r11d, 1; cmp rcx, r11; jae ..
+    become code = x_regs(code.push_bytes(3635810116, 4).push_bytes(15454529, 3), 57, 1, 11, 1).push_bytes(33551, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(outside)
+    // shr rax, 8; shl ecx, 3; shr rax, cl; movzx eax, al
+    become code = code.push_bytes(149471560, 4).push_bytes(254401, 3).push_bytes(15258440, 3).push_bytes(12629519, 3)
+  }
+  fn add_owner(text: Bool) {
+    // test al, 1; jne +9
+    if text { become code = code.push_bytes(158663080, 4) }
     // cmp qword [rax], 0; jle +3; inc qword [rax]
     become code = code.push_bytes(3703624, 4).push_bytes(894, 2).push_bytes(65352, 3)
+  }
+  fn drop_owner(text: Bool) {
+    become calls = true
+    // test al, 1; jne +5; call ..
+    become code = (if text { code.push_bytes(91554216, 4) } else { code }).push_bytes(232, 1).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: ReleaseKey, add: 0, width: 0 })
   }
   fn release_routine(free: Key) {
     // test rax, rax; je end; cmp qword [rax], 1; jl end; je free; dec qword [rax]; end: ret
@@ -1114,10 +1141,33 @@ layer Arm64(
     become code = a_add(code, 31, 31, 16)
   }
   fn call_library_long(name: Str) { trap("ARM64 has no `${name}`") }
-  fn add_owner() {
+  fn jump_if_short(label: Int) {
+    // tst x0, 1; b.ne ..
+    become code = a_word(code, 4064280607)
+    become fixes = fixes.push(code.byte_count()).push(label)
+    become code = a_word(code, 1409286145)
+  }
+  fn load_short_byte(outside: Int) {
+    // ubfx x16, x0, 1, 7; cmp x1, x16; b.hs ..
+    become code = a_regs(a_word(code, 3544259600), 3942645760, 31, 1, 16)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    // lsr x16, x0, 8; lsl x17, x1, 3; lsr x0, x16, x17; and w0, w0, 255
+    let moved = a_word(a_word(a_word(code, 1409286146), 3544775696), 3548246065)
+    become code = a_word(a_regs(moved, 2596283392, 0, 16, 17), 301997056)
+  }
+  fn add_owner(text: Bool) {
+    // tbnz x0, 0, +24
+    if text { become code = a_word(code, 922747072) }
     // ldr x16, [x0]; cmp x16, 0; b.le +12; add x16, x16, 1; str x16, [x0]
     become code = a_word(a_word(a_mem(code, true, 16, 0, 0), 4043309599), 1409286253)
     become code = a_mem(a_add(code, 16, 16, 1), false, 16, 0, 0)
+  }
+  fn drop_owner(text: Bool) {
+    become calls = true
+    // tbnz x0, 0, +8; bl ..
+    if text { become code = a_word(code, 922746944) }
+    become refs = refs.push(Ref { at: code.byte_count(), to: ReleaseKey, add: 0, width: -1 })
+    become code = a_word(code, 2483027968)
   }
   fn release_routine(free: Key) {
     // cbz x0, end; ldr x16, [x0]; cmp x16, 1; b.lt end; b.ne +8; b free; sub x16, x16, 1; str x16, [x0]; end: ret

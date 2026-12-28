@@ -4,6 +4,8 @@
 // Layouts, in words: an object starts with its owner count (negative for a constant) and the address of its type.
 //   data: header, tag, fields..         list: header, length, room, items..      text: header, length, room, bytes.. 0
 //   map: header, length, room, entries, slot count, slots of 4 bytes
+//   A text of up to 7 bytes is no object but an odd number: its lowest byte is twice the size plus 1, and the next ones are
+//   the text. Every text that short is one, so they are equal exactly if they are the same number.
 //   type: kind, item or key type, value type; for data: kind, variant count, `where` check, then for each variant
 //         its name, field count, field names (or 0), and field types (or, without fields, the constant itself)
 // Kinds: 0 Int, 1 Bool, 2 Unit, 3 Str, 4 List, 5 data, 6 Map, 7 Bytes.
@@ -11,7 +13,7 @@
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
-// and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input.
+// and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408.. two short texts for `rt_at`.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -22,6 +24,7 @@ fn rt_shl(n: Int, by: Int) -> Int
 fn rt_shr(n: Int, by: Int) -> Int
 fn rt_global(i: Int) -> Int
 fn rt_ptr(text: Str) -> Int
+fn rt_size(text: Int) -> Int
 fn rt_text_type() -> Int
 fn rt_paths() -> Int
 fn rt_platform() -> Int
@@ -265,28 +268,65 @@ fn rt_list(t: Int, len: Int, room: Int) -> Int { rt_sized(t, len, room, 32 + roo
 
 // ---- Text ----
 
+fn rt_is_short(s: Int) -> Bool { bit_and(s, 1) == 1 }
+// The address of a text's bytes, which end with a 0. A short text has none, so it is written to a word that the next call
+// uses again. Whoever needs two at once gets the other one from `rt_at_too`.
+fn rt_at(s: Int) -> Int {
+  if rt_is_short(s) {
+    rt_store(rt_global(17408), rt_shr(s, 8))
+    rt_global(17408)
+  } else {
+    s + 32
+  }
+}
+fn rt_at_too(s: Int) -> Int {
+  if rt_is_short(s) {
+    rt_store(rt_global(17410), rt_shr(s, 8))
+    rt_global(17410)
+  } else {
+    s + 32
+  }
+}
+
 fn rt_text(from: Int, n: Int) -> Int {
-  let s = rt_sized(rt_text_type(), n, n, 33 + n)
+  if n < 8 { rt_shl(rt_few(from, n), 8) + n * 2 + 1 } else { rt_object(rt_text_type(), from, n) }
+}
+// Up to 7 bytes as a number. It only reads the words that they are in, so it never touches memory that is not there.
+fn rt_few(from: Int, n: Int) -> Int {
+  if n == 0 {
+    0
+  } else {
+    let skip = bit_and(from, 7)
+    let first = rt_shr(rt_load(from - skip), skip * 8)
+    let all = if skip + n > 8 { first + rt_shl(rt_load(from - skip + 8), 64 - skip * 8) } else { first }
+    rt_shr(rt_shl(all, 64 - n * 8), 64 - n * 8)
+  }
+}
+// A long text, or bytes.
+fn rt_object(t: Int, from: Int, n: Int) -> Int {
+  let s = rt_sized(t, n, n, 33 + n)
   rt_copy(s + 32, from, n)
   rt_store_byte(s + 32 + n, 0)
   s
 }
 
-// Room for `extra` more bytes, in a text or bytes that nothing else can see.
+// Room for `extra` more bytes, in a text or bytes that nothing else can see. A short text becomes a long one, so there have
+// to be enough of them.
 fn rt_bytes_room(b: Int, extra: Int) -> Int {
-  let n = rt_load(b + 16)
-  if rt_load(b) == 1 && n + extra <= rt_load(b + 24) {
+  let n = rt_size(b)
+  let short = rt_is_short(b)
+  if !short && rt_load(b) == 1 && n + extra <= rt_load(b + 24) {
     b
   } else {
     // All that fits into the block. In blocks of up to 1024 bytes, that is up to 15 more.
     let room = bit_or((n + extra) * 2 + 32, 15) - 32
-    if rt_load(b) == 1 {
+    if !short && rt_load(b) == 1 {
       let s = rt_grow(b, 33 + rt_load(b + 24), 33 + room)
       rt_store(s + 24, room)
       s
     } else {
-      let s = rt_sized(rt_load(b + 8), n, room, 33 + room)
-      rt_copy(s + 32, b + 32, n)
+      let s = rt_sized(if short { rt_text_type() } else { rt_load(b + 8) }, n, room, 33 + room)
+      if short { rt_store(s + 32, rt_shr(b, 8)) } else { rt_copy(s + 32, b + 32, n) }
       rt_rel(b)
       s
     }
@@ -294,6 +334,10 @@ fn rt_bytes_room(b: Int, extra: Int) -> Int {
 }
 
 fn rt_add(b: Int, from: Int, n: Int) -> Int {
+  if rt_is_short(b) && rt_size(b) + n < 8 { rt_add_word(b, rt_few(from, n), n) } else { rt_add_long(b, from, n) }
+}
+// The same if the result is not short.
+fn rt_add_long(b: Int, from: Int, n: Int) -> Int {
   let s = rt_bytes_room(b, n)
   let len = rt_load(s + 16)
   rt_copy(s + len + 32, from, n)
@@ -301,13 +345,27 @@ fn rt_add(b: Int, from: Int, n: Int) -> Int {
   rt_store_byte(s + len + n + 32, 0)
   s
 }
+// Adds up to 8 bytes, which are in a number.
+fn rt_add_word(b: Int, word: Int, n: Int) -> Int {
+  if rt_is_short(b) && rt_size(b) + n < 8 {
+    b + rt_shl(word, rt_size(b) * 8 + 8) + n * 2
+  } else {
+    let s = rt_bytes_room(b, 8)
+    let len = rt_load(s + 16)
+    rt_store(s + len + 32, word)
+    rt_store(s + 16, len + n)
+    rt_store_byte(s + len + n + 32, 0)
+    s
+  }
+}
 
 // Adds a text that stays with its owner.
-fn rt_say(b: Int, s: Int) -> Int { rt_add(b, s + 32, rt_load(s + 16)) }
+fn rt_say(b: Int, s: Int) -> Int {
+  if rt_is_short(s) { rt_add_word(b, rt_shr(s, 8), rt_size(s)) } else { rt_add_long(b, s + 32, rt_load(s + 16)) }
+}
 
 fn rt_cat_text(a: Int, b: Int) -> Int {
-  if rt_load(a + 16) == 0 {
-    rt_rel(a)
+  if a == 1 {
     b
   } else {
     let s = rt_say(a, b)
@@ -337,12 +395,7 @@ fn rt_show_int(b: Int, n: Int) -> Int {
 // Adds up to 8 digits as one word. `after` has those that follow `n`, and `width` counts them and one more.
 fn rt_show_short(b: Int, n: Int, after: Int, width: Int) -> Int {
   if n < 10 {
-    let s = rt_bytes_room(b, 8)
-    let len = rt_load(s + 16)
-    rt_store(s + len + 32, rt_shl(after, 8) + 48 + n)
-    rt_store(s + 16, len + width)
-    rt_store_byte(s + len + width + 32, 0)
-    s
+    rt_add_word(b, rt_shl(after, 8) + 48 + n, width)
   } else {
     let rest = rt_shr(n * 3435973837, 35)
     rt_show_short(b, rest, rt_shl(after, 8) + 48 + n - rest * 10, width + 1)
@@ -373,7 +426,8 @@ fn rt_show(b: Int, v: Int, t: Int) -> Int {
   } else if kind == 2 {
     rt_say(b, rt_ptr("()"))
   } else if kind == 3 {
-    let quoted = for i in 0..rt_load(v + 16) with b = rt_say(b, rt_ptr("\"")) { rt_show_byte(b, v + i + 32) }
+    let at = rt_at(v)
+    let quoted = for i in 0..rt_size(v) with b = rt_say(b, rt_ptr("\"")) { rt_show_byte(b, at + i) }
     rt_say(quoted, rt_ptr("\""))
   } else if kind == 4 {
     let items = for i in 0..rt_load(v + 16) with b = rt_say(b, rt_ptr("[")) {
@@ -443,7 +497,7 @@ fn rt_same_bytes(a: Int, b: Int, n: Int) -> Bool {
 fn rt_same_text(a: Int, b: Int) -> Bool {
   if a == b {
     true
-  } else if rt_load(a + 16) != rt_load(b + 16) {
+  } else if bit_and(bit_or(a, b), 1) == 1 || rt_load(a + 16) != rt_load(b + 16) {
     false
   } else {
     rt_same_letters(a + 32, b + 32, rt_load(a + 16))
@@ -506,13 +560,13 @@ fn rt_same_maps(a: Int, b: Int, t: Int, i: Int) -> Bool {
 }
 
 // Below, at or above zero, as `a` comes before, with or after `b`.
-fn rt_order(a: Int, b: Int) -> Int { rt_order_from(a, b, 0) }
-fn rt_order_from(a: Int, b: Int, i: Int) -> Int {
-  if i == rt_load(a + 16) || i == rt_load(b + 16) {
-    rt_load(a + 16) - rt_load(b + 16)
+fn rt_order(a: Int, b: Int) -> Int { rt_order_from(rt_at(a), rt_size(a), rt_at_too(b), rt_size(b)) }
+fn rt_order_from(a: Int, n: Int, b: Int, m: Int) -> Int {
+  if n == 0 || m == 0 {
+    n - m
   } else {
-    let gap = rt_load_byte(a + i + 32) - rt_load_byte(b + i + 32)
-    if gap != 0 { gap } else { rt_order_from(a, b, i + 1) }
+    let gap = rt_load_byte(a) - rt_load_byte(b)
+    if gap != 0 { gap } else { rt_order_from(a + 1, n - 1, b + 1, m - 1) }
   }
 }
 
@@ -538,6 +592,8 @@ fn rt_hash(v: Int, t: Int) -> Int {
   } else if kind == 6 {
     // In any order, since equal maps can have different ones.
     for i in 0..rt_load(v + 16) with h = 7 { h + rt_hash(rt_load(rt_load(v + 32) + i * 16), rt_load(t + 8)) }
+  } else if rt_is_short(v) {
+    rt_mix(v, 1)
   } else {
     rt_hash_bytes(v + 32, rt_load(v + 16), 7)
   }
@@ -576,7 +632,7 @@ fn rt_exit(code: Int) {
 
 // A process that helps with a `parallel for` stops in silence. The first process then repeats its work, so what gets
 // reported is always the first mistake in order.
-fn rt_complain(s: Int) { if rt_load(rt_global(125)) == 0 { let _ = rt_write(2, s + 32, rt_load(s + 16)) } }
+fn rt_complain(s: Int) { if rt_load(rt_global(125)) == 0 { let _ = rt_write(2, rt_at(s), rt_size(s)) } }
 
 fn rt_die(message: Int) {
   rt_flush()
@@ -587,7 +643,7 @@ fn rt_die(message: Int) {
 
 fn rt_stop(message: Int, at: Int) {
   rt_flush()
-  let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("trap: ")), message)
+  let start = rt_say(rt_ptr("trap: "), message)
   rt_complain(rt_say(rt_say(rt_say(start, rt_ptr("\n  at ")), at), rt_ptr("\n")))
   rt_exit(101)
 }
@@ -601,7 +657,7 @@ fn rt_place(at: Int) -> Int {
     let next = rt_paths() + 8 + i * 16
     if rt_load(next) <= line { next } else { found }
   }
-  let path = rt_say(rt_say(rt_text(0, 0), rt_load(file + 8)), rt_ptr(":"))
+  let path = rt_say(rt_say(rt_ptr(""), rt_load(file + 8)), rt_ptr(":"))
   let lined = rt_say(rt_show_int(path, line - rt_load(file) + 1), rt_ptr(":"))
   rt_show_int(lined, bit_and(at, 1023))
 }
@@ -613,27 +669,27 @@ fn rt_overflow() {
 }
 
 fn rt_out_of(what: Int, i: Int, middle: Int, n: Int) -> Int {
-  let index = rt_show_int(rt_say(rt_text(0, 0), what), i)
+  let index = rt_show_int(rt_say(rt_ptr(""), what), i)
   rt_show_int(rt_say(index, middle), n)
 }
 fn rt_bad_index(xs: Int, i: Int, at: Int) {
   rt_trap(rt_out_of(rt_ptr("index "), i, rt_ptr(" is outside a list of "), rt_load(xs + 16)), at)
 }
 fn rt_bad_byte(s: Int, i: Int) {
-  let message = rt_out_of(rt_ptr("byte "), i, rt_ptr(" is outside a text of "), rt_load(s + 16))
+  let message = rt_out_of(rt_ptr("byte "), i, rt_ptr(" is outside a text of "), rt_size(s))
   rt_stop(message, rt_ptr("a call to `byte`"))
 }
 fn rt_bad_call(texts: Int, i: Int, at: Int) { rt_trap(rt_load(texts + i * 8), at) }
 
 fn rt_unequal(a: Int, b: Int, t: Int, message: Int, at: Int) {
-  let left = rt_show(rt_say(rt_say(rt_text(0, 0), message), rt_ptr("\n    left:  ")), a, t)
+  let left = rt_show(rt_say(rt_say(rt_ptr(""), message), rt_ptr("\n    left:  ")), a, t)
   rt_trap(rt_show(rt_say(left, rt_ptr("\n    right: ")), b, t), at)
 }
 
 // `main` ended with a failure.
 fn rt_failed(error: Int, t: Int) {
   rt_flush()
-  rt_complain(rt_say(rt_interp(rt_say(rt_text(0, 0), rt_ptr("error: ")), error, t), rt_ptr("\n")))
+  rt_complain(rt_say(rt_interp(rt_ptr("error: "), error, t), rt_ptr("\n")))
   rt_exit(1)
 }
 
@@ -702,61 +758,64 @@ fn rt_cat_list(a: Int, b: Int) -> Int {
 }
 
 fn rt_chars(s: Int, t: Int) -> Int {
-  let out = rt_next_char(s, 0, rt_list(t, 0, rt_load(s + 16)))
+  let n = rt_size(s)
+  let out = rt_next_char(rt_at(s), n, rt_list(t, 0, n))
   rt_rel(s)
   out
 }
-fn rt_next_char(s: Int, i: Int, out: Int) -> Int {
-  if i >= rt_load(s + 16) {
+fn rt_next_char(at: Int, left: Int, out: Int) -> Int {
+  if left == 0 {
     out
   } else {
-    let n = rt_char_size(s, i, 1)
-    rt_next_char(s, i + n, rt_push(out, rt_text(s + i + 32, n)))
+    let n = rt_char_size(at, left, 1)
+    rt_next_char(at + n, left - n, rt_push(out, rt_text(at, n)))
   }
 }
-fn rt_char_size(s: Int, i: Int, n: Int) -> Int {
-  if i + n < rt_load(s + 16) && bit_and(rt_load_byte(s + i + n + 32), 192) == 128 { rt_char_size(s, i, n + 1) } else { n }
+fn rt_char_size(at: Int, left: Int, n: Int) -> Int {
+  if n < left && bit_and(rt_load_byte(at + n), 192) == 128 { rt_char_size(at, left, n + 1) } else { n }
 }
 
 fn rt_split(s: Int, separator: Int, t: Int) -> Int {
-  if rt_load(separator + 16) == 0 {
+  if separator == 1 {
     rt_stop(rt_ptr("`split` needs a separator; use `chars` to split every character"), rt_ptr("a call to `split`"))
   }
-  let out = rt_next_part(s, separator, 0, rt_list(t, 0, 4))
+  let from = rt_at(s)
+  let out = rt_next_part(from, from + rt_size(s), rt_at_too(separator), rt_size(separator), rt_list(t, 0, 4))
   rt_rel(s)
   rt_rel(separator)
   out
 }
-fn rt_next_part(s: Int, separator: Int, from: Int, out: Int) -> Int {
-  let i = rt_search_text(s, separator, from)
-  if i < 0 {
-    rt_push(out, rt_text(s + from + 32, rt_load(s + 16) - from))
+fn rt_next_part(from: Int, end: Int, separator: Int, width: Int, out: Int) -> Int {
+  let at = rt_search_text(from, end, separator, width)
+  if at < 0 {
+    rt_push(out, rt_text(from, end - from))
   } else {
-    rt_next_part(s, separator, i + rt_load(separator + 16), rt_push(out, rt_text(s + from + 32, i - from)))
+    rt_next_part(at + width, end, separator, width, rt_push(out, rt_text(from, at - from)))
   }
 }
 
 fn rt_find_text(s: Int, part: Int, from: Int, t: Int) -> Int {
-  if from < 0 || from > rt_load(s + 16) {
-    let message = rt_out_of(rt_ptr("byte "), from, rt_ptr(" is outside a text of "), rt_load(s + 16))
+  let n = rt_size(s)
+  if from < 0 || from > n {
+    let message = rt_out_of(rt_ptr("byte "), from, rt_ptr(" is outside a text of "), n)
     rt_stop(message, rt_ptr("a call to `find_text`"))
   }
-  let i = if rt_load(part + 16) == 0 { from } else { rt_search_text(s, part, from) }
+  let start = rt_at(s)
+  let at = if part == 1 { start + from } else { rt_search_text(start + from, start + n, rt_at_too(part), rt_size(part)) }
   rt_rel(s)
   rt_rel(part)
-  if i < 0 { rt_none(t) } else { rt_some(t, i) }
+  if at < 0 { rt_none(t) } else { rt_some(t, at - start) }
 }
-// Where a part that is not empty next appears, or -1.
-fn rt_search_text(s: Int, part: Int, from: Int) -> Int {
-  let width = rt_load(part + 16)
-  let last = s + 32 + rt_load(s + 16) - width
-  let at = rt_seek(s + from + 32, last + 1, rt_load_byte(part + 32))
+// Where the `width` bytes at `part` next appear from `from` on, or -1. They have to be some.
+fn rt_search_text(from: Int, end: Int, part: Int, width: Int) -> Int {
+  let last = end - width
+  let at = rt_seek(from, last + 1, rt_load_byte(part))
   if at > last {
     -1
-  } else if rt_same_bytes(at, part + 32, width) {
-    at - s - 32
+  } else if rt_same_bytes(at, part, width) {
+    at
   } else {
-    rt_search_text(s, part, at - s - 31)
+    rt_search_text(at + 1, end, part, width)
   }
 }
 // The first address from `at` on that holds this byte, or one from `end` on.
@@ -776,7 +835,7 @@ fn rt_seek_byte(at: Int, end: Int, byte: Int) -> Int {
 }
 
 fn rt_join(parts: Int, separator: Int) -> Int {
-  let out = for i in 0..rt_load(parts + 16) with b = rt_text(0, 0) {
+  let out = for i in 0..rt_load(parts + 16) with b = rt_ptr("") {
     rt_say(if i == 0 { b } else { rt_say(b, separator) }, rt_load(parts + i * 8 + 32))
   }
   rt_rel(parts)
@@ -786,8 +845,9 @@ fn rt_join(parts: Int, separator: Int) -> Int {
 
 fn rt_space(c: Int) -> Bool { c == 32 || c >= 9 && c <= 13 }
 fn rt_trim(s: Int) -> Int {
-  let from = rt_trim_start(s + 32, rt_load(s + 16))
-  let out = rt_text(from, rt_trim_end(from, s + 32 + rt_load(s + 16)) - from)
+  let at = rt_at(s)
+  let from = rt_trim_start(at, rt_size(s))
+  let out = rt_text(from, rt_trim_end(from, at + rt_size(s)) - from)
   rt_rel(s)
   out
 }
@@ -809,10 +869,11 @@ fn rt_some(t: Int, x: Int) -> Int {
 }
 
 fn rt_parse_int(s: Int, t: Int) -> Int {
-  let minus = if rt_load_byte(s + 32) == 45 { 1 } else { 0 }
-  let n = rt_load(s + 16)
+  let at = rt_at(s)
+  let minus = if rt_load_byte(at) == 45 { 1 } else { 0 }
+  let n = rt_size(s)
   // Built up below zero, which reaches the smallest integer. 1 stands for a mistake.
-  let below = if n == minus { 1 } else { rt_parse(s + 32 + minus, n - minus, 0) }
+  let below = if n == minus { 1 } else { rt_parse(at + minus, n - minus, 0) }
   rt_rel(s)
   if below > 0 || minus == 0 && below != 0 && below == 0 - below {
     rt_none(t)
@@ -832,19 +893,20 @@ fn rt_parse(at: Int, n: Int, value: Int) -> Int {
 }
 
 fn rt_slice(s: Int, from: Int, to: Int) -> Int {
-  let n = rt_load(s + 16)
+  let n = rt_size(s)
+  let at = rt_at(s)
   if from < 0 || to < from || to > n {
     let start = rt_out_of(rt_ptr("bytes "), from, rt_ptr(" to "), to)
     rt_stop(rt_show_int(rt_say(start, rt_ptr(" are outside a text of ")), n), rt_ptr("a call to `slice`"))
   }
-  if rt_inside(s, from, n) || rt_inside(s, to, n) {
+  if rt_inside(at, from, n) || rt_inside(at, to, n) {
     rt_stop(rt_ptr("this cuts a character in two"), rt_ptr("a call to `slice`"))
   }
-  let out = rt_text(s + from + 32, to - from)
+  let out = rt_text(at + from, to - from)
   rt_rel(s)
   out
 }
-fn rt_inside(s: Int, i: Int, n: Int) -> Bool { i < n && bit_and(rt_load_byte(s + i + 32), 192) == 128 }
+fn rt_inside(at: Int, i: Int, n: Int) -> Bool { i < n && bit_and(rt_load_byte(at + i), 192) == 128 }
 
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }
 fn rt_push_bytes(b: Int, value: Int, width: Int) -> Int {
@@ -879,7 +941,11 @@ fn rt_push_all(b: Int, more: Int) -> Int {
   rt_rel(more)
   s
 }
-fn rt_push_text(b: Int, more: Int) -> Int { rt_push_all(b, more) }
+fn rt_push_text(b: Int, more: Int) -> Int {
+  let s = rt_say(b, more)
+  rt_rel(more)
+  s
+}
 
 fn rt_in_bytes(b: Int, from: Int, to: Int, where_text: Int) {
   if from < 0 || to < from || to > rt_load(b + 16) { rt_stop(rt_ptr("these bytes are outside the buffer"), where_text) }
@@ -902,8 +968,8 @@ fn rt_copy_text(b: Int, from: Int, to: Int) -> Int {
 }
 fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
   rt_in_bytes(b, from, to, rt_ptr("a call to `copy_bytes`"))
-  let s = rt_copy_text(b, from, to)
-  rt_store(s + 8, t)
+  let s = rt_object(t, b + from + 32, to - from)
+  rt_rel(b)
   s
 }
 // WebAssembly asks worker.js, and the systems of Apple draw with Metal. Everywhere else there is no such system call.
@@ -996,7 +1062,9 @@ fn rt_probe_word(m: Int, key: Int, h: Int) -> Int {
   }
 }
 // The same for a key that is a text.
-fn rt_find_name(m: Int, key: Int) -> Int { rt_probe_name(m, key, rt_hash_bytes(key + 32, rt_load(key + 16), 7)) }
+fn rt_find_name(m: Int, key: Int) -> Int {
+  if rt_is_short(key) { rt_find_word(m, key) } else { rt_probe_name(m, key, rt_hash_bytes(key + 32, rt_load(key + 16), 7)) }
+}
 fn rt_probe_name(m: Int, key: Int, h: Int) -> Int {
   let i = bit_and(h, rt_load(m + 40) - 1)
   let n = bit_and(rt_shr(rt_load(rt_load(m + 48) + rt_shr(i, 1) * 8), i * 32), 4294967295)
@@ -1100,6 +1168,8 @@ fn rt_put_word(m: Int, key: Int, value: Int) -> Int {
   }
   out
 }
+// And for one that is a text. A short one is a number here too.
+fn rt_put_name(m: Int, key: Int, value: Int) -> Int { if rt_is_short(key) { rt_put_word(m, key, value) } else { rt_put(m, key, value) } }
 fn rt_done_with(m: Int, key: Int) {
   if rt_load(rt_load(rt_load(m + 8) + 8)) >= 3 { rt_rel(key) }
   rt_rel(m)
@@ -1144,8 +1214,8 @@ fn rt_out(at: Int, n: Int) {
   }
 }
 fn host_Console_print(s: Int) {
-  rt_out(s + 32, rt_load(s + 16))
-  rt_out(rt_ptr("\n") + 32, 1)
+  rt_out(rt_at(s), rt_size(s))
+  rt_out(rt_at(rt_ptr("\n")), 1)
   rt_rel(s)
   // A terminal shows each line at once. 1 is a terminal, 2 is anything else.
   if rt_load(rt_global(7)) == 0 {
@@ -1162,7 +1232,7 @@ fn host_Console_print_error(s: Int) {
 }
 fn host_Console_read_line(t: Int) -> Int {
   rt_flush()
-  let line = rt_read_line(rt_text(0, 0), 0)
+  let line = rt_read_line(rt_ptr(""), 0)
   if line == 0 { rt_none(t) } else { rt_some(t, line) }
 }
 // Reads up to the next line break. `got` says whether there was anything, even an empty line.
@@ -1220,25 +1290,32 @@ fn rt_reason(b: Int, code: Int) -> Int {
   else if code == 39 { rt_say(b, rt_ptr("Directory not empty")) }
   else { rt_show_int(rt_say(b, rt_ptr("system error ")), code) }
 }
-fn rt_open(path: Int, flags: Int, access: Int) -> Int { rt_syscall(257, -100, path + 32, flags, access, 0, 0) }
+fn rt_open(path: Int, flags: Int, access: Int) -> Int { rt_syscall(257, -100, rt_at(path), flags, access, 0, 0) }
 fn rt_close(f: Int) { let _ = rt_syscall(3, f, 0, 0, 0, 0, 0) }
 
 fn host_Files_read(path: Int, t: Int, e: Int) -> Int fails Int {
+  let out = rt_read_file(path, t, e)?
+  if rt_load(out + 16) < 8 {
+    let s = rt_text(out + 32, rt_load(out + 16))
+    rt_rel(out)
+    s
+  } else {
+    out
+  }
+}
+fn host_Files_read_bytes(path: Int, t: Int, e: Int) -> Int fails Int { rt_read_file(path, t, e)? }
+// Makes an object of type `t`, however small the file is.
+fn rt_read_file(path: Int, t: Int, e: Int) -> Int fails Int {
   let f = rt_open(path, 0, 0)
   if f < 0 { fail rt_file_error(path, f, e) }
   // Room for all of it, if the file has a size. Otherwise, or if it grows, there is more room later.
   let size = rt_syscall(8, f, 0, 2, 0, 0, 0)
   let _ = rt_syscall(8, f, 0, 0, 0, 0, 0)
   let room = if size > 0 && size < 1099511627776 { size + 1 } else { 4096 }
-  let out = rt_read_all(f, rt_sized(rt_text_type(), 0, room, 33 + room))
+  let out = rt_read_all(f, rt_sized(t, 0, room, 33 + room))
   rt_close(f)
   if out < 0 { fail rt_file_error(path, out, e) }
   rt_rel(path)
-  out
-}
-fn host_Files_read_bytes(path: Int, t: Int, e: Int) -> Int fails Int {
-  let out = host_Files_read(path, t, e)?
-  rt_store(out + 8, t)
   out
 }
 fn rt_read_all(f: Int, b: Int) -> Int {
@@ -1255,7 +1332,7 @@ fn rt_read_all(f: Int, b: Int) -> Int {
 }
 fn rt_save(path: Int, text: Int, access: Int) -> Int {
   let f = rt_open(path, 577, access)
-  let done = if f < 0 { f } else { rt_write(f, text + 32, rt_load(text + 16)) }
+  let done = if f < 0 { f } else { rt_write(f, rt_at(text), rt_size(text)) }
   if f >= 0 { rt_close(f) }
   rt_rel(text)
   done
@@ -1270,16 +1347,16 @@ fn host_Files_write_program(path: Int, code: Int, t: Int, e: Int) -> Int fails I
   let _ = rt_unlink(path)
   let done = rt_save(path, code, 493)
   if done < 0 { fail rt_file_error(path, done, e) }
-  let _ = rt_syscall(268, -100, path + 32, 493, 0, 0, 0)
+  let _ = rt_syscall(268, -100, rt_at(path), 493, 0, 0, 0)
   rt_rel(path)
   0
 }
 fn host_Files_replace(path: Int, data: Int, t: Int, e: Int) -> Int fails Int {
   rt_make_folders(path, 1)
   let _ = rt_syscall(318, rt_global(123), 8, 0, 0, 0, 0)
-  let draft = rt_letters(rt_say(rt_say(rt_text(0, 0), path), rt_ptr(".")), rt_load(rt_global(123)), 8)
+  let draft = rt_letters(rt_say(rt_say(rt_ptr(""), path), rt_ptr(".")), rt_load(rt_global(123)), 8)
   let saved = rt_save(draft, data, 438)
-  let done = if saved < 0 { saved } else { rt_syscall(264, -100, draft + 32, -100, path + 32, 0, 0) }
+  let done = if saved < 0 { saved } else { rt_syscall(264, -100, rt_at(draft), -100, rt_at_too(path), 0, 0) }
   if done < 0 { let _ = rt_unlink(draft) }
   rt_rel(draft)
   if done < 0 { fail rt_file_error(path, done, e) }
@@ -1298,18 +1375,18 @@ fn host_Files_write_at(path: Int, at: Int, data: Int, t: Int, e: Int) -> Int fai
 }
 // Creates the folders on the way to a file, from byte `i` of its path on.
 fn rt_make_folders(path: Int, i: Int) {
-  let n = rt_load(path + 16)
-  let end = rt_line_byte(path + 32, i, if i > n { i } else { n }, 47)
+  let n = rt_size(path)
+  let end = rt_line_byte(rt_at(path), i, if i > n { i } else { n }, 47)
   if end < n {
-    let folder = rt_text(path + 32, end)
-    let _ = rt_syscall(258, -100, folder + 32, 511, 0, 0, 0)
+    let folder = rt_text(rt_at(path), end)
+    let _ = rt_syscall(258, -100, rt_at(folder), 511, 0, 0, 0)
     rt_rel(folder)
     rt_make_folders(path, end + 1)
   }
 }
 fn rt_unlink(path: Int) -> Int {
-  let done = rt_syscall(263, -100, path + 32, 0, 0, 0, 0)
-  if done == -21 { rt_syscall(263, -100, path + 32, 512, 0, 0, 0) } else { done }
+  let done = rt_syscall(263, -100, rt_at(path), 0, 0, 0, 0)
+  if done == -21 { rt_syscall(263, -100, rt_at(path), 512, 0, 0, 0) } else { done }
 }
 fn host_Files_remove(path: Int, t: Int, e: Int) -> Int fails Int {
   let done = rt_unlink(path)
@@ -1413,7 +1490,7 @@ fn host_Process_program() -> Int {
 }
 fn rt_own_file() -> Int {
   let buffer = rt_alloc(4096)
-  let n = rt_syscall(267, -100, rt_ptr("/proc/self/exe") + 32, buffer, 4096, 0, 0)
+  let n = rt_syscall(267, -100, rt_at(rt_ptr("/proc/self/exe")), buffer, 4096, 0, 0)
   if n < 0 { rt_die(rt_ptr("cannot find the file of this program")) }
   let path = rt_text(buffer, n)
   rt_give_back(buffer, 4096)
@@ -1428,8 +1505,8 @@ fn rt_variable(at: Int, name: Int) -> Int {
   let entry = rt_load(at)
   if entry == 0 {
     0
-  } else if rt_starts(entry, name + 32) {
-    entry + rt_load(name + 16)
+  } else if rt_starts(entry, rt_at(name)) {
+    entry + rt_size(name)
   } else {
     rt_variable(at + 8, name)
   }
@@ -1492,13 +1569,19 @@ fn rt_launch(command: Int) -> Int {
   }
 }
 fn rt_copy_and_start(command: Int, n: Int) -> Int {
-  let argv = rt_alloc(n * 8 + 8)
-  for i in 0..n { rt_store(argv + i * 8, rt_load(command + i * 8 + 32) + 32) }
+  // The arguments, 0, and then a word for each of them that is a short text.
+  let argv = rt_alloc(n * 16 + 8)
+  for i in 0..n {
+    let arg = rt_load(command + i * 8 + 32)
+    let own = argv + (n + i) * 8 + 8
+    if rt_is_short(arg) { rt_store(own, rt_shr(arg, 8)) }
+    rt_store(argv + i * 8, if rt_is_short(arg) { own } else { arg + 32 })
+  }
   rt_store(argv + n * 8, 0)
   // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
   let child = if n == 0 { -1 } else { rt_syscall(56, 16657, 0, 0, 0, 0, 0) }
   if child == 0 { rt_start(rt_load(command + 32), argv) }
-  rt_give_back(argv, n * 8 + 8)
+  rt_give_back(argv, n * 16 + 8)
   child
 }
 fn rt_wait(child: Int) -> Int {
@@ -1506,12 +1589,12 @@ fn rt_wait(child: Int) -> Int {
   if rt_syscall(61, child, rt_global(123), 0, 0, 0, 0) == -4 { rt_wait(child) } else { rt_load(rt_global(123)) }
 }
 fn rt_start(name: Int, argv: Int) {
-  let n = rt_load(name + 16)
-  if rt_line_byte(name + 32, 0, n, 47) < n {
-    let _ = rt_syscall(59, name + 32, argv, rt_environment(), 0, 0, 0)
+  let n = rt_size(name)
+  if rt_line_byte(rt_at(name), 0, n, 47) < n {
+    let _ = rt_syscall(59, rt_at(name), argv, rt_environment(), 0, 0, 0)
   } else {
     let path = rt_variable(rt_environment(), rt_ptr("PATH="))
-    rt_search(name, argv, if path == 0 { rt_ptr("/usr/bin:/bin") + 32 } else { path })
+    rt_search(name, argv, if path == 0 { rt_at(rt_ptr("/usr/bin:/bin")) } else { path })
   }
   let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
 }
@@ -1522,7 +1605,7 @@ fn rt_search(name: Int, argv: Int, path: Int) {
   let size = rt_c_size(path, 0)
   let n = rt_line_byte(path, 0, size, 58)
   let file = rt_say(rt_say(rt_text(path, n), if n == 0 { rt_ptr(".") } else { rt_ptr("") }), rt_ptr("/"))
-  let _ = rt_syscall(59, rt_say(file, name) + 32, argv, rt_environment(), 0, 0, 0)
+  let _ = rt_syscall(59, rt_at(rt_say(file, name)), argv, rt_environment(), 0, 0, 0)
   if n < size { rt_search(name, argv, path + n + 1) }
 }
 
@@ -1533,18 +1616,18 @@ fn host_Process_platform() -> Int { rt_platform() }
 fn host_Process_temp_dir() -> Int {
   let base = rt_variable(rt_environment(), rt_ptr("TMPDIR="))
   let folder = if base == 0 || rt_load_byte(base) == 0 {
-    rt_say(rt_text(0, 0), if rt_on("android-arm64") { rt_ptr("/data/local/tmp") } else { rt_ptr("/tmp") })
+    rt_say(rt_ptr(""), if rt_on("android-arm64") { rt_ptr("/data/local/tmp") } else { rt_ptr("/tmp") })
   } else {
     rt_text(base, rt_c_size(base, 0))
   }
   let _ = rt_syscall(318, rt_global(123), 8, 0, 0, 0, 0)
   let path = rt_letters(rt_say(folder, rt_ptr("/agua-")), rt_load(rt_global(123)), 8)
-  let made = rt_syscall(258, -100, path + 32, 448, 0, 0, 0)
+  let made = rt_syscall(258, -100, rt_at(path), 448, 0, 0, 0)
   if made == -17 {
     rt_rel(path)
     host_Process_temp_dir()
   } else {
-    if made < 0 { rt_die(rt_reason(rt_say(rt_say(rt_text(0, 0), rt_ptr("cannot create ")), path), 0 - made)) }
+    if made < 0 { rt_die(rt_reason(rt_say(rt_ptr("cannot create "), path), 0 - made)) }
     path
   }
 }
@@ -1552,7 +1635,7 @@ fn rt_letters(b: Int, random: Int, n: Int) -> Int {
   if n == 0 {
     b
   } else {
-    let letter = rt_add(b, rt_ptr("abcdefghijklmnopqrstuvwxyz012345") + 32 + bit_and(random, 31), 1)
+    let letter = rt_add(b, rt_at(rt_ptr("abcdefghijklmnopqrstuvwxyz012345")) + bit_and(random, 31), 1)
     rt_letters(letter, rt_shr(random, 5), n - 1)
   }
 }
@@ -1688,7 +1771,7 @@ fn rt_copies(w: Int, i: Int, n: Int, copies: Int, shared: Int, started: Int, c: 
     rt_store(w + 48, 1)
     rt_gap(rt_load(w + 16), i, n)
   } else {
-    let file = rt_syscall(319, rt_ptr("agua") + 32, 0, 0, 0, 0, 0)
+    let file = rt_syscall(319, rt_at(rt_ptr("agua")), 0, 0, 0, 0, 0)
     let sized = if file < 0 { file } else { rt_syscall(77, file, rt_share(), 0, 0, 0, 0) }
     let child = if sized < 0 { -1 } else { rt_syscall(56, 17, 0, 0, 0, 0, 0) }
     if child == 0 {
@@ -1762,7 +1845,7 @@ fn rt_deliver(w: Int) {
 // Copies a value to newly allocated memory. The old object then points to the new one, so shared parts stay shared.
 // A value nested too deeply for the stack is left to the first process, which has no need to copy it.
 fn rt_carry(p: Int, t: Int, depth: Int) -> Int {
-  if !rt_boxed(t) || rt_load(p) < 0 {
+  if !rt_boxed(t) || rt_is_short(p) || rt_load(p) < 0 {
     p
   } else if rt_load(p) == 0 {
     rt_keep(rt_load(p + 8))
@@ -1800,9 +1883,7 @@ fn rt_carried(p: Int, t: Int, kind: Int, depth: Int) -> Int {
     }
     q
   } else {
-    let q = rt_text(p + 32, n)
-    rt_store(q + 8, t)
-    q
+    rt_object(t, p + 32, n)
   }
 }
 
@@ -1846,7 +1927,7 @@ fn rt_live_start(at: Int, words: Int, find: Int) {
 }
 fn rt_live_path(s: Int, name: Int) -> Int {
   let folder = rt_load(s + 8)
-  rt_say(rt_say(rt_text(folder + 32, rt_load(folder + 16)), rt_ptr("/")), name)
+  rt_say(rt_say(rt_say(rt_ptr(""), folder), rt_ptr("/")), name)
 }
 
 // Makes the changes of the image at `at`. Two words say where they are and how many.
@@ -1866,7 +1947,7 @@ fn rt_reload() {
 }
 fn rt_load_images(s: Int) {
   let n = rt_load(s) + 1
-  let name = rt_show_int(rt_text(0, 0), n)
+  let name = rt_show_int(rt_ptr(""), n)
   let path = rt_live_path(s, name)
   let f = rt_open(path, 0, 0)
   rt_rel(name)
@@ -1957,9 +2038,9 @@ fn rt_evaluate(s: Int, at: Int, n: Int) {
 }
 // The dot at the end says that the file is complete.
 fn rt_answer(s: Int, kind: Int, text: Int) {
-  let name = rt_say(rt_show_int(rt_text(0, 0), rt_load(s + 32)), rt_ptr(".out"))
+  let name = rt_say(rt_show_int(rt_ptr(""), rt_load(s + 32)), rt_ptr(".out"))
   let path = rt_live_path(s, name)
-  let _ = rt_save(path, rt_say(rt_say(rt_say(rt_text(0, 0), kind), text), rt_ptr(".")), 384)
+  let _ = rt_save(path, rt_say(rt_say(rt_say(rt_ptr(""), kind), text), rt_ptr(".")), 384)
   rt_rel(path)
   rt_rel(name)
 }
@@ -1967,7 +2048,7 @@ fn rt_answer(s: Int, kind: Int, text: Int) {
 // These take the place of `rt_stop`, `rt_read_line`, `rt_edits` and `rt_next_edit`.
 fn rt_live_stop(message: Int, at: Int) {
   let s = rt_load(rt_global(127))
-  let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("trap: ")), message)
+  let start = rt_say(rt_ptr("trap: "), message)
   let whole = rt_say(rt_say(start, rt_ptr("\n  at ")), at)
   if rt_load(rt_global(125)) == 0 && s != 0 && rt_load(s + 16) != 0 {
     rt_answer(s, rt_ptr("!"), whole)
@@ -2025,8 +2106,8 @@ fn rt_run_tests(tests: Int, attempt: Int) -> Int {
   let s = rt_alloc(1152)
   for i in 0..144 { rt_store(s + i * 8, 0) }
   rt_store(rt_global(127), s)
-  rt_store(s + 16, rt_text(0, 0))
-  rt_store(s + 24, rt_text(0, 0))
+  rt_store(s + 16, rt_ptr(""))
+  rt_store(s + 24, rt_ptr(""))
   rt_store(s + 112, rt_load(rt_global(0)))
   rt_store(s + 120, attempt)
   let runs = rt_load(rt_load(rt_global(1)) + 16)
@@ -2036,8 +2117,8 @@ fn rt_run_tests(tests: Int, attempt: Int) -> Int {
     host_Console_print(rt_ptr("nothing to test: write a `test`, or give a function a `requires` or `ensures`"))
     1
   } else {
-    let failed = rt_run_cases(tests + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0, rt_text(0, 0))
-    let passed = rt_say(rt_show_int(rt_say(rt_text(0, 0), rt_ptr("\n")), n - failed), rt_ptr(" passed, "))
+    let failed = rt_run_cases(tests + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0, rt_ptr(""))
+    let passed = rt_say(rt_show_int(rt_ptr("\n"), n - failed), rt_ptr(" passed, "))
     host_Console_print(rt_say(rt_show_int(passed, failed), rt_ptr(" failed")))
     if failed == 0 { 0 } else { 1 }
   }
@@ -2089,7 +2170,7 @@ fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries:
   }
 }
 fn rt_say_held(c: Int, passed: Int, limit: Int) -> Int {
-  let named = rt_say(rt_say(rt_text(0, 0), rt_ptr("ok    ")), rt_load(c))
+  let named = rt_say(rt_ptr("ok    "), rt_load(c))
   if rt_load(c + 24) == 0 {
     host_Console_print(named)
   } else {
@@ -2101,11 +2182,11 @@ fn rt_say_held(c: Int, passed: Int, limit: Int) -> Int {
 fn rt_most_steps(c: Int) -> Int { if rt_load(c + 24) == 0 { 2000000000 } else { 2000000 } }
 
 fn rt_say_failed(c: Int, message: Int, place: Int) {
-  host_Console_print(rt_say(rt_say(rt_text(0, 0), rt_ptr("FAIL  ")), rt_load(c)))
+  host_Console_print(rt_say(rt_ptr("FAIL  "), rt_load(c)))
   rt_say_reason(message, place)
 }
 fn rt_say_reason(message: Int, place: Int) {
-  let start = rt_say(rt_say(rt_text(0, 0), rt_ptr("  ")), message)
+  let start = rt_say(rt_ptr("  "), message)
   host_Console_print(rt_say(rt_say(start, rt_ptr("\n    at ")), place))
 }
 fn rt_report(c: Int) {
@@ -2114,8 +2195,8 @@ fn rt_report(c: Int) {
   if n == 0 {
     rt_say_failed(c, rt_load(s + 16), rt_load(s + 24))
   } else {
-    host_Console_print(rt_say(rt_say(rt_text(0, 0), rt_ptr("FAIL  ")), rt_load(c)))
-    let start = rt_say(rt_text(0, 0), rt_ptr("  counterexample: "))
+    host_Console_print(rt_say(rt_ptr("FAIL  "), rt_load(c)))
+    let start = rt_ptr("  counterexample: ")
     let named = rt_say(if rt_load(c + 16) == 0 { start } else { rt_say(start, rt_load(c)) }, rt_ptr("("))
     let shown = for i in 0..n with b = named { rt_show(rt_comma(b, i), rt_load(s + 640 + i * 8), rt_load(c + 48 + i * 8)) }
     host_Console_print(rt_say(shown, rt_ptr(")")))
@@ -2183,7 +2264,7 @@ fn rt_test_stop(message: Int, at: Int) {
 // And this one that of `rt_cores`.
 fn rt_one_core() -> Int { 1 }
 fn rt_unhandled(error: Int, t: Int, at: Int) {
-  rt_trap(rt_show(rt_say(rt_text(0, 0), rt_ptr("this failed with ")), error, t), at)
+  rt_trap(rt_show(rt_ptr("this failed with "), error, t), at)
 }
 
 // ---- Making inputs ----
@@ -2264,7 +2345,7 @@ fn rt_some_char(k: Int) -> Int {
   }
 }
 fn rt_make_chars(b: Int) -> Int {
-  if rt_load(b + 16) < 24 && rt_draw(5) != 0 { rt_make_chars(rt_say(b, rt_some_char(rt_draw(14)))) } else { b }
+  if rt_size(b) < 24 && rt_draw(5) != 0 { rt_make_chars(rt_say(b, rt_some_char(rt_draw(14)))) } else { b }
 }
 fn rt_make_text() -> Int {
   let s = rt_load(rt_global(127))
@@ -2276,7 +2357,7 @@ fn rt_make_text() -> Int {
   } else if k == 4 && rt_load(texts) > 0 {
     rt_keep(rt_load(texts + 8 + rt_draw(rt_load(texts)) * 8))
   } else {
-    let made = rt_make_chars(rt_text(0, 0))
+    let made = rt_make_chars(rt_ptr(""))
     if seen < 32 {
       rt_store(s + 384 + seen * 8, rt_keep(made))
       rt_store(s + 88, seen + 1)

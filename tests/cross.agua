@@ -14,6 +14,7 @@ fn cases() -> List<Case> {
     Case { name: "phone", path: "tests/phone.agua", runs: true },
     Case { name: "memory", path: "tests/memory.agua", runs: true },
     Case { name: "parallel", path: "tests/parallel.agua", runs: true },
+    Case { name: "shorts", path: "tests/shorts.agua", runs: true },
     Case { name: "start", path: "tests/start.agua", runs: true },
     Case { name: "cross", path: "tests/cross.agua", runs: false },
     Case { name: "agua", path: "compiler", runs: false },

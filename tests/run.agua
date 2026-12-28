@@ -211,12 +211,12 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
 fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ran = agua(under, ["build", "examples/hello.agua", "-o", "${under.folder}/refused", "--optimize", "--target", "windows-x64"])?
   let refused = verdict("clang is not asked to build for Windows", ran.status == 2 && has_text(ran.output, "windows-x64 yet"), ran)
-  for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua"] with failed = refused {
+  for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua"] with failed = refused {
     let exe = "${under.folder}/program"
     let native = agua(under, ["build", path, "-o", exe])?
-    let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\nlast' | \"\$0\" a 'b c'", exe])?
+    let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
     let optimized = agua(under, ["build", path, "-o", exe, "--optimize"])?
-    let theirs = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\nlast' | \"\$0\" a 'b c'", exe])?
+    let theirs = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
     let ok = native.status == 0 && optimized.status == 0 && mine.output != "" && mine == theirs
     failed + verdict("clang agrees on ${path}", ok, mine)
   }

@@ -80,6 +80,8 @@ fn w_flag(b: Bytes, c: Compared, condition: Int, framed: Bool) -> Bytes {
     w_op(w_operand(w_get(b, c.left), c.right, framed), w_condition(condition))
   }
 }
+// Whether the text in register 0 is a short one, in 32 bits.
+fn w_is_short(b: Bytes) -> Bytes { w_op(w_small(w_place(b, 0), 1), 113) }
 fn w_registers(b: Bytes, n: Int) -> Bytes { for i in 0..n with out = b { w_get(out, i) } }
 fn w_results(b: Bytes) -> Bytes { w_set(w_set(b, 1), 0) }
 
@@ -373,10 +375,28 @@ layer Wasm(
     become refs = refs.push(Ref { at: start.byte_count() + 1, to: LibraryKey(name), add: 0, width: -6 })
     become code = w_answer(name, w_op(start, 16))
   }
-  fn add_owner() {
+  fn jump_if_short(label: Int) {
+    become code = w_op(w_is_short(code), 13)
+    become fixes = fixes.push(code.byte_count()).push(label)
+  }
+  fn load_short_byte(outside: Int) {
+    become code = w_op(w_op(w_op(w_number(w_op(w_number(w_get(w_get(code, 1), 0), 254), 131), 1), 136), 90), 13)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    let letters = w_op(w_number(w_get(code, 0), 8), 136)
+    become code = w_set(w_op(w_number(w_op(w_op(w_number(w_get(letters, 1), 3), 134), 136), 255), 131), 0)
+  }
+  fn add_owner(text: Bool) {
+    let start = if text { w_op(w_is_short(code), 69).push_bytes(16388, 2) } else { code }
     // Only counts above zero change.
-    let asked = w_number(w_tee(w_load(w_place(code, 0), 0), w_spare()), 0).push_bytes(85, 1).push_bytes(16388, 2)
+    let asked = w_number(w_tee(w_load(w_place(start, 0), 0), w_spare()), 0).push_bytes(85, 1).push_bytes(16388, 2)
     become code = w_op(w_store(w_op(w_number(w_get(w_place(asked, 0), w_spare()), 1), 124), 0), 11)
+    if text { become code = w_op(code, 11) }
+  }
+  fn drop_owner(text: Bool) {
+    let start = w_op(w_registers(if text { w_op(w_is_short(code), 69).push_bytes(16388, 2) } else { code }, taken(names, ReleaseKey)), 16)
+    become refs = refs.push(Ref { at: start.byte_count(), to: ReleaseKey, add: 0, width: -6 })
+    become code = w_results(start)
+    if text { become code = w_op(code, 11) }
   }
   fn release_routine(free: Key) {
     // Stops at nothing, and at a constant.
