@@ -37,6 +37,10 @@ fn main() needs Clock, Console, Files, Process {
   Process.exit(status)
 }
 
+fn host_path(path: Str) -> Str needs Process {
+  if Process.platform().starts_with("windows") { path.split("\\").join("/") } else { path }
+}
+
 fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
   let building = line.get(0) == Some("build")
   let optimize = building && line.contains("--optimize")
@@ -50,7 +54,7 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
   let args = for a in plain with rest = [] { if building && (a == "--optimize" || a == "--worker") { rest } else { rest.push(a) } }
   let verb = args.get(0).or("")
   let given = args.get(1).or("")
-  let file = if Process.platform().starts_with("windows") { given.split("\\").join("/") } else { given }
+  let file = host_path(given)
   if ["help", "--help", "-h"].contains(verb) && args.len() == 1 {
     Console.print(usage())
     0
@@ -71,7 +75,7 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
   } else if verb == "lock" && args.len() == 2 {
     lock(file)?
   } else if verb == "add" && args.len() == 3 {
-    add_gota(given, args[2])?
+    add_gota(given, host_path(args[2]))?
   } else if verb == "offer" && args.len() == 4 {
     offer(file, args[2], args[3])?
   } else if verb == "prove" && args.len() == 2 {
@@ -81,17 +85,17 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
   } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
     search(file, args[3])?
   } else if worker && (args.len() == 2 || args.len() == 4 && args[2] == "-o") {
-    write_worker(file, without_slash(args.get(3).or("${without_extension(without_slash(file))}-worker")))?
+    write_worker(file, without_slash(host_path(args.get(3).or("${without_extension(without_slash(file))}-worker"))))?
     0
   } else if verb == "build" && args.len() == 2 {
     build(file, without_extension(file) ++ (if target.starts_with("windows-") { ".exe" } else if target == "wasm" { ".wasm" } else { "" }), target, optimize)?
   } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
-    build(file, args[3], target, optimize)?
+    build(file, host_path(args[3]), target, optimize)?
   } else if verb == "emit" && args.len() == 2 {
     Console.print(to_c(file, false)?)
     0
   } else if verb == "emit" && args.len() == 3 && file == "--test" {
-    Console.print(to_c(args[2], true)?)
+    Console.print(to_c(host_path(args[2]), true)?)
     0
   } else {
     fail usage()
@@ -314,7 +318,7 @@ fn cache_folder() -> Option<Str> needs Process {
   let home = Process.variable("HOME").or("")
   let shared = Process.variable("XDG_CACHE_HOME").or(if home == "" { "" } else { "${home}/.cache" })
   let folder = Process.variable("AGUA_CACHE").or(if shared == "" { "" } else { "${shared}/agua" })
-  if folder == "" { None } else { Some(folder) }
+  if folder == "" { None } else { Some(host_path(folder)) }
 }
 
 // The compiler's own bytes say which compiler this is.

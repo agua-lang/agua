@@ -5,9 +5,13 @@ struct Ran { status: Int, output: Str }
 // What the checks need to know: the compiler under test and a folder for scratch files.
 struct Under { agua: Str, folder: Str }
 
-fn main() needs Console, Files, Process fails FileError {
+fn windows() -> Bool needs Process { Process.platform().starts_with("windows-") }
+
+fn main() needs Clock, Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
-  let failed = own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + everywhere(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
+  let failed = if Process.args().get(1) == Some("--reference") { backends(under)? } else {
+    own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + everywhere(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
+  }
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
   Process.exit(if failed == 0 { 0 } else { 1 })
@@ -15,8 +19,16 @@ fn main() needs Console, Files, Process fails FileError {
 
 // Runs the compiler and collects what it prints.
 fn agua(under: Under, args: List<Str>) -> Ran needs Files, Process fails FileError {
+  capture(under, args, "${under.folder}/cache")?
+}
+
+fn capture(under: Under, args: List<Str>, cache: Str) -> Ran needs Files, Process fails FileError {
   let out = "${under.folder}/output"
-  let status = Process.run(["sh", "-c", "out=\$1; AGUA_CACHE=\$2; export AGUA_CACHE; shift 2; \"\$@\" >\"\$out\" 2>&1", "sh", out, "${under.folder}/cache", under.agua] ++ args)
+  let status = if windows() {
+    Process.run(["node", "tests/windows.mjs", "run", out, cache, under.agua] ++ args)
+  } else {
+    Process.run(["sh", "-c", "out=\$1; AGUA_CACHE=\$2; export AGUA_CACHE; shift 2; \"\$@\" >\"\$out\" 2>&1", "sh", out, cache, under.agua] ++ args)
+  }
   Ran { status, output: Files.read(out)? }
 }
 
@@ -210,15 +222,33 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
 // Code from clang and code Agua writes itself must do the same.
 fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ran = agua(under, ["build", "examples/hello.agua", "-o", "${under.folder}/refused", "--optimize"])?
-  let refused = verdict("only WebAssembly takes --optimize", ran.status == 2 && has_text(ran.output, "--optimize is only for --target wasm"), ran)
+  let optimize = verdict("only WebAssembly takes --optimize", ran.status == 2 && has_text(ran.output, "--optimize is only for --target wasm"), ran)
+  let source = "${under.folder}/my program.agua"
+  let path = if windows() { source.split("/").join("\\") } else { source }
+  Files.write(source, "fn main() {}")?
+  let overwrite = agua(under, ["build", path, "-o", path])?
+  let refused = optimize + verdict("build leaves the source alone", overwrite.status == 2 && Files.read(source)? == "fn main() {}", overwrite)
   for path in ["tests/runtime.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
-    let exe = "${under.folder}/program"
+    let exe = "${under.folder}/program.exe"
     let native = agua(under, ["build", path, "-o", exe])?
-    let mine = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
-    let compiled = agua(Under { ..under, agua: "sh" }, ["-c", "\"$0\" emit \"$1\" | clang -std=gnu11 -w -O2 -x c - -o \"$2\"", under.agua, path, exe])?
-    let theirs = agua(Under { ..under, agua: "sh" }, ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe])?
-    let ok = native.status == 0 && compiled.status == 0 && mine.output != "" && mine == theirs
-    failed + verdict("clang agrees on ${path}", ok, mine)
+    let reference = "cross/${path.split("/")[1]}.txt"
+    let shell = Under { ..under, agua: "sh" }
+    let run = ["-c", "printf 'one\n\n1234567\n12345678\nlast' | \"\$0\" a 'b c'", exe]
+    let mine = if windows() {
+      let out = "${under.folder}/output"
+      let status = Process.run(["node", "tests/windows.mjs", "input", out, "${under.folder}/cache", exe, "a", "b c"])
+      Ran { status, output: Files.read(out)? }
+    } else { agua(shell, run)? }
+    // The C runtime needs Unix. CI brings its answers from the Linux build.
+    let agrees = if windows() {
+      "${mine.status}\n${mine.output}" == Files.read(reference)?
+    } else {
+      let compiled = agua(shell, ["-c", "\"$0\" emit \"$1\" | clang -std=gnu11 -w -O2 -x c - -o \"$2\"", under.agua, path, exe])?
+      let theirs = agua(shell, run)?
+      if Process.args().get(1) == Some("--reference") { Files.write(reference, "${theirs.status}\n${theirs.output}")? }
+      compiled.status == 0 && mine == theirs
+    }
+    failed + verdict("clang agrees on ${path}", native.status == 0 && mine.output != "" && agrees, mine)
   }
 }
 
@@ -233,14 +263,13 @@ fn everywhere(under: Under) -> Int needs Console, Files, Process fails FileError
 // A program has to do on a phone what it does here. The simulator runs what Agua makes for it when one has started, and Linux
 // on ARM64 runs programs for Android.
 fn phones(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let native = without_errors(under, [under.agua, "run", "tests/phone.agua"])?
   let here = Process.platform()
   let simulator = here == "macos-arm64" && has_text(agua(Under { ..under, agua: "xcrun" }, ["simctl", "list", "devices", "booted"])?.output, "(Booted)")
-  if here == "linux-arm64" {
+  if here == "linux-arm64" || simulator {
+    let native = without_errors(under, [under.agua, "run", "tests/phone.agua"])?
     // The usual folder for scratch files on Android is not there.
-    phone(under, "android-arm64", ["env", "TMPDIR=${under.folder}"], native)?
-  } else if simulator {
-    phone(under, "ios-sim-arm64", ["xcrun", "simctl", "spawn", "booted"], native)?
+    if simulator { phone(under, "ios-sim-arm64", ["xcrun", "simctl", "spawn", "booted"], native)? }
+    else { phone(under, "android-arm64", ["env", "TMPDIR=${under.folder}"], native)? }
   } else {
     Console.print("ok    skipped: nothing here runs programs for phones")
     0
@@ -304,9 +333,10 @@ fn optimized_web(under: Under, node: Under, path: Str, native: Ran) -> Int needs
 // The services of `worker`, which need a WebAssembly that can wait. Node has that from 24.20 on.
 fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails FileError {
   let folder = "${under.folder}/waiting"
-  let built = agua(under, ["build", "tests/worker.agua", "--worker", "-o", folder])?
+  let out = if windows() { folder.split("/").join("\\") } else { folder }
+  let built = agua(under, ["build", "tests/worker.agua", "--worker", "-o", out])?
   let settings = Files.read("${folder}/wrangler.jsonc")?
-  let bound = built.status == 0 && has_text(settings, "DATABASE") && has_text(settings, "BUCKET") && has_text(settings, "EMAIL") && has_text(settings, "LIMITER")
+  let bound = built.status == 0 && has_text(settings, "\"name\": \"waiting\"") && has_text(settings, "DATABASE") && has_text(settings, "BUCKET") && has_text(settings, "EMAIL") && has_text(settings, "LIMITER")
   let failed = verdict("a Worker gets the settings for its services", bound, built)
   if agua(node, ["-e", "process.exit(WebAssembly.Suspending ? 0 : 1)"])?.status != 0 {
     Console.print("ok    skipped: this Node is too old for a Worker that waits")
@@ -456,26 +486,28 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
   let fresh = "${under.folder}/without-cache"
   let start = Files.read("examples/bank.agua")?
   let first = Edited { text: start, failed: 0 }
-  let without = Under { ..under, agua: "env" }
   let done = for e in edits with s = first {
     let text = if e.from == "" { s.text } else { s.text.split(e.from).join(e.to) }
     Files.write(file, text)?
     let built = agua(under, ["build", file, "-o", mine])?
-    let again = agua(without, ["AGUA_CACHE=", under.agua, "build", file, "-o", fresh])?
+    let again = capture(under, ["build", file, "-o", fresh], "")?
     let ok = (e.from == "" || has_text(s.text, e.from)) && built.status == 0 && again.status == 0
-      && Process.run(["cmp", "-s", mine, fresh]) == 0
+      && Files.read_bytes(mine)? == Files.read_bytes(fresh)?
     let name = "the cache keeps up with: ${e.to.split("\n").join(" ")}"
     let checked = for verb in ["test", "prove"] with failed = 0 {
       let ran = agua(under, [verb, file])?
-      failed + verdict("agua ${verb}: ${name}", ran.status < 2 && ran == agua(without, ["AGUA_CACHE=", under.agua, verb, file])?, ran)
+      failed + verdict("agua ${verb}: ${name}", ran.status < 2 && ran == capture(under, [verb, file], "")?, ran)
     }
     Edited { text, failed: s.failed + checked + verdict(name, ok, built) }
   }
-  let _ = Process.run(["sh", "-c", "for f in \"\$0\"/cache/*; do printf x >>\"\$f\"; done", under.folder])
+  for name in Files.list("${under.folder}/cache")? {
+    let path = "${under.folder}/cache/${name}"
+    Files.replace(path, Files.read_bytes(path)?.push_text("x"))?
+  }
   let built = agua(under, ["build", file, "-o", mine])?
-  let ok = built.status == 0 && Process.run(["cmp", "-s", mine, fresh]) == 0
+  let ok = built.status == 0 && Files.read_bytes(mine)? == Files.read_bytes(fresh)?
   let tested = agua(under, ["test", file])?
-  let sound = tested == agua(without, ["AGUA_CACHE=", under.agua, "test", file])?
+  let sound = tested == capture(under, ["test", file], "")?
   done.failed + verdict("a damaged cache is ignored", ok && sound, built)
 }
 struct Edited { text: Str, failed: Int }
@@ -484,7 +516,7 @@ struct Edited { text: Str, failed: Int }
 // Edits a program while it runs. It has to keep its state through all of it.
 enum Step { Change(Str, Str), Say(Str), See(Str), Ask(Str, Str), Look }
 
-fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError {
+fn reloading(under: Under) -> Int needs Clock, Console, Files, Process fails FileError {
   let steps = [
     Say("apple"), See("apple: 5 | [Item { name: \"apple\", price: 5 }]"),
     Ask("Till.total()", "5\n"),
@@ -527,7 +559,7 @@ fn reloading(under: Under) -> Int needs Console, Files, Process fails FileError 
 }
 
 // Only code that `agua` writes itself can draw with the GPU so far, so `agua eval` does it.
-fn graphics(under: Under) -> Int needs Console, Files, Process fails FileError {
+fn graphics(under: Under) -> Int needs Clock, Console, Files, Process fails FileError {
   let on_mac = Process.platform().starts_with("macos-")
   let answer = if on_mac { "alike\n" } else { "trap: this system cannot do that\n  at a service of `worker`, or drawing with a GPU\n" }
   let ask = "compare(ui::draw_on_gpu(shown()) catch { problem => trap(problem) }, ui::draw(shown()))"
@@ -573,7 +605,7 @@ fn window(under: Under) -> Int needs Console, Files, Process fails FileError {
 }
 
 // Runs a program from `tests` under `agua dev`, and goes through the steps.
-fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs Console, Files, Process fails FileError {
+fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs Clock, Console, Files, Process fails FileError {
   let folder = "${under.folder}/${name}"
   let _ = Process.run(["mkdir", folder])
   let file = "${folder}/live.agua"
@@ -583,16 +615,21 @@ fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs 
     "AGUA_CACHE=\$2/cache; export AGUA_CACHE; mkfifo \"\$1/in\"; sleep 60 >\"\$1/in\" & echo \$! >\"\$1/holder\"",
     "(\"\$0\" dev \"\$1/live.agua\" <\"\$1/in\" >\"\$1/live\" 2>&1; echo \"status \$?\" >>\"\$1/live\") &",
   ].join("\n")
-  let _ = Process.run(["sh", "-c", start, under.agua, folder, under.folder])
+  if windows() {
+    Files.write("${folder}/live.in", "")?
+    let _ = Process.start(["node", "tests/windows.mjs", "dev", "${folder}/live", "${under.folder}/cache", under.agua, "dev", file])
+  } else { let _ = Process.run(["sh", "-c", start, under.agua, folder, under.folder]) }
   let failed = for step in steps with failed = 0 {
     let problem = match step {
       Change(from, to) => {
-        Files.write("${file}.new", Files.read(file)?.split(from).join(to))?
-        let _ = Process.run(["mv", "${file}.new", file])
+        Files.replace(file, empty_bytes().push_text(Files.read(file)?.split(from).join(to)))?
         ""
       }
       Say(line) => {
-        let _ = Process.run(["sh", "-c", "echo \"\$0\" >\"\$1/in\"", line, folder])
+        if windows() {
+          let input = "${folder}/live.in"
+          Files.replace(input, Files.read_bytes(input)?.push_text("${line}\n"))?
+        } else { let _ = Process.run(["sh", "-c", "echo \"\$0\" >\"\$1/in\"", line, folder]) }
         ""
       }
       See(text) => if appears(folder, text) { "" } else { "`${text}` did not appear" }
@@ -600,7 +637,7 @@ fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs 
         let ran = agua(under, ["eval", file, text])?
         if ran.output == answer { "" } else { "`${text}` gave ${ran.output}" }
       }
-      Look => {
+      Look => if !Process.platform().starts_with("linux-") { "" } else {
         // Not every system lets a program write to memory that it runs. Linux does, so it needs a check.
         let look = "test -d /proc || exit 0; maps=\$(cat /proc/\$(cat \"\$0\"/cache/live-*/pid)/maps) && ! echo \"\$maps\" | grep ' rwx'"
         let ran = agua(Under { ..under, agua: "sh" }, ["-c", look, under.folder])?
@@ -609,18 +646,19 @@ fn session(under: Under, name: Str, title: Str, steps: List<Step>) -> Int needs 
     }
     if problem == "" { failed } else { failed + verdict(title, false, Ran { status: 1, output: problem }) }
   }
-  let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder])
+  if windows() { Files.write("${folder}/live.end", "")? } else { let _ = Process.run(["sh", "-c", "kill \$(cat \"\$0/holder\")", folder]) }
   let ended = appears(folder, "status 0")
   failed + verdict(title, failed == 0 && ended, Ran { status: 0, output: Files.read("${folder}/live")? })
 }
 
-fn appears(folder: Str, text: Str) -> Bool needs Process {
-  let wait = "for i in \$(seq 500); do grep -qF -- \"\$1\" \"\$0/live\" 2>/dev/null && exit 0; sleep 0.01; done; exit 1"
-  Process.run(["sh", "-c", wait, folder, text]) == 0
+fn appears(folder: Str, text: Str) -> Bool needs Clock, Files {
+  for _ in 0..500 with found = false {
+    if found || has_text(Files.read("${folder}/live") catch { _ => "" }, text) { true } else { Clock.pause(10); false }
+  }
 }
 
 fn itself(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let next = "${under.folder}/agua"
+  let next = "${under.folder}/agua.exe"
   let built = agua(under, ["build", "compiler", "-o", next])?
   let failed = verdict("builds itself", built.status == 0, built)
   let mine = agua(under, ["emit", "compiler"])?

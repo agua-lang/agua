@@ -1,9 +1,22 @@
 // What the runtime does, printed. tests/run.agua checks that native code and clang agree on it.
 
 enum Bad { Worse(Int) }
+fn remove_tree(folder: Str) -> Int needs Process {
+  if Process.platform().starts_with("windows-") {
+    Process.run(["cmd", "/d", "/c", "rmdir", "/s", "/q", folder.split("/").join("\\")])
+  } else { Process.run(["rm", "-r", folder]) }
+}
 fn many(a: Int, b: Str, c: Int, d: Str, e: Int, f: List<Int>, g: Int, h: Str, i: Str, j: Int) -> Str requires j > 0 { "${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}" }
 fn spin(a: Int, b: Str, c: Int, d: Str, e: Int, f: List<Int>, g: Int, h: Str, i: Str, j: Int) -> Str { if a == 0 { h ++ i ++ b } else { spin(a - 1, i, c, b, e, f.push(a), g, d, h, j) } }
 fn main() needs Console, Files, Process, Clock, Edits fails Bad {
+  let windows = Process.platform().starts_with("windows-")
+  if Process.args().get(0) == Some("wait") {
+    for _ in 0..1000 {
+      if (Files.read(Process.args()[1]) catch { _ => "" }) == "done" { Process.exit(23) }
+      Clock.pause(10)
+    }
+    Process.exit(1)
+  }
   Console.print(many(1, "b", 2, "d", 3, [4, 5], 6, "h" ++ "x", "i", 7))
   Console.print(spin(5, "1", 0, "2", 0, [], 0, "3", "4", 1))
   Console.print("${7 / -2} ${-7 % 3} ${1 - 9223372036854775807} ${-9223372036854775807 - 1} ${shift_left(1, 63)} ${shift_right(-1, 60)} ${shift_left(1, 64)}")
@@ -18,7 +31,10 @@ fn main() needs Console, Files, Process, Clock, Edits fails Bad {
   Files.remove("${d}/w") catch { _ => () }
   Files.write("${d}/b", "") catch { _ => () }
   Files.write("${d}/a", "") catch { _ => () }
-  Console.print("${Files.list(d) catch { _ => [] }} ${Process.run(["rm", "-r", d])} ${Process.run(["nope"])} ${Process.run(["sh", "-c", "kill -9 \$\$"])} ${Process.run(["sh", "-c", "exit 3"])}")
+  // Only Unix has signals. Windows can still return an exit code above 128.
+  let killed = if windows { ["cmd", "/c", "exit", "137"] } else { ["sh", "-c", "kill -9 \$\$"] }
+  let quit = if windows { ["cmd", "/c", "exit", "3"] } else { ["sh", "-c", "exit 3"] }
+  Console.print("${Files.list(d) catch { _ => [] }} ${remove_tree(d)} ${Process.run(["nope"])} ${Process.run(killed)} ${Process.run(quit)}")
   let folder = Process.temp_dir()
   let deep = "${folder}/one/two/file"
   Files.replace(deep, empty_bytes().push_text("kept é").push_bytes(0, 2)) catch { e => Console.print("${e}") }
@@ -27,19 +43,19 @@ fn main() needs Console, Files, Process, Clock, Edits fails Bad {
   Files.write_at(deep, 2, empty_bytes().push_text("PT")) catch { _ => () }
   Console.print("${Files.read(deep) catch { _ => "?" }}")
   Files.write_at("${folder}/none", 0, data) catch { NotFound(p) => Console.print("${p == "${folder}/none"}"), _ => Console.print("other") }
-  let id = Process.start(["sh", "-c", "read line <\"\$0\"; exit 7", deep])
-  let stuck = Process.start(["sleep", "60"])
+  let id = Process.start(if windows { ["cmd", "/c", "exit", "7"] } else { ["sh", "-c", "read line <\"\$0\"; exit 7", deep] })
+  let stuck = Process.start(if windows { [Process.program(), "wait", "${folder}/stop"] } else { ["sleep", "60"] })
   let none = Process.start(["nope"])
   let before = Clock.now_ms()
   Clock.pause(300)
   Console.print("${Clock.now_ms() - before >= 299} ${Process.ended(id)} ${Process.ended(id)} ${Process.ended(none)} ${Process.ended(stuck)} ${Process.is_running(stuck)}")
-  let _ = Process.run(["kill", "${stuck}"])
-  Clock.pause(100)
-  Console.print("${Process.ended(stuck)} ${Process.is_running(0)} ${Process.is_running(-1)} ${Process.is_running(99999999)}")
-  Console.print("${Process.run(["rm", "-r", folder])}")
-  Files.replace("/proc/nope/file", data) catch { NotFound(p) => Console.print(p), _ => Console.print("other") }
+  if windows { Files.write("${folder}/stop", "done") catch { _ => () } } else { let _ = Process.run(["kill", "${stuck}"]) }
+  for _ in 0..500 { if Process.ended(stuck) == None { Clock.pause(10) } }
+  Console.print("${Process.ended(stuck) == Some(if windows { 23 } else { 143 })} ${Process.is_running(0)} ${Process.is_running(-1)} ${Process.is_running(99999999)}")
+  Files.replace("${deep}/child", data) catch { _ => Console.print("cannot write inside a file") }
+  Console.print("${remove_tree(folder)}")
   Console.print("${Process.variable("AGUA_TEST_NOPE")} ${Process.variable("AGUA_CACHE") != None}")
-  Console.print("${Process.program().starts_with("/")}")
+  Console.print("${if windows { Process.program().slice(1, 3) == ":/" } else { Process.program().starts_with("/") }}")
   Console.print("${Edits.loaded()} ${Edits.next(0)} ${Edits.next(3)}")
   Console.print("${Process.args()} ${Clock.now_ms() > 1700000000000} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()} ${Console.read_line()}")
   Console.print_error("err")

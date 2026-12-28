@@ -2,7 +2,7 @@
 
 `agua dev FILE` keeps a program running and loads each edit into it. `agua eval FILE EXPRESSION` prints a value from inside
 it. The aim is the feedback of Clojure, without the ways in which a Clojure program and its source drift apart. It works on
-Linux and macOS, and [Windows](#macos-and-windows) comes next.
+Linux, macOS and [Windows](#macos-and-windows).
 
 ```
 $ agua dev shop.agua
@@ -131,11 +131,11 @@ About 5 ms of that is the wait until `agua dev` looks at the files again, which 
 - **Waiting for an edit and for something else** at the same time, which needs processes.
 - **Conversions of generic types**, and conversions that the author writes.
 - **Old images stay in memory** until the program ends.
-- **Windows**, as the next part says.
+- **Windows console input.** An edit waits while someone types a line, until they press Enter.
 
 ## macOS and Windows
 
-`agua dev` and `agua eval` do the same on Linux and macOS, and should on Windows. How entries, identities and conversions work does
+`agua dev` and `agua eval` do the same on Linux, macOS and Windows. How entries, identities and conversions work does
 not depend on the system. What does is how a program gets new code into memory, and how `agua dev` starts and watches it:
 
 | | Linux | macOS | Windows |
@@ -155,18 +155,14 @@ So most of the work was to stop relying on what only Linux allows. The first thr
    keep fixed addresses, since that makes them smaller on x86-64.
 3. **Start and watch programs without a shell.** Done, with new operations in `Process`, `Clock` and `Files`.
 4. **macOS**, together with its native backend. Done: the whole test suite passes on macOS 27.
-5. **Windows**, together with its native backend. Edits load under Wine; Windows itself comes next.
+5. **Windows.** The suite sends lines to the running program through a pipe that Node keeps open between edits.
 
 A new backend is only done when `agua dev` works on it. The reloading checks in `tests/run.agua` then run on every system
-that we release for. The checks themselves still start programs through a shell, which has to change for Windows.
+that we release for.
 
 This is only about development. Released programs have no entries and never load code, so a program that Apple has to
 approve needs no permission for it. Phones do not allow it either, so there we reload WebAssembly while developing, as the
 [roadmap](roadmap.md#5-the-web-and-phones) says.
-
-We have only tried reloading under Wine so far. The Windows column comes from what
-[Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc) documents and from that.
-In a Windows console, an edit waits while someone types a line, until they press Enter.
 
 ## What we decided against
 

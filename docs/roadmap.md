@@ -45,9 +45,9 @@ Next for the native backend:
   about 8 of the 13 ms for the compiler, and a compiler that stays in memory would not need most of it.
 - **Smaller and faster on macOS.** Printing a line takes 33 KB there, since code, constants and the signature each need pages
   of 16 KB. The compiler builds itself in about 160 ms on an M5 Pro, three times what 16 cores need on Linux.
-- **Windows.** CI runs programs for `windows-x64` on Windows Server 2025 and `windows-arm64` on Windows 11. Both build for all
-  targets. `agua dev` has only taken edits under Wine. The rest of the test suite expects the shell and the processes of
-  Unix, so it does not run there yet. `parallel for` runs in order, since Windows cannot copy a running process.
+- **Windows.** Both Windows compilers build for all ten targets. CI runs the full suite on Windows Server 2025 and
+  checks cross-compilation and language semantics on Windows 11 ARM64. `parallel for` runs in order, since Windows cannot
+  copy a running process.
 
 It is done when the whole test suite passes on it, with [`agua dev`](#2-hot-reloading) included.
 
@@ -94,8 +94,6 @@ and Windows as the native one. `--worker` makes a [server](language.md#servers) 
 `agua dev` keeps a program running and loads every edit into it, also when a type or a signature changes, and
 `agua eval` runs expressions inside it. [Hot reloading](reloading.md) says how it works and what is missing. Next:
 
-- **Windows.** `agua dev` and `agua eval` come with its native backend, not after it.
-  [The plan](reloading.md#macos-and-windows) says what it needs.
 - **Speed:** an edit takes 12 ms in a small program, and 35 ms in one the size of the compiler.
 
 **Done when** the same reloading checks pass on Linux, macOS and Windows, and saving a change to one

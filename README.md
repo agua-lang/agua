@@ -48,18 +48,27 @@ proved      withdraw
 
 ## Try it
 
-Install the latest [release](https://github.com/agua-lang/agua/releases) with [mise](https://mise.jdx.dev). There are
-binaries for Linux on x86-64 and ARM64, and for macOS on Apple silicon. Then try an example from this repository:
+On Windows x64, download the file ending in `-windows-x64.zip` from the [latest release](https://github.com/agua-lang/agua/releases/latest).
+Choose **Extract All**, open PowerShell in the extracted folder and run `.\agua.exe version`. To use `agua` from anywhere,
+add the folder containing `agua.exe` to your user `Path` and reopen PowerShell.
+
+On Linux (x86-64 or ARM64) and macOS (Apple silicon), install with [mise](https://mise.jdx.dev):
 
 ```sh
 mise use -g github:agua-lang/agua
+```
+
+Then try an example from this repository:
+
+```sh
 agua run examples/bank.agua
 agua test examples/bank.agua
 ```
 
-Agua writes executables without a C compiler or linker, and signs those for macOS. So each of these machines builds for every
-target with nothing else installed, and all of them write the same bytes. Only
-`--target wasm --optimize` needs another tool, `wasm-opt` from Binaryen.
+Agua offers ten build targets without a separate C compiler, linker or SDK, and signs executables for macOS.
+The Windows x64 download builds for both x64 and ARM64 Windows. Only
+`--target wasm --optimize` needs another tool, `wasm-opt` from Binaryen. Registry commands use `curl`, included in
+current versions of Windows. On Windows, `parallel for` runs one iteration at a time.
 
 To build Agua itself, see [below](#work-on-the-compiler).
 
@@ -81,7 +90,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 | `agua version` | Prints which release this is, or `dev` |
 
-`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program, with a module in each folder inside it. Native builds use all cores and keep what
+`FILE` is one `.agua` file, or a folder whose `.agua` files make up one program, with a module in each folder inside it. Native builds keep what
 they compiled in `~/.cache/agua`. `agua test` and `agua prove` keep results there too, and only repeat what an edit can
 change. Set `AGUA_CACHE` to another folder, or to nothing to turn this off.
 
@@ -103,6 +112,10 @@ the current sources, and checks that the result reproduces itself.
 ./build.sh
 build/agua run tests/run.agua build/agua
 ```
+
+On Windows, use the downloaded compiler instead of `build.sh`. To run the suite, extract the `cross` artifact from
+the same revision's Release workflow into `cross/` at the repository root. It includes the output of the Unix C runtime
+for comparison. With Node 24.24 and Git Bash, run `cross/agua-windows-x64.exe run tests/run.agua cross/agua-windows-x64.exe`.
 
 The sources must build with the checked-in `bootstrap/agua.c`. To use a new language feature in the compiler, first
 implement it, run `./build.sh --seed` to update that file, and then use it.

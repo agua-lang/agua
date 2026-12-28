@@ -360,8 +360,8 @@ layer X64(
     for h in homes { if h.kept { become code = x_mem(code, 137, 1, h.reg, 5, x_slot(h.slot)) } }
   }
   fn count_step(stop: Key) {
-    // dec qword [r15 + ..]; js ..
-    become code = x_mem(code, 255, 1, 1, 15, 8 * steps_global()).push_bytes(34831, 2).push_bytes(0, 4)
+    // dec qword [r15 + ..]; jns +5; call stop. The frame is already open, as for a trap.
+    become code = x_mem(code, 255, 1, 1, 15, 8 * steps_global()).push_bytes(121, 1).push_bytes(5, 1).push_bytes(232, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: stop, add: 0, width: 0 })
   }
   fn close_frame(words: Int) { become code = code.set_bytes(frame, (words + 1) / 2 * 16, 4) }
@@ -574,7 +574,8 @@ layer X64(
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
   fn jump_piece(to: Key) {
-    become code = code.push_bytes(233, 1).push_bytes(0, 4)
+    // A host stub still has its caller's return address. A trap inside a frame needs a new one for alignment.
+    become code = code.push_bytes(if frame == 0 { 233 } else { 232 }, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to, add: 0, width: 0 })
   }
   fn call_op(op: Int, _n: Int) {

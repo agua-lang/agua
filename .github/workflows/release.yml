@@ -26,6 +26,7 @@ jobs:
           persist-credentials: false
       - run: ./build.sh
       - run: mkdir cross && build/agua run tests/cross.agua build/agua cross
+      - run: build/agua run tests/run.agua build/agua --reference
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cross
@@ -64,12 +65,12 @@ jobs:
           path: cross
       - run: mkdir mine && build/agua run tests/cross.agua build/agua mine cross
 
-  # Nothing is built for Windows here: the compiler and the test come from Linux.
+  # Start from the compiler and the C runtime's answers from Linux.
   windows:
     name: Test on windows-2025
     needs: cross
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -83,8 +84,11 @@ jobs:
         with:
           name: cross
           path: cross
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
       - run: mkdir mine && cross/cross-windows-x64.exe cross/agua-windows-x64.exe mine cross
-      - run: cross/agua-windows-x64.exe test tests/semantics.agua
+      - run: cross/agua-windows-x64.exe run tests/run.agua cross/agua-windows-x64.exe
 
   check:
     name: Look for something to release
@@ -134,6 +138,8 @@ jobs:
             build/agua build compiler --target "$target" -o "out/$target/agua"
             tar -czf "dist/agua-$VERSION-$target.tar.gz" -C "out/$target" agua -C "$PWD" LICENSE
           done
+          build/agua build compiler --target windows-x64 -o out/agua.exe
+          zip -j "dist/agua-$VERSION-windows-x64.zip" out/agua.exe LICENSE
           test "$(out/linux-x64/agua version)" = "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -164,10 +170,12 @@ jobs:
           path: dist
       - run: |
           set -eu
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
           git cliff --unreleased --tag "$VERSION" > notes.md
           test -s notes.md
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
       - run: gh release create "$VERSION" dist/* --target "$GITHUB_SHA" --title "Agua $VERSION" --notes-file notes.md

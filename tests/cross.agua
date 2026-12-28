@@ -41,7 +41,9 @@ fn main() needs Console, Files, Process fails FileError {
 fn targets_of(agua: Str, mine: Str) -> List<Str> needs Files, Process fails FileError {
   let out = "${mine}/targets"
   Files.write(out, "")?
-  let _ = Process.run(["sh", "-c", "\"\$0\" build examples/hello.agua --target none 2>\"\$1\"", agua, out])
+  if Process.platform().starts_with("windows-") {
+    let _ = Process.run(["node", "tests/windows.mjs", "run", out, "", agua, "build", "examples/hello.agua", "--target", "none"])
+  } else { let _ = Process.run(["sh", "-c", "\"\$0\" build examples/hello.agua --target none 2>\"\$1\"", agua, out]) }
   Files.read(out)?.trim().split("--target takes one of ").join("").split(", ")
 }
 
@@ -64,7 +66,9 @@ fn run(mine: Str, others: Option<Str>, c: Case) -> Int needs Console, Files, Pro
   let here = Process.platform()
   let said = "${mine}/${c.name}.txt"
   let exe = file_of(others.or(mine), c.name, here)
-  let status = Process.run(["sh", "-c", "chmod +x \"\$0\" && \"\$0\" >\"\$1\" 2>/dev/null </dev/null", exe, said])
+  let status = if here.starts_with("windows-") {
+    Process.run(["node", "tests/windows.mjs", "stdout", said, "", exe])
+  } else { Process.run(["sh", "-c", "chmod +x \"\$0\" && \"\$0\" >\"\$1\" 2>/dev/null </dev/null", exe, said]) }
   Files.write("${said}.status", "${status}")?
   match others {
     Some(folder) => {

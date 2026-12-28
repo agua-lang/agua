@@ -112,6 +112,9 @@ fn many() -> Int {
 }
 
 fn main() needs Console, Files, Process fails FileError {
+  if Process.args().get(0) == Some("check") {
+    Process.exit(if Process.args() == ["check", "a", "", "1234567", "12345678"] { 0 } else { 1 })
+  }
   for n in 0..17 { Console.print(check(n)?) }
   Console.print(for i in 0..17 with s = "" { for j in 0..17 with s = s { s ++ sign(literal(i), literal(j)) } })
   Console.print(odd_ones())
@@ -121,8 +124,8 @@ fn main() needs Console, Files, Process fails FileError {
   // The lines that tests/run.agua writes.
   Console.print("${for line in ["one", "", "1234567", "12345678", "last", "none"] with all = [] { all.push(Console.read_line() == Some(line)) }}")
   // Short arguments, and names of programs, variables and files, go to the system.
-  let joined = "[ \"\$0\$1\$2\$3\" = a123456712345678 ]"
-  Console.print("${Process.run(["true"])} ${Process.run(["sh", "-c", joined, "a", "", "1234567", "12345678"])} ${Process.run(["no"])} ${Process.run(["/no"])}")
+  let ok = if Process.platform().starts_with("windows-") { ["cmd", "/c", "exit", "0"] } else { ["true"] }
+  Console.print("${Process.run(ok)} ${Process.run([Process.program(), "check", "a", "", "1234567", "12345678"])} ${Process.run(["no"])} ${Process.run(["/no"])}")
   Console.print("${Process.variable("NO")} ${Process.variable("NO_SUCH_ONE")}")
   Console.print("${(Files.read("no") catch { e => "${e}" })} ${(Files.read("no-such-file") catch { e => "${e}" })} ${Files.list("/")?.len() > 0}")
 }
