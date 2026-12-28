@@ -745,6 +745,18 @@ fn a_restored(code: Bytes, homes: List<Home>) -> Bytes {
 // Where a function goes from this label when the stack is used up.
 struct Full { label: Int, to: Key }
 
+// The register of the variable that the last instruction copied to register 0, or -1.
+fn a_copied(code: Bytes, last: Last, homes: List<Home>) -> Int {
+  match last {
+    Holds(end, slot, 0) => {
+      let home = home_at(homes, slot)
+      let copied = home >= 0 && end == code.byte_count() && code.number_at(end - 4, 4) == 2852127712 + home * 65536
+      if copied { home } else { -1 }
+    }
+    _ => -1
+  }
+}
+
 layer Arm64(
   homes: List<Home>, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last,
   touched: List<Int>, fixed: Bool, left: Int, calls: Bool, arrived: Int, full: Option<Full>,
@@ -937,30 +949,30 @@ layer Arm64(
       }
       Second => ()
     }
-    match op {
-      OpMul => {
-        // smulh x16, x0, ..; mul x0, x0, ..; cmp x16, x0, asr 63
-        if overflow != None { become code = a_regs(code, 2604694528, 16, 0, other) }
-        become code = a_regs(code, 2600500224, 0, 0, other)
-        if overflow != None { become code = a_regs(code, 3951098880, 31, 16, 0) }
+    if op == OpMul {
+      // smulh x16, x0, ..; mul x0, x0, ..; cmp x16, x0, asr 63
+      if overflow != None { become code = a_regs(code, 2604694528, 16, 0, other) }
+      become code = a_regs(code, 2600500224, 0, 0, other)
+      if overflow != None { become code = a_regs(code, 3951098880, 31, 16, 0) }
+    } else {
+      // Adding and subtracting set the flags, so an overflow shows. The result of a comparison is not kept.
+      let subtract = op == OpSub || op == OpCompare
+      let low = match by { Num(n) => if small { n } else { 0 }, _ => 0 }
+      let word = if small {
+        (if subtract == (low < 0) { 2969567232 } else { 4043309056 }) + (if low < 0 { -low } else { low }) * 1024
+      } else {
+        let base = match op { OpAnd => 2315255808, OpOr => 2852126720, OpXor => 3388997632, _ => if subtract { 3942645760 } else { 2868903936 } }
+        base + other * 65536
       }
-      OpAnd => { become code = a_regs(code, 2315255808, 0, 0, other) }
-      OpOr => { become code = a_regs(code, 2852126720, 0, 0, other) }
-      OpXor => { become code = a_regs(code, 3388997632, 0, 0, other) }
-      _ => {
-        // These set the flags, so an overflow shows. The result of a comparison is not kept.
-        let to = if op == OpCompare { 31 } else { 0 }
-        match by {
-          Num(n) => if small {
-            let subtract = (op == OpAdd) == (n < 0)
-            let size = if n < 0 { -n } else { n }
-            become code = a_word(code, (if subtract { 4043309056 } else { 2969567232 }) + size * 1024 + to)
-          } else {
-            become code = a_regs(code, if op == OpAdd { 2868903936 } else { 3942645760 }, to, 0, other)
-          }
-          _ => { become code = a_regs(code, if op == OpAdd { 2868903936 } else { 3942645760 }, to, 0, other) }
-        }
+      // If the last instruction only copied a variable to register 0, this one takes its place and reads the variable. Whoever
+      // compares may still use register 0.
+      let from = if op == OpCompare { -1 } else { a_copied(code, last, homes) }
+      become code = if from < 0 {
+        a_word(code, word + (if op == OpCompare { 31 } else { 0 }))
+      } else {
+        code.set_bytes(code.byte_count() - 4, word + from * 32, 4)
       }
+      become last = Start
     }
     match overflow {
       Some(label) => {
