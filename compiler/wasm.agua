@@ -64,10 +64,11 @@ fn w_condition(condition: Int) -> Int {
 
 // The address of a slot in memory, in 32 bits.
 fn w_slot(b: Bytes, slot: Int) -> Bytes { w_op(w_small(w_get(b, w_frame()), -8 * (slot + 1)), 106) }
+fn w_value(b: Bytes, slot: Int, framed: Bool) -> Bytes { if framed { w_load(w_slot(b, slot), 0) } else { w_get(b, w_frame() + slot) } }
 fn w_operand(b: Bytes, by: Operand, framed: Bool) -> Bytes {
   match by {
     Num(n) => w_number(b, n)
-    InSlot(slot) => if framed { w_load(w_slot(b, slot), 0) } else { w_get(b, w_frame() + slot) }
+    InSlot(slot) => w_value(b, slot, framed)
     Second => w_get(b, 1)
   }
 }
@@ -311,6 +312,20 @@ layer Wasm(
     let index = if byte_wide { w_get(w_get(code, 0), 1) } else { w_op(w_number(w_get(w_get(code, 0), 1), 3), 134) }
     let at = w_op(w_op(index, 124), 167)
     become code = w_set(if byte_wide { uleb(at.push_bytes(49, 2), 32) } else { w_load(at, 32) }, 0)
+  }
+  fn load_next(list: Int, index: Int, outside: Int) {
+    let item = w_set(w_value(w_set(w_value(code, list, framed), 0), index, framed), 1)
+    become code = w_op(w_op(w_load(w_place(w_get(item, 1), 0), 16), 90), 13)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    let at = w_op(w_op(w_op(w_number(w_get(w_get(code, 0), 1), 3), 134), 124), 167)
+    become code = w_set(w_load(at, 32), 0)
+  }
+  fn count_up(slot: Int) {
+    become code = if framed {
+      w_store(w_op(w_number(w_value(w_slot(code, slot), slot, true), 1), 124), 0)
+    } else {
+      w_set(w_op(w_number(w_value(code, slot, false), 1), 124), w_frame() + slot)
+    }
   }
   fn load_service(reg: Int, name: Str) {
     let start = w_small(code, 0).push_bytes(809, 2)

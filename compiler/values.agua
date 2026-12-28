@@ -716,9 +716,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   Machine.place_label(top)
   count_step()
   if over_list {
-    Machine.load_slot(0, from)
-    Machine.load_slot(1, k)
-    Machine.load_item(done, false)
+    Machine.load_next(from, k, done)
     let item = match known_type(l.iter.ty) {
       TyList(item) => item
       _ => TyInt
@@ -737,9 +735,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
     Some(a) => if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty) }
     None => ()
   }
-  Machine.load_slot(0, k)
-  Machine.apply(OpAdd, Num(1), None)
-  Machine.store_slot(k, 0)
+  Machine.count_up(k)
   Machine.jump(top)
   Machine.place_label(done)
   Gen.set_region(around)

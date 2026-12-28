@@ -55,6 +55,12 @@ struct Home { slot: Int, reg: Int, kept: Bool }
 // The register of a slot, or -1.
 fn home_at(homes: List<Home>, slot: Int) -> Int { for h in homes with found = -1 { if h.slot == slot { h.reg } else { found } } }
 
+// The register of a slot, or another one that it has to be loaded into.
+fn home_or(homes: List<Home>, slot: Int, other: Int) -> Int {
+  let home = home_at(homes, slot)
+  if home < 0 { other } else { home }
+}
+
 // Notes that the code at `at` reads or writes a slot in memory.
 fn touch(all: List<Int>, slot: Int, at: Int) -> List<Int> { all.push(shift_left(slot, 32) + at) }
 
@@ -166,6 +172,10 @@ service Machine {
   fn jump_if(condition: Int, label: Int)
   // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
   fn load_item(outside: Int, byte_wide: Bool)
+  // The item of a list for a loop, which has the list and the index in slots.
+  fn load_next(list: Int, index: Int, outside: Int)
+  // Adds 1 to a slot, which cannot overflow.
+  fn count_up(slot: Int)
   fn load_service(reg: Int, name: Str)
   fn store_service(name: Str, reg: Int)
 
@@ -460,6 +470,28 @@ layer X64(
     become code = x_mem(code, 59, 1, 1, 0, 16).push_bytes(33551, 2).push_bytes(0, 4)
     become fixes = fixes.push(code.byte_count() - 4).push(outside)
     become code = if byte_wide { code.push_bytes(35219884609352, 6) } else { code.push_bytes(140798888776, 5) }
+  }
+  fn load_next(list: Int, index: Int, outside: Int) {
+    let xs = home_or(homes, list, 0)
+    let i = home_or(homes, index, 1)
+    become touched = touch(touch(touched, list, code.byte_count()), index, code.byte_count())
+    if xs == 0 { become code = x_mem(code, 139, 1, 0, 5, x_slot(list)) }
+    if i == 1 { become code = x_mem(code, 139, 1, 1, 5, x_slot(index)) }
+    // cmp i, [xs + 16]; jae ..; mov rax, [xs + i * 8 + 32]
+    become code = x_mem(code, 59, 1, i, xs, 16).push_bytes(33551, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(outside)
+    let started = code.push_bytes(72 + i / 8 * 2 + xs / 8, 1).push_bytes(17547, 2)
+    become code = started.push_bytes(192 + i % 8 * 8 + xs % 8, 1).push_bytes(32, 1)
+  }
+  fn count_up(slot: Int) {
+    let home = home_at(homes, slot)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    // add .., 1
+    become code = if home < 0 {
+      x_mem(code, 131, 1, 0, 5, x_slot(slot)).push_bytes(1, 1)
+    } else {
+      code.push_bytes(x_rex(0, home), 1).push_bytes(131, 1).push_bytes(192 + home % 8, 1).push_bytes(1, 1)
+    }
   }
   fn load_service(reg: Int, name: Str) {
     become code = x_mem(code, 139, 1, x_reg(reg), 15, 1048576)
@@ -978,6 +1010,23 @@ layer Arm64(
     become fixes = fixes.push(code.byte_count()).push(outside)
     become code = a_regs(a_word(code, 1409286146), if byte_wide { 2332033024 } else { 2332036096 }, 16, 0, 1)
     become code = if byte_wide { a_word(code, 960495616 + 32 * 1024 + 16 * 32) } else { a_mem(code, true, 0, 16, 32) }
+  }
+  fn load_next(list: Int, index: Int, outside: Int) {
+    let xs = home_or(homes, list, 0)
+    let i = home_or(homes, index, 1)
+    become touched = touch(touch(touched, list, code.byte_count()), index, code.byte_count())
+    if xs == 0 { become code = a_mem(code, true, 0, 29, -8 * (list + 1)) }
+    if i == 1 { become code = a_mem(code, true, 1, 29, -8 * (index + 1)) }
+    // ldr x16, [xs, 16]; cmp i, x16; b.hs ..; add x16, xs, i, lsl 3; ldr x0, [x16, 32]
+    become code = a_regs(a_mem(code, true, 16, xs, 16), 3942645760, 31, i, 16)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    become code = a_mem(a_regs(a_word(code, 1409286146), 2332036096, 16, xs, i), true, 0, 16, 32)
+  }
+  fn count_up(slot: Int) {
+    let home = home_at(homes, slot)
+    let at = -8 * (slot + 1)
+    if home < 0 { become touched = touch(touched, slot, code.byte_count()) }
+    become code = if home < 0 { a_mem(a_add(a_mem(code, true, 16, 29, at), 16, 16, 1), false, 16, 29, at) } else { a_add(code, home, home, 1) }
   }
   fn load_service(reg: Int, name: Str) {
     become refs = refs.push(Ref { at: code.byte_count(), to: ServiceKey(name), add: 0, width: -3 })
