@@ -26,6 +26,15 @@ fn passes_on(n: Int, name: Str) -> Int fails Str {
 fn turn(a: Int, b: Int, c: Int, text: Str, left: Int) -> Str {
   if left == 0 { "${a} ${b} ${c} ${text}" } else { turn(b, c + left, a, if left % 9 == 0 { text ++ "${b % 10}" } else { text }, left - 1) }
 }
+// Loops that pass on some of their own variables as they are: texts and lists that others still use, move or edit.
+fn keep(xs: List<Str>, ys: List<Str>, s: Str, n: Int) -> Str {
+  if n == 0 { "${xs} ${ys} ${s}" } else if n % 3 == 0 { keep(xs, xs.push(s), s, n - 1) } else if n % 3 == 1 { keep(ys, ys, s ++ "+", n - 1) } else { keep(xs, ys.push("${n}"), s, n - 1) }
+}
+fn guarded(xs: List<Int>, i: Int, sum: Int) -> Int
+  requires i >= 0 && i <= xs.len()
+{
+  if i == xs.len() { sum } else if xs[i] == 7 { guarded(xs, xs.len(), sum) } else { guarded(xs, i + 1, sum + xs[i] * 8 - i) }
+}
 fn many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int) -> Int {
   for n in 0..50 with s = 0 { (s * 3 + a * n + b - c * d + e * n - f + g * h - i + j * n + mix(n, s, 1)) % 1000003 }
 }
@@ -58,6 +67,8 @@ fn main() needs Console {
     next % 10007
   }
   provide Kept(3, []) { Console.print("${counted(20)} ${counted(3)} ${end + b}") }
+  Console.print("${for i in 0..200 with s = keep(words, [], "s", 13) { if keep(words, [], "s", 13) == s { s } else { "changed" } }} ${words}")
+  Console.print("${guarded([1, 2, 3], 0, 0)} ${guarded([4, 5, 7, 9], 0, 1)} ${guarded([], 0, 2)}")
   let all = tree(6, 1)
   Console.print("${all.len()} ${for x in all with s = 0 { (s * 31 + x) % 1000003 }}")
 }

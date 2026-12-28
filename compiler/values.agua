@@ -61,7 +61,12 @@ fn two(a: TExpr, b: TExpr) -> Operand needs Gen, Machine {
       value(a, false)
       o
     }
-    None => {
+    None => if is_easy(a) {
+      value(b, false)
+      Machine.copy(1, 0)
+      load_easy(0, a)
+      Second
+    } else {
       let depth = Gen.depth()
       value(a, false)
       let slot = stash(TyInt)
@@ -548,7 +553,12 @@ fn op_of(op: Str) -> Op { if op == "+" { OpAdd } else if op == "-" { OpSub } els
 fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
   if op == "+" || op == "-" || op == "*" {
     let by = two(a, b)
-    Machine.apply(op_of(op), by, if Gen.is_raw() { None } else { Some(trap_label("integer overflow in `${op}`", at)) })
+    let power = match by { Num(n) => if op == "*" && Gen.is_raw() { power_of(n, 1) } else { 0 }, _ => 0 }
+    if power > 0 {
+      Machine.shift_by(true, power)
+    } else {
+      Machine.apply(op_of(op), by, if Gen.is_raw() { None } else { Some(trap_label("integer overflow in `${op}`", at)) })
+    }
   } else if op == "/" || op == "%" {
     let by = two(a, b)
     into_second(by)
@@ -577,6 +587,9 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     Machine.truth(compare_values(op, a, b))
   }
 }
+
+// Which power of two `n` is, from `k` on, or 0.
+fn power_of(n: Int, k: Int) -> Int { if k > 62 || shift_left(1, k) > n { 0 } else if shift_left(1, k) == n { k } else { power_of(n, k + 1) } }
 
 fn condition_of(op: Str) -> Int {
   match op {
@@ -907,9 +920,9 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
         let checked = sig.pre != []
         if checked || again {
           let depth = Gen.depth()
-          let slots = for a in args with slots = [] {
+          let slots = for i in 0..args.len() with slots = [] {
             // A jump to the start changes the variables, so they cannot be read later.
-            slots.push(if constant(a) != None { -1 } else { waiting_value(a) })
+            slots.push(if constant(args[i]) != None || again && stays(args[i], i) { -1 } else { waiting_value(args[i]) })
           }
           if checked {
             for i in 0..args.len() { if i >= 8 { pass_borrowed(i, args[i], slots[i]) } }
@@ -969,6 +982,15 @@ fn pass_borrowed(i: Int, e: TExpr, slot: Int) needs Gen, Machine {
   }
 }
 
+// Whether a function that starts again gets the same variable as its parameter `i`, which can then stay where it is. A value
+// with an owner has to be there still: only the last mention moves it.
+fn stays(e: TExpr, i: Int) -> Bool needs Gen {
+  match e.kind {
+    KVar(id, mention) => Gen.var_slot(id) == i && (Gen.is_last(mention) || !is_boxed(known_type(e.ty)))
+    _ => false
+  }
+}
+
 fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   let own = must(Gen.own())
   let holds = Gen.held()
@@ -976,10 +998,11 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   // Everything but the parameters and the waiting arguments goes out of scope.
   for h in live_holds(holds, 0).reverse() { if h.slot >= n && !slots.contains(h.slot) { release_hold(h) } }
   for i in 0..n {
-    let t = own.params[i].ty
-    argument(0, args[i], slots[i])
-    let dead = held_at(holds, i, holds.len() - 1) < 0
-    if dead { Machine.store_slot(i, 0) } else { replace_slot(i, t) }
+    if slots[i] >= 0 || !stays(args[i], i) {
+      argument(0, args[i], slots[i])
+      let dead = held_at(holds, i, holds.len() - 1) < 0
+      if dead { Machine.store_slot(i, 0) } else { replace_slot(i, own.params[i].ty) }
+    }
   }
   if Gen.whole().live && !Gen.is_raw() && n <= 8 {
     // Every pass looks for new code, and goes through the function's entry, which may lead there.
