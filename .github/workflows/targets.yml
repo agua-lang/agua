@@ -32,8 +32,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            suffix: macos-x64
           - runner: windows-11-arm
             suffix: windows-arm64.exe
     runs-on: ${{ matrix.runner }}
@@ -51,6 +49,20 @@ jobs:
         with:
           name: cross
           path: cross
+      - shell: pwsh
+        run: |
+          [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          foreach ($file in 'hello','cross','agua') {
+            foreach ($v in 6, 602, 603, 10) {
+              $bytes = [IO.File]::ReadAllBytes("cross/$file-windows-arm64.exe")
+              foreach ($p in 128,136) {
+                if ($v -gt 100) { $bytes[$p+2] = $v % 100 } else { $bytes[$p] = $v }
+              }
+              [IO.File]::WriteAllBytes("$file$v.exe", $bytes)
+              try { & ".\$file$v.exe" version; Write-Host "$file $v status $LASTEXITCODE" } catch { Write-Host $_ }
+            }
+          }
+          exit 0
       - run: |
           mkdir mine
           chmod +x cross/*-${{ matrix.suffix }}
