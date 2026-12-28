@@ -1,0 +1,9 @@
+<p>When a program takes the result of <code>lookup</code> apart at once, as in <code>m.lookup(key).or(0)</code> or in a <code>match</code>, Agua no longer makes an <code>Option</code> in memory for it. A <code>put</code> right after a <code>lookup</code> of the same key no longer searches the map again. You only have to build your programs again.</p>
+<p>These are times on one Linux machine with an x86-64 processor, for the same programs with 0.11.2 and now:</p>
+<ul>
+<li>Counting 3 million numbers in a map: 76 ms before, 36 ms now.</li>
+<li>Making and counting 3 million short texts in a map: 199 ms before, 147 ms now.</li>
+</ul>
+<p>Loops over a list and calculations take fewer steps, which mostly helps on ARM64. A program that prints one line takes 4,595 bytes, down from 4,917.</p>
+<h2>What does not work yet</h2>
+<p>This is for <code>lookup</code> in the function that uses its result. A function of your own that returns an <code>Option</code> still makes one.</p>

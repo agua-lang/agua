@@ -34,10 +34,9 @@ So the executables are the smallest here, but memory is not always. A Zig progra
 calls Linux itself is smaller still: 1.7 KB to print a line. Blood's executables also need the system's C library, and the
 others need nothing.
 
-`tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes between 0.7 and 1.1 times as long for
-calls, loops over a list, texts, trees, counting words and the compiler on one core, 1.3 times for editing a list and 1.4 times for
-counting numbers. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for most, 1.5 times for loops over a list, 1.6 times
-for counting numbers and 1.6 times for calls. We have not compared build
+`tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes 0.7 times as long for trees and
+for counting in a map, between 0.9 and 1.1 times for calls, loops over a list, texts and the compiler on one core, and 1.2 times for
+editing a list. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for all of them but calls, which take 1.5 times as long. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
@@ -55,9 +54,9 @@ It is done when the whole test suite passes on it, with [`agua dev`](#2-hot-relo
 
 Also next:
 
-- **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: no memory for an `Option` that is taken apart at
-  once, one search for a `lookup` and the `put` after it, and small functions of the runtime written in place. Counting numbers in a map
-  shows the need: C written by hand for only that takes 12 times less time. Once no benchmark takes more than
+- **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: small functions of the runtime written in
+  place, and no memory for an `Option` from other functions than `lookup` when it is taken apart at once. Counting numbers in a map
+  went from 175 ms to 36 ms, and C written by hand for only that takes 6.5 ms. Once no benchmark takes more than
   1.5 times as long as with clang, `--optimize` goes.
 - **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
 
