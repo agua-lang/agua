@@ -3,14 +3,15 @@
 // Headers of 512 bytes, then the code, then the constants. In memory each starts on a page of its own, and the globals
 // follow as zeros that take no space in the file. Only x86-64 can use a fixed address.
 
-fn win_code() -> Int { image_start() + 4096 }
+// Windows on ARM64 rejects the low image base that lets x86-64 use short absolute addresses.
+fn win_base(target: Str) -> Int { if target == "windows-arm64" { 5368709120 } else { image_start() } }
 fn win_paged(n: Int) -> Int { (n + 4095) / 4096 * 4096 }
 fn win_filled(n: Int) -> Int { (n + 511) / 512 * 512 }
 
 // `own` has the places of addresses in the constants. One below zero belongs to a `LibraryKey`, whose name comes right after
 // it. The program starts `skip` bytes into its code.
 fn win_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int, target: Str) -> Bytes {
-  let base = image_start()
+  let base = win_base(target)
   let arm = target == "windows-arm64"
   let missing = for k in 0..own.byte_count() / 8 with out = [] {
     let place = own.number_at(8 * k, 8)

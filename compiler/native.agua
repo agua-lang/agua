@@ -719,7 +719,7 @@ fn write_entry(w: Whole) needs Machine {
       Machine.address(2, raw(if windows { "rt_windows_symbol" } else { "rt_symbol" }), 0)
     } else if w.target.starts_with("windows-") {
       Machine.number(0, image_start())
-      Machine.number(1, win_code())
+      Machine.number(1, image_start() + 4096)
       Machine.address(2, raw("rt_windows_symbol"), 0)
     } else {
       Machine.number(0, image_start())
@@ -993,8 +993,9 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
     let out = filled(all, targets, at, at)
     mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
   } else if target.starts_with("windows-") {
-    let data_at = win_code() + win_paged(code_size(all))
-    let at = places_at(all, data_at, win_code())
+    let code_at = win_base(target) + 4096
+    let data_at = code_at + win_paged(code_size(all))
+    let at = places_at(all, data_at, code_at)
     let out = filled(all, targets, at, at)
     win_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
   } else {

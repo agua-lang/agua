@@ -419,7 +419,7 @@ fn live_image(
   let first = l.live.cells == 0
   let on_mac = target.starts_with("macos-")
   let on_windows = target.starts_with("windows-")
-  let base = if first && !on_mac { image_start() } else { 0 }
+  let base = if !first || on_mac { 0 } else if on_windows { win_base(target) } else { image_start() }
   // The first image says where its changes are and how many, as the others do in their longer start.
   let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else if on_windows { 4096 + 16 } else { elf_size() + 16 })
   // On macOS and Windows the entries of the program and what they lead to go between its code and its constants, so there has to be room.
