@@ -1,0 +1,29 @@
+// Numbers and texts of every length, since those of up to 8 bytes and numbers below 2^32 take shortcuts. What this prints is
+// the same through clang, which has another runtime.
+fn edges() -> List<Int> {
+  let tens = for _ in 0..18 with all = [1] { all.push(all[all.len() - 1] * 10) }
+  let twos = for i in 0..63 with all = tens { all.push(shift_left(1, i)) }
+  for n in twos with all = [0, 9223372036854775807, -9223372036854775807 - 1] { all ++ [n - 1, n, n + 1, -n, 1 - n, -n - 1] }
+}
+// Every length up to 40, and for each a text that differs in one place.
+fn texts() -> List<Str> {
+  let base = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  for n in 0..41 with all = [] {
+    for i in 0..n with all = all.push(base.slice(0, n)) { all.push(base.slice(0, i) ++ "é" ++ base.slice(i + 1, n)) }
+  }
+}
+fn main() needs Console {
+  for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)}") }
+  let all = texts()
+  let m = for i in 0..all.len() with m = map() { m.put(all[i], i) }
+  let found = for i in 0..all.len() with ok = 0 { if m.lookup("${all[i]}") == Some(i) { ok + 1 } else { ok } }
+  let equal = for a in all with n = 0 { for b in all with n = n { if a == b { n + 1 } else { n } } }
+  Console.print("${all.len()} ${m.keys() == all} ${found} ${equal} ${m.has("abd")} ${m.has("")}")
+  // Texts that grow by one byte at a time, and share their start with others.
+  let grown = for i in 0..3000 with s = "" { let t = s ++ "x"; if i % 7 == 0 { t ++ "${i}" } else { t } }
+  Console.print("${grown.size()} ${grown.slice(2990, 3010)} ${empty_bytes().push_text(grown).digest(3)}")
+  let kinds = for i in 0..200 with m = map() { m.put([i % 50, i], Some("${i}")).put([i], None) }
+  Console.print("${kinds.keys().len()} ${kinds.lookup([3, 53])} ${kinds.lookup([7])} ${kinds.lookup([-1])}")
+  let bools = map().put(true, 1).put(false, 2).put(true, 3)
+  Console.print("${bools} ${map().put(-1, "a").put(0, "b").put(-1, "c")}")
+}

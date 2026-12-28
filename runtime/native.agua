@@ -44,11 +44,24 @@ fn rt_on(target: Str) -> Bool
 // ---- Memory ----
 
 // Blocks come in sizes: multiples of 16 up to 1024, then powers of two.
-fn rt_class(n: Int) -> Int { if n <= 1024 { rt_shr(n + 15, 4) } else { rt_big_class(n, 1) } }
 fn rt_big_class(n: Int, k: Int) -> Int { if rt_shl(1024, k) >= n { 64 + k } else { rt_big_class(n, k + 1) } }
 
+// Most blocks are small. These functions run so often that they do without calling others where they can.
 fn rt_alloc(n: Int) -> Int {
-  let c = rt_class(n)
+  if n <= 1024 {
+    let head = rt_global(8) + rt_shr(n + 15, 4) * 8
+    let p = rt_load(head)
+    if p != 0 {
+      rt_store(head, rt_load(p))
+      p
+    } else {
+      rt_carve(bit_and(n + 15, -16))
+    }
+  } else {
+    rt_alloc_large(n, rt_big_class(n, 1))
+  }
+}
+fn rt_alloc_large(n: Int, c: Int) -> Int {
   let head = rt_global(8) + c * 8
   let p = rt_load(head)
   if p != 0 {
@@ -58,7 +71,7 @@ fn rt_alloc(n: Int) -> Int {
     // Memory never goes back to the host of WebAssembly, so there every block is used again.
     if rt_on("wasm") { rt_carve(rt_shl(1024, c - 64)) } else { rt_pages(n) }
   } else {
-    rt_carve(if c <= 64 { c * 16 } else { rt_shl(1024, c - 64) })
+    rt_carve(rt_shl(1024, c - 64))
   }
 }
 
@@ -88,10 +101,14 @@ fn rt_carve(n: Int) -> Int {
 }
 
 fn rt_give_back(p: Int, n: Int) {
-  if rt_has_pages(p, n) {
+  if n <= 1024 {
+    let head = rt_global(8) + rt_shr(n + 15, 4) * 8
+    rt_store(p, rt_load(head))
+    rt_store(head, p)
+  } else if rt_has_pages(p, n) {
     let _ = rt_syscall(11, p, n, 0, 0, 0, 0)
   } else {
-    let head = rt_global(8) + rt_class(n) * 8
+    let head = rt_global(8) + rt_big_class(n, 1) * 8
     rt_store(p, rt_load(head))
     rt_store(head, p)
   }
@@ -112,29 +129,39 @@ fn rt_grow(p: Int, old: Int, n: Int) -> Int {
 }
 
 fn rt_copy(to: Int, from: Int, n: Int) {
-  if n >= 32 {
-    rt_store(to, rt_load(from))
-    rt_store(to + 8, rt_load(from + 8))
-    rt_store(to + 16, rt_load(from + 16))
-    rt_store(to + 24, rt_load(from + 24))
-    rt_copy(to + 32, from + 32, n - 32)
-  } else if n >= 8 {
-    rt_store(to, rt_load(from))
-    rt_copy(to + 8, from + 8, n - 8)
+  if n >= 8 {
+    rt_copy_words(to, from, n)
   } else if n > 0 {
     rt_store_byte(to, rt_load_byte(from))
     rt_copy(to + 1, from + 1, n - 1)
   }
 }
+// The last word may overlap the one before it, so this needs at least 8 bytes to start with.
+fn rt_copy_words(to: Int, from: Int, n: Int) {
+  if n >= 32 {
+    rt_store(to, rt_load(from))
+    rt_store(to + 8, rt_load(from + 8))
+    rt_store(to + 16, rt_load(from + 16))
+    rt_store(to + 24, rt_load(from + 24))
+    rt_copy_words(to + 32, from + 32, n - 32)
+  } else if n >= 8 {
+    rt_store(to, rt_load(from))
+    rt_copy_words(to + 8, from + 8, n - 8)
+  } else if n > 0 {
+    rt_store(to + n - 8, rt_load(from + n - 8))
+  }
+}
 
 // Dying objects wait in a list linked through their owner count, so dropping a long chain does not recurse.
 fn rt_free(p: Int) {
-  rt_store(p, rt_load(rt_global(4)))
-  rt_store(rt_global(4), p)
   if rt_load(rt_global(5)) == 0 {
     rt_store(rt_global(5), 1)
-    rt_reap()
+    rt_bury(p, rt_load(p + 8))
+    if rt_load(rt_global(4)) != 0 { rt_reap() }
     rt_store(rt_global(5), 0)
+  } else {
+    rt_store(p, rt_load(rt_global(4)))
+    rt_store(rt_global(4), p)
   }
 }
 
@@ -153,16 +180,16 @@ fn rt_bury(p: Int, t: Int) {
     let v = rt_variant(p, t)
     let n = rt_load(v + 8)
     let types = rt_load(v + 24)
-    for i in 0..n { if rt_boxed(rt_load(types + i * 8)) { rt_rel(rt_load(p + i * 8 + 24)) } }
+    for i in 0..n { if rt_load(rt_load(types + i * 8)) >= 3 { rt_rel(rt_load(p + i * 8 + 24)) } }
     rt_give_back(p, 24 + n * 8)
   } else if kind == 4 {
-    if rt_boxed(rt_load(t + 8)) { for i in 0..rt_load(p + 16) { rt_rel(rt_load(p + i * 8 + 32)) } }
+    if rt_load(rt_load(t + 8)) >= 3 { for i in 0..rt_load(p + 16) { rt_rel(rt_load(p + i * 8 + 32)) } }
     rt_give_back(p, 32 + rt_load(p + 24) * 8)
   } else if kind == 6 {
     let entries = rt_load(p + 32)
     for i in 0..rt_load(p + 16) {
-      if rt_boxed(rt_load(t + 8)) { rt_rel(rt_load(entries + i * 16)) }
-      if rt_boxed(rt_load(t + 16)) { rt_rel(rt_load(entries + i * 16 + 8)) }
+      if rt_load(rt_load(t + 8)) >= 3 { rt_rel(rt_load(entries + i * 16)) }
+      if rt_load(rt_load(t + 16)) >= 3 { rt_rel(rt_load(entries + i * 16 + 8)) }
     }
     rt_give_back(entries, rt_load(p + 24) * 16)
     rt_give_back(rt_load(p + 48), rt_load(p + 40) * 4)
@@ -175,15 +202,10 @@ fn rt_bury(p: Int, t: Int) {
 fn rt_boxed(t: Int) -> Bool { rt_load(t) >= 3 }
 fn rt_variant(p: Int, t: Int) -> Int { t + 24 + rt_load(p + 16) * 32 }
 
-fn rt_object(n: Int, t: Int) -> Int {
-  let p = rt_alloc(n)
+fn rt_data(n: Int, t: Int, tag: Int) -> Int {
+  let p = rt_alloc(24 + n * 8)
   rt_store(p, 1)
   rt_store(p + 8, t)
-  p
-}
-
-fn rt_data(n: Int, t: Int, tag: Int) -> Int {
-  let p = rt_object(24 + n * 8, t)
   rt_store(p + 16, tag)
   p
 }
@@ -201,7 +223,7 @@ fn rt_edit(p: Int) -> Int {
       let x = rt_load(p + i * 8 + 24)
       rt_store(q + i * 8 + 24, x)
       // A field whose last reader took it is empty, and about to be replaced.
-      if x != 0 && rt_boxed(rt_load(types + i * 8)) { let _ = rt_keep(x) }
+      if x != 0 && rt_load(rt_load(types + i * 8)) >= 3 { let _ = rt_keep(x) }
     }
     rt_rel(p)
     q
@@ -232,7 +254,9 @@ fn rt_take_word(p: Int, offset: Int) -> Int {
 
 // A list or text with its first items still to be written.
 fn rt_sized(t: Int, len: Int, room: Int, bytes: Int) -> Int {
-  let p = rt_object(bytes, t)
+  let p = rt_alloc(bytes)
+  rt_store(p, 1)
+  rt_store(p + 8, t)
   rt_store(p + 16, len)
   rt_store(p + 24, room)
   p
@@ -254,7 +278,8 @@ fn rt_bytes_room(b: Int, extra: Int) -> Int {
   if rt_load(b) == 1 && n + extra <= rt_load(b + 24) {
     b
   } else {
-    let room = (n + extra) * 2
+    // All that fits into the block. In blocks of up to 1024 bytes, that is up to 15 more.
+    let room = bit_or((n + extra) * 2 + 32, 15) - 32
     if rt_load(b) == 1 {
       let s = rt_grow(b, 33 + rt_load(b + 24), 33 + room)
       rt_store(s + 24, room)
@@ -293,17 +318,34 @@ fn rt_cat_text(a: Int, b: Int) -> Int {
 
 fn rt_show_int(b: Int, n: Int) -> Int {
   if n < 0 {
-    rt_digits(rt_say(b, rt_ptr("-")), n)
+    // The smallest integer has no positive one, so its last digit goes on its own.
+    let rest = n / 10
+    let signed = rt_say(b, rt_ptr("-"))
+    rt_show_int(if rest == 0 { signed } else { rt_show_int(signed, 0 - rest) }, rest * 10 - n)
   } else {
-    rt_digits(b, 0 - n)
+    let width = rt_width(n, 10, 1)
+    let s = rt_bytes_room(b, width)
+    let len = rt_load(s + 16) + width
+    rt_store(s + 16, len)
+    rt_store_byte(s + len + 32, 0)
+    rt_digits(s + len + 31, n)
+    s
   }
 }
-// The digits of a number that is not above zero, which reaches the smallest integer.
-fn rt_digits(b: Int, n: Int) -> Int {
-  let rest = n / 10
-  let start = if rest == 0 { b } else { rt_digits(b, rest) }
-  rt_store(rt_global(123), 48 + rest * 10 - n)
-  rt_add(start, rt_global(123), 1)
+// How many digits `n` has, if they are at least `width`. `limit` is the first number with more.
+fn rt_width(n: Int, limit: Int, width: Int) -> Int {
+  if n < limit || width == 19 { width } else { rt_width(n, limit * 10, width + 1) }
+}
+// Writes the digits from the last one, at `at`, to the first.
+fn rt_digits(at: Int, n: Int) {
+  if n < 10 {
+    rt_store_byte(at, 48 + n)
+  } else {
+    // Below 2^32 this product divides by 10, which is several times as fast.
+    let rest = if n < 4294967296 { rt_shr(n * 3435973837, 35) } else { n / 10 }
+    rt_store_byte(at, 48 + n - rest * 10)
+    rt_digits(at - 1, rest)
+  }
 }
 
 fn rt_show(b: Int, v: Int, t: Int) -> Int {
@@ -383,7 +425,15 @@ fn rt_same_bytes(a: Int, b: Int, n: Int) -> Bool {
 }
 
 fn rt_same_text(a: Int, b: Int) -> Bool {
-  a == b || rt_load(a + 16) == rt_load(b + 16) && rt_same_bytes(a + 32, b + 32, rt_load(a + 16))
+  a == b || rt_load(a + 16) == rt_load(b + 16) && rt_same_letters(a + 32, b + 32, rt_load(a + 16))
+}
+// As `rt_same_bytes`, where memory before the bytes can be read, as in a text. The last word drops what is not among them.
+fn rt_same_letters(a: Int, b: Int, n: Int) -> Bool {
+  if n > 8 {
+    if rt_load(a) == rt_load(b) { rt_same_letters(a + 8, b + 8, n - 8) } else { false }
+  } else {
+    n == 0 || rt_shr(bit_xor(rt_load(a + n - 8), rt_load(b + n - 8)), 64 - n * 8) == 0
+  }
 }
 
 fn rt_same(a: Int, b: Int, t: Int) -> Bool {
@@ -472,7 +522,7 @@ fn rt_hash_bytes(at: Int, n: Int, h: Int) -> Int {
   if n >= 8 {
     rt_hash_bytes(at + 8, n - 8, rt_mix(h, rt_load(at)))
   } else if n > 0 {
-    rt_mix(h, rt_get_bytes(at, n))
+    rt_mix(h, rt_shr(rt_load(at + n - 8), 64 - n * 8))
   } else {
     h
   }
@@ -587,7 +637,7 @@ fn rt_room(xs: Int, extra: Int) -> Int {
     let t = rt_load(xs + 8)
     let ys = rt_list(t, n, room)
     rt_copy(ys + 32, xs + 32, n * 8)
-    if rt_boxed(rt_load(t + 8)) { for i in 0..n { let _ = rt_keep(rt_load(ys + i * 8 + 32)) } }
+    if rt_load(rt_load(t + 8)) >= 3 { for i in 0..n { let _ = rt_keep(rt_load(ys + i * 8 + 32)) } }
     rt_rel(xs)
     ys
   } else if n + extra <= old {
@@ -599,7 +649,7 @@ fn rt_room(xs: Int, extra: Int) -> Int {
   }
 }
 fn rt_push(xs: Int, x: Int) -> Int {
-  let ys = rt_room(xs, 1)
+  let ys = if rt_load(xs) == 1 && rt_load(xs + 16) < rt_load(xs + 24) { xs } else { rt_room(xs, 1) }
   let n = rt_load(ys + 16)
   rt_store(ys + n * 8 + 32, x)
   rt_store(ys + 16, n + 1)
@@ -610,10 +660,10 @@ fn rt_set(xs: Int, i: Int, x: Int) -> Int {
     let message = rt_out_of(rt_ptr("index "), i, rt_ptr(" is outside a list of "), rt_load(xs + 16))
     rt_stop(message, rt_ptr("a call to `set`"))
   }
-  let ys = rt_room(xs, 0)
+  let ys = if rt_load(xs) == 1 { xs } else { rt_room(xs, 0) }
   let old = rt_load(ys + i * 8 + 32)
   rt_store(ys + i * 8 + 32, x)
-  if rt_boxed(rt_load(rt_load(ys + 8) + 8)) { rt_rel(old) }
+  if rt_load(rt_load(rt_load(ys + 8) + 8)) >= 3 { rt_rel(old) }
   ys
 }
 fn rt_cat_list(a: Int, b: Int) -> Int {
@@ -622,7 +672,7 @@ fn rt_cat_list(a: Int, b: Int) -> Int {
   let len = rt_load(ys + 16)
   rt_copy(ys + len * 8 + 32, b + 32, n * 8)
   rt_store(ys + 16, len + n)
-  if rt_boxed(rt_load(rt_load(ys + 8) + 8)) { for i in 0..n { let _ = rt_keep(rt_load(b + i * 8 + 32)) } }
+  if rt_load(rt_load(rt_load(ys + 8) + 8)) >= 3 { for i in 0..n { let _ = rt_keep(rt_load(b + i * 8 + 32)) } }
   rt_rel(b)
   ys
 }
@@ -726,7 +776,10 @@ fn rt_trim_end(from: Int, end: Int) -> Int {
 
 fn rt_none(t: Int) -> Int { rt_load(t + 48) }
 fn rt_some(t: Int, x: Int) -> Int {
-  let p = rt_data(1, t, 1)
+  let p = rt_alloc(32)
+  rt_store(p, 1)
+  rt_store(p + 8, t)
+  rt_store(p + 16, 1)
   rt_store(p + 24, x)
   p
 }
@@ -873,9 +926,6 @@ fn rt_new_slots(m: Int, room: Int) {
 fn rt_map(t: Int) -> Int { rt_new_map(t, 4) }
 
 // A slot holds the number of an entry plus one, or 0. A word has two.
-fn rt_slot(slots: Int, i: Int) -> Int {
-  bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
-}
 fn rt_add_slot(m: Int, entry: Int, n: Int) {
   let mask = rt_load(m + 40) - 1
   let start = rt_hash(rt_load(entry), rt_load(rt_load(m + 8) + 8))
@@ -885,26 +935,57 @@ fn rt_add_slot(m: Int, entry: Int, n: Int) {
   rt_store(word, rt_load(word) + rt_shl(n + 1, bit_and(i, 1) * 32))
 }
 fn rt_free_slot(slots: Int, i: Int, mask: Int) -> Int {
-  if rt_slot(slots, i) == 0 { i } else { rt_free_slot(slots, bit_and(i + 1, mask), mask) }
+  if bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295) == 0 { i } else { rt_free_slot(slots, bit_and(i + 1, mask), mask) }
 }
 
-// The address of the entry with this key, or 0.
+// The address of the entry with this key, or 0. Numbers and texts are most keys, so they have a search of their own.
 fn rt_find(m: Int, key: Int) -> Int {
   if rt_load(m + 16) == 0 {
     0
   } else {
     let t = rt_load(rt_load(m + 8) + 8)
+    let kind = rt_load(t)
     let mask = rt_load(m + 40) - 1
-    rt_probe(m, key, t, bit_and(rt_hash(key, t), mask), mask)
+    // Entries count from 1 in the slots.
+    let entries = rt_load(m + 32) - 16
+    if kind < 2 {
+      let x = bit_xor(key, 1) * -7046029254386353131
+      rt_probe_word(rt_load(m + 48), entries, key, bit_and(bit_xor(x, rt_shr(x, 29)), mask), mask)
+    } else if kind == 3 {
+      rt_probe_text(rt_load(m + 48), entries, key, bit_and(rt_hash_bytes(key + 32, rt_load(key + 16), 7), mask), mask)
+    } else {
+      rt_probe(rt_load(m + 48), entries, key, t, bit_and(rt_hash(key, t), mask), mask)
+    }
   }
 }
-fn rt_probe(m: Int, key: Int, t: Int, i: Int, mask: Int) -> Int {
-  let n = rt_slot(rt_load(m + 48), i)
+fn rt_probe_word(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
+  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
   if n == 0 {
     0
+  } else if rt_load(entries + n * 16) == key {
+    entries + n * 16
   } else {
-    let entry = rt_load(m + 32) + n * 16 - 16
-    if rt_same(rt_load(entry), key, t) { entry } else { rt_probe(m, key, t, bit_and(i + 1, mask), mask) }
+    rt_probe_word(slots, entries, key, bit_and(i + 1, mask), mask)
+  }
+}
+fn rt_probe_text(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
+  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+  if n == 0 {
+    0
+  } else if rt_same_text(rt_load(entries + n * 16), key) {
+    entries + n * 16
+  } else {
+    rt_probe_text(slots, entries, key, bit_and(i + 1, mask), mask)
+  }
+}
+fn rt_probe(slots: Int, entries: Int, key: Int, t: Int, i: Int, mask: Int) -> Int {
+  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+  if n == 0 {
+    0
+  } else if rt_same(rt_load(entries + n * 16), key, t) {
+    entries + n * 16
+  } else {
+    rt_probe(slots, entries, key, t, bit_and(i + 1, mask), mask)
   }
 }
 
@@ -932,22 +1013,22 @@ fn rt_map_room(m: Int) -> Int {
     for i in 0..n {
       let entry = entries + i * 16
       rt_add_slot(big, entry, i)
-      if rt_boxed(rt_load(t + 8)) { let _ = rt_keep(rt_load(entry)) }
-      if rt_boxed(rt_load(t + 16)) { let _ = rt_keep(rt_load(entry + 8)) }
+      if rt_load(rt_load(t + 8)) >= 3 { let _ = rt_keep(rt_load(entry)) }
+      if rt_load(rt_load(t + 16)) >= 3 { let _ = rt_keep(rt_load(entry + 8)) }
     }
     rt_rel(m)
     big
   }
 }
 fn rt_put(m: Int, key: Int, value: Int) -> Int {
-  let out = rt_map_room(m)
+  let out = if rt_load(m) == 1 && rt_load(m + 16) < rt_load(m + 24) { m } else { rt_map_room(m) }
   let t = rt_load(out + 8)
   let found = rt_find(out, key)
   if found != 0 {
     let old = rt_load(found + 8)
     rt_store(found + 8, value)
-    if rt_boxed(rt_load(t + 16)) { rt_rel(old) }
-    if rt_boxed(rt_load(t + 8)) { rt_rel(key) }
+    if rt_load(rt_load(t + 16)) >= 3 { rt_rel(old) }
+    if rt_load(rt_load(t + 8)) >= 3 { rt_rel(key) }
   } else {
     let n = rt_load(out + 16)
     let entry = rt_load(out + 32) + n * 16
@@ -959,7 +1040,7 @@ fn rt_put(m: Int, key: Int, value: Int) -> Int {
   out
 }
 fn rt_done_with(m: Int, key: Int) {
-  if rt_boxed(rt_load(rt_load(m + 8) + 8)) { rt_rel(key) }
+  if rt_load(rt_load(rt_load(m + 8) + 8)) >= 3 { rt_rel(key) }
   rt_rel(m)
 }
 fn rt_lookup(m: Int, key: Int, t: Int) -> Int {
@@ -968,7 +1049,7 @@ fn rt_lookup(m: Int, key: Int, t: Int) -> Int {
     rt_none(t)
   } else {
     let value = rt_load(found + 8)
-    rt_some(t, if rt_boxed(rt_load(rt_load(m + 8) + 16)) { rt_keep(value) } else { value })
+    rt_some(t, if rt_load(rt_load(rt_load(m + 8) + 16)) >= 3 { rt_keep(value) } else { value })
   }
   rt_done_with(m, key)
   out
@@ -983,7 +1064,7 @@ fn rt_keys(m: Int, t: Int) -> Int {
   let out = rt_list(t, n, n)
   for i in 0..n {
     let key = rt_load(rt_load(m + 32) + i * 16)
-    rt_store(out + i * 8 + 32, if rt_boxed(rt_load(t + 8)) { rt_keep(key) } else { key })
+    rt_store(out + i * 8 + 32, if rt_load(rt_load(t + 8)) >= 3 { rt_keep(key) } else { key })
   }
   rt_rel(m)
   out
