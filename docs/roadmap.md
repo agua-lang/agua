@@ -34,9 +34,9 @@ So the executables are the smallest here, but memory is not always. A Zig progra
 calls Linux itself is smaller still: 1.7 KB to print a line. Blood's executables also need the system's C library, and the
 others need nothing.
 
-`tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes 0.7 times as long for trees and
-for counting in a map, between 0.9 and 1.1 times for calls, loops over a list, texts and the compiler on one core, and 1.2 times for
-editing a list. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for all of them but calls, which take 1.5 times as long. We have not compared build
+`tests/bench.agua` compares the code that Agua writes with clang's. On the x86-64 machine it takes 0.3 times as long for
+counting texts in a map, between 0.5 and 0.7 times for counting numbers, reading a text and trees, between 0.9 and 1.1 times for calls,
+loops over a list and the compiler on one core, and 1.2 times for editing a list. On ARM64 with Linux it takes between 0.5 and 1.1 times as long for all of them but calls, which take 1.5 times as long. We have not compared build
 times with other languages, so "fastest" is a goal and not a claim.
 
 Next for the native backend:
@@ -56,9 +56,10 @@ Also next:
 
 - **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: small functions of the runtime written in
   place, and no memory for an `Option` from other functions than `lookup` when it is taken apart at once. Counting numbers in a map
-  went from 175 ms to 30 ms, and C written by hand for only that takes 6.5 ms. Once no benchmark takes more than
+  went from 175 ms to 31 ms, and C written by hand for only that takes 6.5 ms. Counting short texts went from 522 ms to 67 ms, against
+  50 ms by hand. Once no benchmark takes more than
   1.5 times as long as with clang, `--optimize` goes.
-- **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
+- **Smaller texts and maps**: a text of 8 bytes or more takes 33 bytes besides its characters.
 
 ## Proofs
 
