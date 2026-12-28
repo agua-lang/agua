@@ -1,0 +1,40 @@
+// Functions whose first cases return before they have a frame: every comparison on both sides of its number, answers from
+// every place, and functions that look alike but need the frame. What this prints is the same through clang.
+fn less(a: Int, b: Int) -> Int { if b < -3 { a } else { less_more(b, a) * 2 } }
+fn less_more(a: Int, b: Int) -> Int { if a <= 4095 { b } else if a > 5000 { -4097 } else { times(a, b) + 1 } }
+fn more(a: Int, b: Int, c: Int) -> Int { if c > 127 { b } else if c >= 126 { a } else if b == -128 { c } else if b != 128 { times(c, b) } else { 7 } }
+fn far(n: Int) -> Int { if n < 4096 { 1 } else if n > 9000000000 { 2 } else { times(n, 3) } }
+fn times(a: Int, b: Int) -> Int { for i in 0..3 with s = a { (s * 31 + b * i) % 100003 } }
+fn other_side(n: Int) -> Int { if n > 0 { other_side(n - 1) + n } else { 5 } }
+fn eighth(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  if h == 0 { g } else if g == 0 { h } else { eighth(b, c, d, e, f, g, h - 1, a) + eighth(h, a, b, c, d, e, f, g - 1) % 7 }
+}
+fn ninth(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int) -> Int { if a == 0 { i } else { ninth(a - 1, c, d, e, f, g, h, i, b) + 1 } }
+fn flags(a: Bool, b: Bool) -> Str { if a == true { "short" } else if b != true { "a longer text" } else { "${a} ${b}" } }
+fn both(a: Bool, n: Int) -> Bool { if a && true { n == 3 } else { a || false } }
+fn either(a: Bool, n: Int) -> Int { if a || false { n } else { -n } }
+fn found(n: Int) -> Option<Int> { if n < 0 { None } else { Some(n) } }
+fn empty(n: Int) -> List<Int> { if n == 0 { [] } else { empty(n - 1).push(n) } }
+fn failing(n: Int) -> Int fails Str {
+  if n < 3 { n } else if n == 9 { fail "nine" } else { failing(n - 1)? + failing(n - 3)? }
+}
+fn nothing(n: Int) needs Console { if n == 0 { () } else { Console.print("nothing ${n}") } }
+fn loops(n: Int, sum: Int) -> Int { if n == 0 { sum } else { loops(n - 1, sum + n) } }
+fn loops_inside(n: Int, sum: Int) -> Int { if n == 0 { sum } else { let m = n * 2; match m % 3 { 0 => loops_inside(n - 1, sum + m), _ => if m > 5 { loops_inside(n - 1, sum - 1) } else { sum + m } } } }
+fn text_after(n: Int, s: Str) -> Str { if n == 0 { s } else { text_after(n - 1, s) ++ "${n} and more" } }
+fn promised(n: Int) -> Int requires n >= 0 ensures result >= n { if n < 2 { n } else { promised(n - 1) + promised(n - 2) + 1 } }
+fn plain<T>(n: Int, x: T) -> Int { if n < 1 { n } else { plain(n - 1, x) + 1 } }
+
+fn main() needs Console {
+  for n in [-4097, -4096, -4095, -129, -128, -127, -5, -4, -3, -2, -1, 0, 1, 2, 3, 125, 126, 127, 128, 129, 4094, 4095, 4096, 4097, 5000, 5001, 9000000000, 9000000001] {
+    Console.print("${n}: ${less(8, n)} ${less(n, 5)} ${less_more(n, 6)} ${more(1, n, 3)} ${more(n, 2, n)} ${far(n)} ${found(n)}")
+  }
+  Console.print("${other_side(-3)} ${other_side(0)} ${other_side(10)} ${eighth(1, 2, 3, 4, 5, 6, 3, 4)} ${ninth(5, 2, 3, 4, 5, 6, 7, 8, 9)} ${ninth(0, 2, 3, 4, 5, 6, 7, 8, 9)}")
+  for a in [true, false] {
+    for b in [true, false] { Console.print("${flags(a, b)} ${both(a, 3)} ${both(b, 4)} ${either(a, 5)}") }
+  }
+  for n in [1, 2, 3, 8, 9, 12] { Console.print("${failing(n) catch { why => why.size() * 1000 }} ${empty(n)} ${text_after(n % 4, "start")} ${promised(n)}") }
+  nothing(0)
+  nothing(1)
+  Console.print("${loops(1000, 0)} ${loops_inside(10, 0)} ${loops_inside(7, 1)} ${plain(20 % 7, "x")}")
+}

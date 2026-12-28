@@ -117,6 +117,9 @@ service Machine {
   // The first instructions of a program: `limit` is how much stack it may use. Without a place for the globals, it is a
   // program for macOS, which starts as a C function does, or for Windows.
   fn enter_program(globals: Int, limit: Int)
+  // Before the frame: compares an argument with a number that takes less than 13 bits, and returns.
+  fn compare_argument(reg: Int, n: Int)
+  fn return_early()
   // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
   // place, so some of its slots need addresses.
   fn open_frame(overflow: Option<Key>, provides: Bool)
@@ -323,6 +326,16 @@ layer X64(
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
+  fn compare_argument(reg: Int, n: Int) {
+    let own = x_reg(reg)
+    become code = if n == 0 {
+      x_regs(code, 133, 1, own, own)
+    } else {
+      let short = fits(n, 8)
+      x_regs(code, if short { 131 } else { 129 }, 1, 7, own).push_bytes(n, if short { 1 } else { 4 })
+    }
+  }
+  fn return_early() { become code = code.push_bytes(195, 1) }
   fn open_frame(overflow: Option<Key>, provides: Bool) {
     become fixed = provides
     // This jumps before anything is on the stack, so that it looks like a call. Windows wants rsp to be a multiple of 16.
@@ -619,17 +632,10 @@ layer X64(
 // Jumps and frames are written in their long forms, since their distances and sizes are not known yet. This uses the
 // short forms where they fit. Making code shorter never makes a jump longer, so what fits at first still fits later.
 fn x_shortened(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int) -> Piece {
-  let words = if frame == 0 { 0 } else { code.number_at(frame, 4) }
-  // sub rsp, ..
-  let begun = if frame == 0 || words > 127 {
-    Shorter { code: empty_bytes(), done: 0, ends: [], gone: [] }
-  } else {
-    let kept = code.copy_bytes(0, frame - 3)
-    let framed = if words == 0 { kept } else { kept.push_bytes(15500104, 3).push_bytes(words, 1) }
-    Shorter { code: framed, done: frame + 4, ends: [frame + 4], gone: [frame + 4 - framed.byte_count()] }
-  }
-  let all = for i in 0..fixes.len() / 2 with s = begun {
+  let begun = Shorter { code: empty_bytes(), done: 0, ends: [], gone: [] }
+  let all = for i in 0..fixes.len() / 2 with before = begun {
     let end = fixes[2 * i] + 4
+    let s = if end > frame { x_framed(before, code, frame) } else { before }
     let distance = labels[fixes[2 * i + 1]] - end
     if !fits(distance, 8) {
       s
@@ -637,25 +643,37 @@ fn x_shortened(code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>
       let kind = code.byte_at(end - 5)
       let plain = kind == 233
       let start = if plain { end - 5 } else { end - 6 }
-      let before = s.code.push_all(code.copy_bytes(s.done, start))
+      let kept = s.code.push_all(code.copy_bytes(s.done, start))
       let out = if plain && distance == 0 {
-        before
+        kept
       } else {
-        before.push_bytes(if plain { 235 } else { kind - 16 }, 1).push_bytes(0, 1)
+        kept.push_bytes(if plain { 235 } else { kind - 16 }, 1).push_bytes(0, 1)
       }
       Shorter { code: out, done: end, ends: s.ends.push(end), gone: s.gone.push(end - out.byte_count()) }
     }
   }
-  let whole = all.code.push_all(code.copy_bytes(all.done, code.byte_count()))
+  let last = x_framed(all, code, frame)
+  let whole = last.code.push_all(code.copy_bytes(last.done, code.byte_count()))
   let bytes = for i in 0..fixes.len() / 2 with out = whole {
     let end = fixes[2 * i] + 4
     let to = labels[fixes[2 * i + 1]]
     let width = if fits(to - end, 8) { 1 } else { 4 }
-    let own = new_place(all.ends, all.gone, end)
-    if to == end { out } else { out.set_bytes(own - width, new_place(all.ends, all.gone, to) - own, width) }
+    let own = new_place(last.ends, last.gone, end)
+    if to == end { out } else { out.set_bytes(own - width, new_place(last.ends, last.gone, to) - own, width) }
   }
-  let placed = for r in refs with out = [] { out.push(Ref { ..r, at: new_place(all.ends, all.gone, r.at) }) }
+  let placed = for r in refs with out = [] { out.push(Ref { ..r, at: new_place(last.ends, last.gone, r.at) }) }
   Piece { bytes, refs: placed }
+}
+// Shortens `sub rsp, ..`, whose number is at `frame`, unless that is done or there is none.
+fn x_framed(s: Shorter, code: Bytes, frame: Int) -> Shorter {
+  let words = if frame == 0 { 0 } else { code.number_at(frame, 4) }
+  if frame == 0 || s.done > frame || words > 127 {
+    s
+  } else {
+    let kept = s.code.push_all(code.copy_bytes(s.done, frame - 3))
+    let framed = if words == 0 { kept } else { kept.push_bytes(15500104, 3).push_bytes(words, 1) }
+    Shorter { code: framed, done: frame + 4, ends: s.ends.push(frame + 4), gone: s.gone.push(frame + 4 - framed.byte_count()) }
+  }
 }
 // The code up to `done`. `gone` says how many bytes are missing before each of `ends`.
 struct Shorter { code: Bytes, done: Int, ends: List<Int>, gone: List<Int> }
@@ -830,6 +848,10 @@ layer Arm64(
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
+  fn compare_argument(reg: Int, n: Int) {
+    become code = a_word(code, (if n < 0 { 2969567232 - n * 1024 } else { 4043309056 + n * 1024 }) + reg * 32 + 31)
+  }
+  fn return_early() { become code = a_word(code, 3596551104) }
   fn open_frame(overflow: Option<Key>, provides: Bool) {
     become fixed = provides
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..

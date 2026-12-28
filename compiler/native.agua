@@ -323,14 +323,15 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, []) {
     let top = Machine.new_label()
-    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) }, provides_layers(f.body))
+    let body = answer_early(f.body, inputs)
+    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) }, provides_layers(body))
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
     Machine.place_label(top)
     count_step()
     let ret = known_type(f.sig.ret)
-    value(f.body, true)
+    value(body, true)
     if f.post != [] {
       let slot = stash(ret)
       Gen.set_var(f.result, slot)
@@ -346,6 +347,89 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     }
     write_colds(0)
     write_frame()
+  }
+}
+
+// The simple first cases of a function return before it has a frame, as in `if n < 2 { n } else { .. }`. That is most of the
+// work of a recursive function's last calls. Returns what is left of the body.
+fn answer_early(body: TExpr, inputs: List<TInput>) -> TExpr needs Gen, Machine {
+  let w = Gen.whole()
+  // A function that starts again needs its whole body, live code has to look for changes, and a test counts steps.
+  let fits = match Gen.own() { Some(own) => inputs.len() <= 8 && !starts_again(body, own.name), None => false }
+  let plain = for p in inputs with plain = fits { plain && !is_boxed(p.ty) }
+  if plain && !w.live && w.cases == None && w.target != "wasm" { first_cases(body, inputs) } else { body }
+}
+
+fn first_cases(body: TExpr, inputs: List<TInput>) -> TExpr needs Gen, Machine {
+  match only(body).kind {
+    KIf(cond, then, Some(other)) => match asked_of_argument(cond, inputs) {
+      Some(asked) => {
+        let yes = is_answer(then)
+        if yes || is_answer(other) {
+          let next = Machine.new_label()
+          Machine.compare_argument(asked.reg, asked.n)
+          Machine.jump_if(if yes { opposite(asked.condition) } else { asked.condition }, next)
+          let answer = only(if yes { then } else { other })
+          match answer.kind {
+            KVar(id, _) => {
+              let reg = argument_of(id, inputs)
+              if reg != 0 { Machine.copy(0, reg) }
+            }
+            _ => load_easy(0, answer)
+          }
+          if Gen.can_fail() { Machine.number(1, 0) }
+          Machine.return_early()
+          Machine.place_label(next)
+          first_cases(if yes { other } else { then }, inputs)
+        } else {
+          body
+        }
+      }
+      None => body
+    }
+    _ => body
+  }
+}
+
+// A comparison of the argument in a register with a small number.
+struct Asked { reg: Int, condition: Int, n: Int }
+fn asked_of_argument(cond: TExpr, inputs: List<TInput>) -> Option<Asked> {
+  match cond.kind {
+    KBin(op, a, b) => match a.kind {
+      KVar(id, _) => match constant(b) {
+        Some(n) => if op != "&&" && op != "||" && n > -4096 && n < 4096 {
+          Some(Asked { reg: argument_of(id, inputs), condition: condition_of(op), n })
+        } else {
+          None
+        }
+        None => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn argument_of(id: Int, inputs: List<TInput>) -> Int { for i in 0..inputs.len() with reg = 0 { if inputs[i].id == id { i } else { reg } } }
+
+// Whether an expression can be loaded without a frame.
+fn is_answer(e: TExpr) -> Bool needs Gen {
+  let answer = only(e)
+  match answer.kind { KCall(_, _, _) => false, _ => is_easy(answer) }
+}
+
+fn only(e: TExpr) -> TExpr { match e.kind { KBlock(all) => if all.len() == 1 { only(all[0]) } else { e }, _ => e } }
+
+// Whether `value` may turn a call at the end into a jump to the start.
+fn starts_again(e: TExpr, name: Str) -> Bool {
+  match e.kind {
+    KCall(called, _, _) => called == name
+    KTry(inner) => starts_again(inner, name)
+    KIf(_, then, other) => for x in listed(other).push(then) with any = false { any || starts_again(x, name) }
+    KBlock(all) => all != [] && starts_again(all[all.len() - 1], name)
+    KMatch(_, cases) => for x in bodies(cases) with any = false { any || starts_again(x, name) }
+    KCatch(_, cases) => for x in bodies(cases) with any = false { any || starts_again(x, name) }
+    _ => false
   }
 }
 
