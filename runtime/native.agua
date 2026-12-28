@@ -40,7 +40,7 @@ fn rt_call_at(f: Int, x: Int) -> Int
 // Linux on x86-64 numbers system calls differently from ARM64; `n` is the x86-64 number.
 fn rt_syscall(n: Int, a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) -> Int
 
-// Whether the program is for this target. The compiler knows, and leaves out what follows from the other answer. It has to be
+// Whether the program is for this target or system. The compiler leaves out what follows from the other answer. It has to be
 // all that an `if` asks.
 fn rt_on(target: Str) -> Bool
 
@@ -1558,7 +1558,7 @@ fn rt_launch(command: Int) -> Int {
   if rt_on("wasm") {
     rt_rel(command)
     -1
-  } else if rt_on("windows-x64") {
+  } else if rt_on("windows") {
     let child = if n == 0 { -1 } else { rt_windows_launch(command) }
     rt_rel(command)
     child
@@ -1739,7 +1739,7 @@ fn rt_split_work(w: Int, i: Int, n: Int) -> Int {
   } else if rt_on("wasm") {
     rt_store(w + 48, 1)
     i
-  } else if rt_on("windows-x64") {
+  } else if rt_on("windows") {
     // It cannot copy a process.
     rt_store(w + 48, 1)
     i

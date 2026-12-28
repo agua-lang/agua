@@ -12,8 +12,8 @@ fn usage() -> Str {
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         with --target wasm, let wasm-opt optimize it: smaller and faster, but slower to build",
-    "             [--target TARGET]    build for linux-x64, linux-arm64, macos-arm64, ios-arm64, ios-sim-arm64,",
-    "                                  android-arm64, windows-x64 or wasm",
+    "             [--target TARGET]    build for linux-x64, linux-arm64, macos-x64, macos-arm64, ios-arm64,",
+    "                                  ios-sim-arm64, android-arm64, windows-x64, windows-arm64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
     "  agua emit  [--test] FILE        print the C a program becomes",
     "  agua add   ORG/NAME FOLDER      use a gota from the registry in the program in FOLDER",
@@ -84,7 +84,7 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails St
     write_worker(file, without_slash(args.get(3).or("${without_extension(without_slash(file))}-worker")))?
     0
   } else if verb == "build" && args.len() == 2 {
-    build(file, without_extension(file) ++ (if target == "windows-x64" { ".exe" } else if target == "wasm" { ".wasm" } else { "" }), target, optimize)?
+    build(file, without_extension(file) ++ (if target.starts_with("windows-") { ".exe" } else if target == "wasm" { ".wasm" } else { "" }), target, optimize)?
   } else if verb == "build" && args.len() == 4 && args[2] == "-o" {
     build(file, args[3], target, optimize)?
   } else if verb == "emit" && args.len() == 2 {
@@ -296,7 +296,9 @@ fn to_c(path: Str, testing: Bool) -> Str needs Files, Process fails Str {
 
 // ---- Native programs ----
 
-fn native_targets() -> List<Str> { ["linux-x64", "linux-arm64", "macos-arm64", "ios-arm64", "ios-sim-arm64", "android-arm64", "windows-x64", "wasm"] }
+fn native_targets() -> List<Str> {
+  ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "ios-arm64", "ios-sim-arm64", "android-arm64", "windows-x64", "windows-arm64", "wasm"]
+}
 
 // Where units stay from one build to the next. All programs share 256 files, so the cache cannot grow without end. Two that
 // get the same file push each other out, which costs time and nothing else.
@@ -494,7 +496,7 @@ fn window_main(title: Str, state: Str) -> Str {
 
 fn check_window(files: List<Written>, target: Str) fails Str {
   let shown = for f in files with shown = false { shown || f.path == "(agua)" && f.text.find_text("ui::SystemWindow", 0) != None }
-  if shown && target != "macos-arm64" { fail "a program with a window only works for macos-arm64 so far, not ${target}; `agua test` works everywhere" }
+  if shown && !target.starts_with("macos-") { fail "a program with a window only works for macOS so far, not ${target}; `agua test` works everywhere" }
 }
 
 // The name by which worker.js finds a service, and what the settings of a Worker say to give it that.

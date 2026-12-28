@@ -73,7 +73,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua prove FILE` | Shows that contracts hold for every input, or says where it could not |
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
 | `agua build FILE --target wasm --optimize` | Lets `wasm-opt` optimize it: smaller and faster, but slower to build |
-| `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-arm64`, `ios-arm64`, `ios-sim-arm64`, `android-arm64`, `windows-x64` or `wasm` |
+| `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-x64`, `macos-arm64`, `ios-arm64`, `ios-sim-arm64`, `android-arm64`, `windows-x64`, `windows-arm64` or `wasm` |
 | `agua add ORG/NAME FOLDER` | Uses a [gota](docs/language.md#gotas), a package, from the [registry](https://agua-lang.org/gotas) |
 | `agua lock FOLDER` | Fetches the gotas of a program, and accepts them as they are now |
 | `agua offer FOLDER ORG/NAME VERSION` | Offers a gota to the registry, from a pipeline |

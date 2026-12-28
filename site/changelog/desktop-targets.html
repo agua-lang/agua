@@ -1,0 +1,4 @@
+<p>You can now build for Intel Macs and Windows on ARM from any machine that runs Agua. From the root of the Agua repository, try:</p>
+<pre class="panel" tabindex="0">agua build examples/hello.agua --target macos-x64 -o hello-mac
+agua build examples/hello.agua --target windows-arm64 -o hello.exe</pre>
+<p>Copy the executable to the machine you built it for. You don’t need to install Agua there. On both Windows targets, <code>parallel for</code> runs one pass at a time.</p>

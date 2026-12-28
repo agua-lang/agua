@@ -693,7 +693,7 @@ fn on_linux(target: Str) -> Bool { target.starts_with("linux") || target.starts_
 
 fn write_tests_entry(w: Whole) needs Machine {
   Machine.enter_program(fixed_globals(w), 6291456)
-  if w.target == "windows-x64" { Machine.call_piece(raw("rt_windows_start")) }
+  if w.target.starts_with("windows-") { Machine.call_piece(raw("rt_windows_start")) }
   Machine.address(0, TestsKey, 0)
   Machine.address(1, raw("rt_attempt"), 0)
   Machine.call_piece(raw("rt_run_tests"))
@@ -704,19 +704,20 @@ fn write_entry(w: Whole) needs Machine {
   let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
   Machine.enter_program(fixed_globals(w), 6291456)
-  if w.target == "windows-x64" { Machine.call_piece(raw("rt_windows_start")) }
+  if w.target.starts_with("windows-") { Machine.call_piece(raw("rt_windows_start")) }
   if w.target == "wasm" && sig.uses.contains("Process") { Machine.call_piece(raw("rt_web_start")) }
   if w.live {
     // Where the program is, where it says what its entries lead to, and what finds functions of the system for later images.
-    if w.target == "macos-arm64" {
+    if w.target.starts_with("macos-") || w.target == "windows-arm64" {
+      let windows = w.target == "windows-arm64"
       Machine.address(0, LibraryKey(".start"), 0)
       Machine.load_at(0, 0, 0)
       Machine.copy(3, 0)
-      Machine.apply(OpAdd, Num(mac_head()), None)
+      Machine.apply(OpAdd, Num(if windows { 4096 } else { mac_head() }), None)
       Machine.copy(1, 0)
       Machine.copy(0, 3)
-      Machine.address(2, raw("rt_symbol"), 0)
-    } else if w.target == "windows-x64" {
+      Machine.address(2, raw(if windows { "rt_windows_symbol" } else { "rt_symbol" }), 0)
+    } else if w.target.starts_with("windows-") {
       Machine.number(0, image_start())
       Machine.number(1, win_code())
       Machine.address(2, raw("rt_windows_symbol"), 0)
@@ -905,7 +906,8 @@ fn draft(w: Whole, key: Key, typed: Outcome, homes: List<Home>) -> Draft {
       Draft { homes: Machine.homes(), piece: Machine.finished() }
     }
   } else {
-    provide X64(w.live, homes, empty_bytes(), [], [], [], 0, Start, [], false, -1, false, 0) {
+    let mac = for_apple(w.target)
+    provide X64(w.live || mac, mac, homes, empty_bytes(), [], [], [], 0, Start, [], false, -1, false, 0) {
       write_code(w, key, typed)
       Draft { homes: Machine.homes(), piece: Machine.finished() }
     }
@@ -990,11 +992,11 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
     let at = places_at(all, data_at, mac_head())
     let out = filled(all, targets, at, at)
     mac_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
-  } else if target == "windows-x64" {
+  } else if target.starts_with("windows-") {
     let data_at = win_code() + win_paged(code_size(all))
     let at = places_at(all, data_at, win_code())
     let out = filled(all, targets, at, at)
-    win_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size())
+    win_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
   } else {
     let at = places_from(all, image_start() + elf_size())
     let out = filled(all, targets, at, at)

@@ -28,12 +28,11 @@ fn main() needs Console, Files, Process fails FileError {
   let others = args.get(2)
   let targets = targets_of(agua, mine)?
   let built = for t in targets with failed = 0 {
-    for c in cases() with failed = failed { failed + build(agua, mine, others, c, t)? }
+    let all = if t.starts_with("macos-") { cases().push(Case { name: "window", path: "tests/window.agua", runs: false }) } else { cases() }
+    for c in all with failed = failed { failed + build(agua, mine, others, c, t)? }
   }
-  // Only a Mac has windows so far.
-  let window = build(agua, mine, others, Case { name: "window", path: "tests/window.agua", runs: false }, "macos-arm64")?
   let ran = for c in cases() with failed = 0 { if c.runs { failed + run(mine, others, c)? } else { failed } }
-  let failed = built + window + ran
+  let failed = built + ran
   Console.print(if targets.len() > 1 && failed == 0 { "all programs are the same" } else { "${failed} checks failed" })
   Process.exit(if targets.len() > 1 && failed == 0 { 0 } else { 1 })
 }
@@ -46,12 +45,12 @@ fn targets_of(agua: Str, mine: Str) -> List<Str> needs Files, Process fails File
   Files.read(out)?.trim().split("--target takes one of ").join("").split(", ")
 }
 
-fn file_of(folder: Str, name: Str, target: Str) -> Str { "${folder}/${name}-${target}${if target == "windows-x64" { ".exe" } else { "" }}" }
+fn file_of(folder: Str, name: Str, target: Str) -> Str { "${folder}/${name}-${target}${if target.starts_with("windows-") { ".exe" } else { "" }}" }
 
 fn build(agua: Str, mine: Str, others: Option<Str>, c: Case, target: Str) -> Int needs Console, Files, Process fails FileError {
   let out = file_of(mine, c.name, target)
   // Without any variable, the compiler finds no other program, no SDK and no cache. Windows needs some of them.
-  let alone = if Process.platform() == "windows-x64" { [] } else { ["env", "-i"] }
+  let alone = if Process.platform().starts_with("windows-") { [] } else { ["env", "-i"] }
   let status = Process.run(alone ++ [agua, "build", c.path, "--target", target, "-o", out])
   let same = match others {
     Some(folder) => status == 0 && Files.read_bytes(out)? == Files.read_bytes(file_of(folder, c.name, target))?

@@ -838,6 +838,8 @@ static P host_Process_platform(Type *t, Type *e) {
   const char *p = "ios-arm64";
 #elif defined(__ANDROID__)
   const char *p = "android-arm64";
+#elif defined(__APPLE__) && defined(__x86_64__)
+  const char *p = "macos-x64";
 #elif defined(__APPLE__)
   const char *p = "macos-arm64";
 #elif defined(__aarch64__)

@@ -342,14 +342,16 @@ fn rt_draw_image(gpu: Int, ready: Int, at: Int) -> Int {
       rt_problem(rt_metal_problem(rt_send(work, rt_ptr("error"), 0, 0, 0, 0)))
     } else {
       let answer = rt_fine(width * height * 4)
-      // From the left, the top and the front, then the width, the height and the depth. ARM64 passes this by its address.
-      let region = rt_alloc(48)
+      // ARM64 passes the region by address. Intel Macs take its six words on the stack after the integer arguments.
+      let box = rt_alloc(96)
+      let region = box + 48
       for i in 0..3 { rt_store(region + 8 * i, 0) }
       rt_store(region + 24, width)
       rt_store(region + 32, height)
       rt_store(region + 40, 1)
-      let _ = rt_send(image, rt_ptr("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), answer + 40, width * 4, region, 0)
-      rt_give_back(region, 48)
+      let message = rt_ptr("getBytes:bytesPerRow:fromRegion:mipmapLevel:")
+      let _ = rt_send_wide(box, image, message, answer + 40, width * 4, if rt_on("macos-x64") { 0 } else { region })
+      rt_give_back(box, 96)
       answer
     }
   }
@@ -412,7 +414,7 @@ fn rt_open_window(at: Int) -> Int {
     rt_no_gpu()
   } else {
     let pool = rt_pool()
-    let w = rt_alloc(160)
+    let w = rt_alloc(176)
     rt_store(w + 32, gpu)
     // Blue, green, red and alpha with 8 bits each, since a layer does not take the other order.
     let problem = rt_metal_plan(gpu, at + 8 + rt_load(at) + 1, 80, w + 48)
@@ -487,7 +489,13 @@ fn rt_make_menu(app: Int, title: Int) {
 // Looks at the size of a window, and says whether it is another than before.
 fn rt_window_moved(w: Int) -> Bool {
   let box = w + 80
-  let _ = rt_send_wide(box, rt_load(w + 16), rt_ptr("bounds"), 0, 0, 0)
+  // Intel Macs return a rectangle through an extra first argument.
+  if rt_on("macos-x64") {
+    let bounds = rt_loaded(rt_ptr("sel_registerName"), rt_at(rt_ptr("bounds")), 0, 0, 0, 0, 0)
+    let _ = rt_loaded(rt_ptr("objc_msgSend_stret"), box + 48, rt_load(w + 16), bounds, 0, 0, 0)
+  } else {
+    let _ = rt_send_wide(box, rt_load(w + 16), rt_ptr("bounds"), 0, 0, 0)
+  }
   let width = rt_floor(rt_load(box + 64))
   let height = rt_floor(rt_load(box + 72))
   let _ = rt_send_wide(box, rt_load(w + 8), rt_ptr("backingScaleFactor"), 0, 0, 0)

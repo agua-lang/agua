@@ -299,11 +299,16 @@ fn x_copied(code: Bytes, last: Last, homes: List<Home>) -> Int {
   }
 }
 
+// The C library on Intel Macs takes its first four arguments in rdi, rsi, rdx and rcx. Clear al for variadic calls.
+fn x_arguments(code: Bytes) -> Bytes {
+  x_regs(x_regs(code, 135, 1, 1, 7), 135, 1, 2, 6).push_bytes(49201, 2)
+}
+
 // `fixes` holds the places of jumps and the labels they go to, one word each. With `moves`, the code works at any address,
 // which makes it longer. `touched` has the uses of slots in memory, unless `fixed` says that they have to stay there, and `left`
 // is where the function first returns. `calls` says that it calls others, and `arrived` is the last register with an argument.
 layer X64(
-  moves: Bool, homes: List<Home>, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last,
+  moves: Bool, mac: Bool, homes: List<Home>, code: Bytes, labels: List<Int>, fixes: List<Int>, refs: List<Ref>, frame: Int, last: Last,
   touched: List<Int>, fixed: Bool, left: Int, calls: Bool, arrived: Int,
 ) for Machine {
   fn new_label() -> Int {
@@ -322,7 +327,9 @@ layer X64(
     } else {
       become code = x_number(code, 15, globals)
     }
-    become code = x_mem(code, 137, 1, 4, 15, 8)
+    // On macOS argv comes in rsi, with argc in the word before it.
+    if mac { become code = x_mem(code, 141, 1, 6, 6, -8) }
+    become code = x_mem(code, 137, 1, if mac { 6 } else { 4 }, 15, 8)
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
@@ -443,20 +450,36 @@ layer X64(
     become code = code.push_bytes(37598742768, 5).push_bytes(13142344, 3)
   }
   // Giving up skips the ends of functions, so this keeps the registers of slots itself.
-  // push rbx; push r12; push r13; push r14; push rbp; mov [rcx], rsp; call rax; pop rbp; pop r14; pop r13; pop r12; pop rbx
+  // Save rbx twice so the five saved registers do not leave the stack misaligned for calls into the system.
   fn call_guarded() {
     become calls = true
-    let kept = code.push_bytes(83, 1).push_bytes(21569, 2).push_bytes(21825, 2).push_bytes(22081, 2)
+    let kept = code.push_bytes(21331, 2).push_bytes(21569, 2).push_bytes(21825, 2).push_bytes(22081, 2)
     let called = kept.push_bytes(26406967031973973, 7)
-    become code = called.push_bytes(24129, 2).push_bytes(23873, 2).push_bytes(23617, 2).push_bytes(91, 1)
+    become code = called.push_bytes(24129, 2).push_bytes(23873, 2).push_bytes(23617, 2).push_bytes(23387, 2)
   }
   // xchg rax, rcx; call rcx
   fn call_at() {
     become calls = true
     become code = code.push_bytes(3523187016, 4)
   }
-  fn call_far() { trap("x86-64 calls no functions of Apple") }
-  fn call_wide() { trap("x86-64 calls no functions of Apple") }
+  fn call_far() {
+    become calls = true
+    // Keep the address in r11 while setting al, then call r11.
+    become code = x_arguments(x_regs(code, 139, 1, 11, 0)).push_bytes(13893441, 3)
+  }
+  fn call_wide() {
+    become calls = true
+    // Keep the box in rbx and the stack aligned. A point uses xmm0 and xmm1, a rectangle or a Metal region goes on the stack.
+    let kept = x_regs(code.push_bytes(21331, 2), 139, 1, 3, 1)
+    let stacked = for i in 0..6 with b = kept { x_mem(b, 255, 1, 6, 3, 88 - 8 * i) }
+    let floats = for i in 0..2 with b = stacked { x_mem(b.push_bytes(242, 1), 4111, 2, i, 3, 48 + 8 * i) }
+    let args = [7, 6, 2, 1, 8, 9]
+    let ready = for i in 0..6 with b = floats { x_mem(b, 139, 1, args[i], 3, 8 * i) }
+    // call rax; add rsp, 48; save the returned point or scale; pop rbx twice.
+    let called = ready.push_bytes(53503, 2).push_bytes(818185032, 4)
+    let result = for i in 0..2 with b = called { x_mem(b.push_bytes(242, 1), 4367, 2, i, 3, 48 + 8 * i) }
+    become code = result.push_bytes(23387, 2)
+  }
   // mov rsp, [rax]; sub rsp, 8; xor eax, eax; ret
   fn give_up() { become code = code.push_bytes(2511848408648520, 7).push_bytes(12828721, 3) }
 
@@ -574,10 +597,15 @@ layer X64(
   fn call_library(name: Str) {
     become calls = true
     // Windows wants the first four in rcx, rdx, r8 and r9, and the others above 32 bytes that the function may use.
-    let saved = x_mem(x_mem(code.push_bytes(820806472, 4), 137, 1, 8, 4, 32), 137, 1, 9, 4, 40)
-    become code = x_regs(x_regs(saved, 139, 1, 8, 6), 139, 1, 9, 7).push_bytes(5631, 2).push_bytes(0, 4)
+    let ready = if mac {
+      x_arguments(code)
+    } else {
+      let saved = x_mem(x_mem(code.push_bytes(820806472, 4), 137, 1, 8, 4, 32), 137, 1, 9, 4, 40)
+      x_regs(x_regs(saved, 139, 1, 8, 6), 139, 1, 9, 7)
+    }
+    become code = ready.push_bytes(5631, 2).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
-    become code = code.push_bytes(818185032, 4)
+    if !mac { become code = code.push_bytes(818185032, 4) }
   }
   fn call_library_long(name: Str) {
     become calls = true
@@ -737,6 +765,12 @@ fn a_mem(code: Bytes, load: Bool, reg: Int, base: Int, offset: Int) -> Bytes {
   } else {
     a_word(a_add(code, 17, base, offset), 4177526784 + op + 17 * 32 + reg)
   }
+}
+
+// adrp x16, ..; add x16, x16, ..; ldr x16, [x16]; blr x16; add sp, sp, 16
+fn a_library(ready: Bytes) -> Bytes {
+  let called = a_word(a_mem(a_word(a_word(ready, 2415919120), 2432696848), true, 16, 16, 0), 3594453504)
+  a_add(called, 31, 31, 16)
 }
 
 fn a_condition(condition: Int) -> Int {
@@ -1156,13 +1190,19 @@ layer Arm64(
   fn call_library(name: Str) {
     become calls = true
     let moved = for i in 0..6 with out = code { a_regs(out, 2852126720, i, 31, i + 1) }
-    // stp x2, x3, [sp, -16]!; adrp x16, ..; add x16, x16, ..; ldr x16, [x16]; blr x16; add sp, sp, 16
+    // stp x2, x3, [sp, -16]! for Apple's variadic calls.
     let saved = a_word(moved, 2847870946)
     become refs = refs.push(Ref { at: saved.byte_count(), to: LibraryKey(name), add: 0, width: -2 })
-    become code = a_word(a_mem(a_word(a_word(saved, 2415919120), 2432696848), true, 16, 16, 0), 3594453504)
-    become code = a_add(code, 31, 31, 16)
+    become code = a_library(saved)
   }
-  fn call_library_long(name: Str) { trap("ARM64 has no `${name}`") }
+  fn call_library_long(name: Str) {
+    become calls = true
+    // Windows takes eight words in x0..x7 and the last two on the stack. Load x1 last: it holds the address.
+    let rest = for i in 0..2 with b = a_add(code, 31, 31, -16) { a_mem(a_mem(b, true, 9, 1, 64 + i * 8), false, 9, 31, i * 8) }
+    let ready = for i in [0, 2, 3, 4, 5, 6, 7, 1] with b = rest { a_mem(b, true, i, 1, i * 8) }
+    become refs = refs.push(Ref { at: ready.byte_count(), to: LibraryKey(name), add: 0, width: -2 })
+    become code = a_library(ready)
+  }
   fn jump_if_short(label: Int) {
     // tst x0, 1; b.ne ..
     become code = a_word(code, 4064280607)

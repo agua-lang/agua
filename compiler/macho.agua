@@ -17,7 +17,8 @@ fn for_apple(target: Str) -> Bool { target.starts_with("macos") || target.starts
 // `own` has the places of addresses in the constants, in order. One below zero belongs to a `LibraryKey`, so its name comes
 // right after it. The code goes to `mac_head()`, where the program starts after `skip` bytes, and the constants to `data_at`.
 fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globals_size: Int, target: Str) -> Bytes {
-  let page = mac_page()
+  let intel = target == "macos-x64"
+  let page = if intel { 4096 } else { mac_page() }
   let code_size = code.byte_count()
   let data_size = data.byte_count()
   let globals_at = data_at + paged(data_size)
@@ -45,7 +46,7 @@ fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globa
     Fixing { data: s.data.set_bytes(i, bit_or(value, step), 8), symbols, starts }
   }
   // The list of addresses, then a table of names, which has to be there but not to say anything.
-  let fixups = mac_fixups(fixed, data_at)
+  let fixups = mac_fixups(fixed, data_at, page)
   let names_at = globals_at + fixups.byte_count()
   let sign_at = names_at + 16
   let sign_size = 128 + 32 * ((sign_at + 4095) / 4096)
@@ -67,7 +68,9 @@ fn mac_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globa
   let versions = mac_words(known, [50, 24, system, oldest, 917504, 0, 2147483688, 24, mac_head() + skip, 0, stack, 0])
   let library = mac_words(versions, [12, 56, 24, 2, 88866816, 65536]).padded_text("/usr/lib/libSystem.B.dylib", 32)
   let commands = mac_words(library, [29, 16, sign_at, sign_size])
-  let head = mac_words(empty_bytes(), [4277009103, 16777228, 0, 2, 14, commands.byte_count(), 2097285, 0]).push_all(commands)
+  let cpu = if intel { 16777223 } else { 16777228 }
+  let subtype = if intel { 3 } else { 0 }
+  let head = mac_words(empty_bytes(), [4277009103, cpu, subtype, 2, 14, commands.byte_count(), 2097285, 0]).push_all(commands)
   let coded = head.push_bytes(0, mac_head() - head.byte_count()).push_all(code)
   let all = coded.push_bytes(0, data_at - mac_head() - code_size).push_all(fixed.data)
   let whole = all.push_bytes(0, globals_at - data_at - data_size).push_all(fixups).push_bytes(32, 16)
@@ -92,7 +95,7 @@ fn mac_section(b: Bytes, code_size: Int) -> Bytes {
 }
 
 // Where the first address in each page of the constants is, and the names of what comes from the C library.
-fn mac_fixups(f: Fixing, data_at: Int) -> Bytes {
+fn mac_fixups(f: Fixing, data_at: Int, page: Int) -> Bytes {
   let empty = Listed { places: empty_bytes(), names: empty_bytes().push_bytes(0, 1) }
   let named = for name in f.symbols with s = empty {
     // The first library, and where the name starts.
@@ -104,7 +107,7 @@ fn mac_fixups(f: Fixing, data_at: Int) -> Bytes {
   let head = mac_words(empty_bytes(), [0, 32, places_at, places_at + named.places.byte_count(), f.symbols.len(), 1, 0, 0])
   let segments = mac_words(head, [5, 0, 0, 24, 0, 0])
   // Addresses count from the start of the program, which is way 6 of writing them.
-  let first = mac_words(segments, [size]).push_bytes(mac_page(), 2).push_bytes(6, 2).push_bytes(data_at, 8).push_bytes(0, 4)
+  let first = mac_words(segments, [size]).push_bytes(page, 2).push_bytes(6, 2).push_bytes(data_at, 8).push_bytes(0, 4)
   let pages = for x in f.starts with b = first.push_bytes(f.starts.len(), 2) { b.push_bytes(x, 2) }
   let all = pages.push_bytes(0, places_at - pages.byte_count()).push_all(named.places).push_all(named.names)
   all.push_bytes(0, (16 - all.byte_count() % 16) % 16)

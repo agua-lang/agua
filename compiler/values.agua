@@ -381,7 +381,8 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KIf(cond, then, other) => {
       let asked = asked_target(cond)
       if asked != None {
-        if Some(Gen.whole().target) == asked { scoped(then, tail) } else { scoped(must(other), tail) }
+        let target = Gen.whole().target
+        if target == must(asked) || target.starts_with("${must(asked)}-") { scoped(then, tail) } else { scoped(must(other), tail) }
       } else {
         let otherwise = Machine.new_label()
         branch(cond, false, otherwise)

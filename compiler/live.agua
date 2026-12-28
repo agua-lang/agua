@@ -417,8 +417,8 @@ fn live_image(
 ) -> Image {
   // The first image is a program at a fixed address. The others count from their own start.
   let first = l.live.cells == 0
-  let on_mac = target == "macos-arm64"
-  let on_windows = target == "windows-x64"
+  let on_mac = target.starts_with("macos-")
+  let on_windows = target.starts_with("windows-")
   let base = if first && !on_mac { image_start() } else { 0 }
   // The first image says where its changes are and how many, as the others do in their longer start.
   let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else if on_windows { 4096 + 16 } else { elf_size() + 16 })
@@ -487,7 +487,7 @@ fn live_image(
     let head = empty_bytes().push_bytes(changes_at - base, 8).push_bytes(changes.byte_count() / 16, 8)
     let size = globals_size() + 8 * most_cells()
     let program = if first && on_windows {
-      win_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size)
+      win_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size, target)
     } else if on_mac {
       mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size, target)
     } else {

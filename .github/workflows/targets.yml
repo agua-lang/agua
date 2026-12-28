@@ -1,0 +1,58 @@
+# A queued Intel Mac must not hold the release workflow's concurrency slot.
+name: Desktop targets
+
+on:
+  push:
+    branches: [main, 'targets/**']
+  pull_request: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      - run: mkdir cross && build/agua run tests/cross.agua build/agua cross
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cross
+          path: cross
+
+  targets:
+    name: Run on ${{ matrix.runner }}
+    needs: cross
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            suffix: macos-x64
+          - runner: windows-11-arm
+            suffix: windows-arm64.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cross
+          path: cross
+      - run: |
+          mkdir mine
+          chmod +x cross/*-${{ matrix.suffix }}
+          cross/cross-${{ matrix.suffix }} cross/agua-${{ matrix.suffix }} mine cross
+          cross/agua-${{ matrix.suffix }} test tests/semantics.agua

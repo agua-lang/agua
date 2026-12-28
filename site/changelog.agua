@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "desktop-targets", title: "Intel Macs and Windows on ARM", date: "2026-12-28", version: "0.13.0",
+      summary: "Build for either machine with the Agua compiler you already have. Neither target needs an SDK.",
+      body: embed "changelog/desktop-targets.html",
+    },
+    Update {
       slug: "native-only", title: "Native builds never need clang", date: "2026-12-28", version: "0.12.0",
       summary: "The option --optimize is gone for native programs, since Agua's own code is fast enough without clang.",
       body: embed "changelog/native-only.html",
