@@ -467,10 +467,13 @@ fn part_of(seen: Seen, t: Ty, offset: Int) needs Gen, Machine {
 
 fn interpolate(parts: List<TExpr>) needs Gen, Machine {
   let depth = Gen.depth()
-  Machine.address(0, TextKey(""), 0)
+  // The program's own words are a constant, which the first part after them copies.
+  let start = match parts[0].kind { KStr(s) => s, _ => "" }
+  Machine.address(0, TextKey(start), 0)
   let out = stash(TyStr)
   let around = Gen.open_region() // the text is replaced after every part, so its slot always owns one
-  for p in parts {
+  for i in (if start == "" { 0 } else { 1 })..parts.len() {
+    let p = parts[i]
     let t = known_type(p.ty)
     let seen = look(p, true)
     fetch(1, seen)
@@ -1312,7 +1315,7 @@ fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
   let key = look(of[1], true)
   fetch(0, m)
   fetch(1, key)
-  Machine.call_piece(raw(if [TyInt, TyBool].contains(known_type(of[1].ty)) { "rt_find_word" } else { "rt_find" }))
+  Machine.call_piece(raw(match known_type(of[1].ty) { TyInt => "rt_find_word", TyBool => "rt_find_word", TyStr => "rt_find_name", _ => "rt_find" }))
   Machine.store_slot(entry, 0)
   let none = Machine.new_label()
   Machine.apply(OpCompare, Num(0), None)

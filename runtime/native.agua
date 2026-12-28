@@ -322,6 +322,8 @@ fn rt_show_int(b: Int, n: Int) -> Int {
     let rest = n / 10
     let signed = rt_say(b, rt_ptr("-"))
     rt_show_int(if rest == 0 { signed } else { rt_show_int(signed, 0 - rest) }, rest * 10 - n)
+  } else if n < 100000000 {
+    rt_show_short(b, n, 0, 1)
   } else {
     let width = rt_width(n, 10, 1)
     let s = rt_bytes_room(b, width)
@@ -330,6 +332,20 @@ fn rt_show_int(b: Int, n: Int) -> Int {
     rt_store_byte(s + len + 32, 0)
     rt_digits(s + len + 31, n)
     s
+  }
+}
+// Adds up to 8 digits as one word. `after` has those that follow `n`, and `width` counts them and one more.
+fn rt_show_short(b: Int, n: Int, after: Int, width: Int) -> Int {
+  if n < 10 {
+    let s = rt_bytes_room(b, 8)
+    let len = rt_load(s + 16)
+    rt_store(s + len + 32, rt_shl(after, 8) + 48 + n)
+    rt_store(s + 16, len + width)
+    rt_store_byte(s + len + width + 32, 0)
+    s
+  } else {
+    let rest = rt_shr(n * 3435973837, 35)
+    rt_show_short(b, rest, rt_shl(after, 8) + 48 + n - rest * 10, width + 1)
   }
 }
 // How many digits `n` has, if they are at least `width`. `limit` is the first number with more.
@@ -425,14 +441,22 @@ fn rt_same_bytes(a: Int, b: Int, n: Int) -> Bool {
 }
 
 fn rt_same_text(a: Int, b: Int) -> Bool {
-  a == b || rt_load(a + 16) == rt_load(b + 16) && rt_same_letters(a + 32, b + 32, rt_load(a + 16))
+  if a == b {
+    true
+  } else if rt_load(a + 16) != rt_load(b + 16) {
+    false
+  } else {
+    rt_same_letters(a + 32, b + 32, rt_load(a + 16))
+  }
 }
 // As `rt_same_bytes`, where memory before the bytes can be read, as in a text. The last word drops what is not among them.
 fn rt_same_letters(a: Int, b: Int, n: Int) -> Bool {
   if n > 8 {
     if rt_load(a) == rt_load(b) { rt_same_letters(a + 8, b + 8, n - 8) } else { false }
+  } else if n == 0 {
+    true
   } else {
-    n == 0 || rt_shr(bit_xor(rt_load(a + n - 8), rt_load(b + n - 8)), 64 - n * 8) == 0
+    rt_shr(bit_xor(rt_load(a + n - 8), rt_load(b + n - 8)), 64 - n * 8) == 0
   }
 }
 
@@ -940,21 +964,14 @@ fn rt_free_slot(slots: Int, i: Int, mask: Int) -> Int {
 
 // The address of the entry with this key, or 0. Numbers and texts are most keys, so they have a search of their own.
 fn rt_find(m: Int, key: Int) -> Int {
-  if rt_load(m + 16) == 0 {
-    0
+  let t = rt_load(rt_load(m + 8) + 8)
+  let kind = rt_load(t)
+  if kind < 2 {
+    rt_find_word(m, key)
+  } else if kind == 3 {
+    rt_find_name(m, key)
   } else {
-    let t = rt_load(rt_load(m + 8) + 8)
-    let kind = rt_load(t)
-    let mask = rt_load(m + 40) - 1
-    // Entries count from 1 in the slots.
-    let entries = rt_load(m + 32) - 16
-    if kind < 2 {
-      rt_find_word(m, key)
-    } else if kind == 3 {
-      rt_probe_text(rt_load(m + 48), entries, key, bit_and(rt_hash_bytes(key + 32, rt_load(key + 16), 7), mask), mask)
-    } else {
-      rt_probe(rt_load(m + 48), entries, key, t, bit_and(rt_hash(key, t), mask), mask)
-    }
+    rt_probe(m, key, t, rt_hash(key, t))
   }
 }
 // The same for a key that is a number or a `Bool`, which the compiler calls when it knows that.
@@ -978,25 +995,31 @@ fn rt_probe_word(m: Int, key: Int, h: Int) -> Int {
     rt_probe_word(m, key, i + 1)
   }
 }
-fn rt_probe_text(slots: Int, entries: Int, key: Int, i: Int, mask: Int) -> Int {
-  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+// The same for a key that is a text.
+fn rt_find_name(m: Int, key: Int) -> Int { rt_probe_name(m, key, rt_hash_bytes(key + 32, rt_load(key + 16), 7)) }
+fn rt_probe_name(m: Int, key: Int, h: Int) -> Int {
+  let i = bit_and(h, rt_load(m + 40) - 1)
+  let n = bit_and(rt_shr(rt_load(rt_load(m + 48) + rt_shr(i, 1) * 8), i * 32), 4294967295)
+  let entry = rt_load(m + 32) + n * 16 - 16
   if n == 0 {
     0
-  } else if rt_same_text(rt_load(entries + n * 16), key) {
-    rt_store(rt_global(120), entries + n * 16)
-    entries + n * 16
+  } else if rt_same_text(rt_load(entry), key) {
+    rt_store(rt_global(120), entry)
+    entry
   } else {
-    rt_probe_text(slots, entries, key, bit_and(i + 1, mask), mask)
+    rt_probe_name(m, key, i + 1)
   }
 }
-fn rt_probe(slots: Int, entries: Int, key: Int, t: Int, i: Int, mask: Int) -> Int {
-  let n = bit_and(rt_shr(rt_load(slots + rt_shr(i, 1) * 8), bit_and(i, 1) * 32), 4294967295)
+fn rt_probe(m: Int, key: Int, t: Int, h: Int) -> Int {
+  let i = bit_and(h, rt_load(m + 40) - 1)
+  let n = bit_and(rt_shr(rt_load(rt_load(m + 48) + rt_shr(i, 1) * 8), i * 32), 4294967295)
+  let entry = rt_load(m + 32) + n * 16 - 16
   if n == 0 {
     0
-  } else if rt_same(rt_load(entries + n * 16), key, t) {
-    entries + n * 16
+  } else if rt_same(rt_load(entry), key, t) {
+    entry
   } else {
-    rt_probe(slots, entries, key, t, bit_and(i + 1, mask), mask)
+    rt_probe(m, key, t, i + 1)
   }
 }
 
@@ -1032,7 +1055,7 @@ fn rt_map_room(m: Int) -> Int {
   }
 }
 // Whether these are the same number or text. For other kinds it may say no when they are the same.
-fn rt_is_key(a: Int, b: Int, kind: Int) -> Bool { a == b || kind == 3 && rt_same_text(a, b) }
+fn rt_is_key(a: Int, b: Int, kind: Int) -> Bool { if kind == 3 { rt_same_text(a, b) } else { a == b } }
 fn rt_put(m: Int, key: Int, value: Int) -> Int {
   let out = if rt_load(m) == 1 && rt_load(m + 16) < rt_load(m + 24) { m } else { rt_map_room(m) }
   let t = rt_load(out + 8)
