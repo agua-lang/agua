@@ -56,7 +56,7 @@ Also next:
 
 - **Faster code**, with the goal of 10 times the speed of 0.11.1 where a program allows it: small functions of the runtime written in
   place, and no memory for an `Option` from other functions than `lookup` when it is taken apart at once. Counting numbers in a map
-  went from 175 ms to 36 ms, and C written by hand for only that takes 6.5 ms. Once no benchmark takes more than
+  went from 175 ms to 30 ms, and C written by hand for only that takes 6.5 ms. Once no benchmark takes more than
   1.5 times as long as with clang, `--optimize` goes.
 - **Smaller texts and maps**: a text takes 33 bytes besides its characters, which is why Zig needs less memory for words.
 

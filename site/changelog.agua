@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "short-numbers", title: "Faster numbers in texts and maps", date: "2026-12-28", version: "0.11.4",
+      summary: "Maps with numbers or texts as keys, and texts with numbers in them, take about a tenth to a sixth less time.",
+      body: embed "changelog/short-numbers.html",
+    },
+    Update {
       slug: "lookups", title: "Look up a map without making an Option", date: "2026-12-28", version: "0.11.3",
       summary: "Counting numbers in a map takes half the time, and small programs got smaller.",
       body: embed "changelog/lookups.html",

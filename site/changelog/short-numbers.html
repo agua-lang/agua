@@ -1,0 +1,8 @@
+<p>Agua now searches a map in a way made for the type of its keys, and writes a number of up to 8 digits into a text at once. You only have to build your programs again.</p>
+<p>These are times on one Linux machine with an x86-64 processor, for the same programs with 0.11.3 and now:</p>
+<ul>
+<li>Counting 3 million numbers in a map: 36 ms before, 30 ms now.</li>
+<li>Making and counting 3 million short texts in a map: 147 ms before, 132 ms now.</li>
+</ul>
+<h2>What does not work yet</h2>
+<p>A map with many different texts spends much of its time waiting for memory, since each text is a value of its own.</p>
