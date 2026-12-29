@@ -39,15 +39,22 @@ fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
 }
 
 fn quoted(text: Str, start: Int, before: Bytes) -> Bytes fails Str {
-  let at = plain_end(text, start)?
+  let at = plain_end(text, start, text.size())?
   let out = if start == 0 && at == text.size() { before.push_text(text) }
     else if start == at { before }
     else { before.push_text(text.slice(start, at)) }
   if at == text.size() { out.push_bytes(34, 1) } else {
     let c = text.byte(at)
-    let escaped = if c == 34 || c == 92 { out.push_bytes(92, 1).push_bytes(c, 1) } else {
-      let hex = "0123456789abcdef"
-      out.push_text("\\u00").push_bytes(hex.byte(c / 16), 1).push_bytes(hex.byte(c % 16), 1)
+    let escaped = match c {
+      34 => out.push_text("\\\"")
+      92 => out.push_text("\\\\")
+      9 => out.push_text("\\u0009")
+      10 => out.push_text("\\u000a")
+      13 => out.push_text("\\u000d")
+      _ => {
+        let hex = "0123456789abcdef"
+        out.push_text("\\u00").push_bytes(hex.byte(c / 16), 1).push_bytes(hex.byte(c % 16), 1)
+      }
     }
     quoted(text, at + 1, escaped)?
   }

@@ -1,0 +1,108 @@
+// A layer receives the events of one validated value in source order. Each
+// object or array ends with one finish, even when empty. A name immediately
+// precedes its value. Strings are decoded. Canonical signed 64-bit integers
+// arrive as integers. All other numbers, including -0, keep their spelling.
+pub service Visitor {
+  fn object(count: Int)
+  fn array(count: Int)
+  fn finish()
+  fn name(key: Str)
+  fn text(value: Str)
+  fn integer(value: Int)
+  fn number(digits: Str)
+  fn truth(value: Bool)
+  fn nothing()
+}
+
+// Visit the selected subtree without building a Json or a list of children.
+pub fn visit(doc: Document) needs Visitor {
+  visit_range(doc, doc.root, after(doc, doc.root), false, 0)
+}
+
+fn visit_range(doc: Document, i: Int, end: Int, fields: Bool, depth: Int) needs Visitor {
+  if i < end {
+    if depth > deepest() { trap("invalid JSON index") }
+    if fields { Visitor.name(string_at(doc, i)) }
+    let child = if fields { i + 1 } else { i }
+    let start = doc.offsets[child]
+    let c = doc.source.byte(start)
+    if c == 123 || c == 91 {
+      let next = after(doc, child)
+      let size = doc.offsets[child + 2]
+      if c == 123 { Visitor.object(size) } else { Visitor.array(size) }
+      visit_range(doc, child + 3, next, c == 123, depth + 1)
+      Visitor.finish()
+      visit_range(doc, next, end, fields, depth)
+    } else {
+      match c {
+        34 => Visitor.text(string_at(doc, child))
+        116 => Visitor.truth(true)
+        102 => Visitor.truth(false)
+        110 => Visitor.nothing()
+        45 => visit_number(doc.source, start, start + 1, true, 0)
+        _ => visit_number(doc.source, start, start + 1, false, 48 - c)
+      }
+      visit_range(doc, child + 1, end, fields, depth)
+    }
+  }
+}
+
+// Accumulate below zero so the lowest signed integer fits. Only the parser
+// decides validity. Fall back to the original token before any overflow.
+fn visit_number(text: Str, start: Int, at: Int, negative: Bool, below: Int) needs Visitor {
+  let c = if at < text.size() { text.byte(at) } else { -1 }
+  if c >= 48 && c <= 57 {
+    let digit = c - 48
+    if below < -922337203685477580 || below == -922337203685477580 && digit > (if negative { 8 } else { 7 }) {
+      Visitor.number(digits(text, start))
+    } else {
+      visit_number(text, start, at + 1, negative, below * 10 - digit)
+    }
+  } else if c == 46 || c == 69 || c == 101 || negative && below == 0 {
+    Visitor.number(digits(text, start))
+  } else {
+    Visitor.integer(if negative { below } else { 0 - below })
+  }
+}
+
+layer Trace(events: List<Str>) for Visitor {
+  fn object(count: Int) { become events = events.push("object ${count}") }
+  fn array(count: Int) { become events = events.push("array ${count}") }
+  fn finish() { become events = events.push("end") }
+  fn name(key: Str) { become events = events.push("key ${key}") }
+  fn text(value: Str) { become events = events.push("text ${value}") }
+  fn integer(value: Int) { become events = events.push("int ${value}") }
+  fn number(digits: Str) { become events = events.push(digits) }
+  fn truth(value: Bool) { become events = events.push("${value}") }
+  fn nothing() { become events = events.push("null") }
+}
+
+test "visit stays inside the selected value and balances empty containers" {
+  let doc = parse("{\"a\":[{\"z\":-0.10E+02,\"\\u0061\":\"\\ud83d\\udca7\"},[],{},true,null,false],\"b\":9}")?
+  provide Trace([]) {
+    doc.field("a").or(doc).visit()
+    assert Trace.events == ["array 6", "object 2", "key z", "-0.10E+02", "key a", "text 💧", "end",
+      "array 0", "end", "object 0", "end", "true", "null", "false", "end"]
+  }
+  provide Trace([]) {
+    doc.field("b").or(doc).visit()
+    assert Trace.events == ["int 9"]
+  }
+}
+
+test "visit delivers a whole number once" (n: Int) {
+  let doc = parse("${n}")?
+  provide Trace([]) {
+    doc.visit()
+    assert Trace.events == ["int ${n}"]
+  }
+}
+
+test "visit preserves numbers that an integer cannot represent exactly" {
+  let doc = parse("[0,-0,1e3,2.00,9223372036854775807,9223372036854775808,-9223372036854775808,-9223372036854775809,100000000000000000000]")?
+  provide Trace([]) {
+    doc.visit()
+    assert Trace.events == ["array 9", "int 0", "-0", "1e3", "2.00", "int 9223372036854775807",
+      "9223372036854775808", "int -9223372036854775808", "-9223372036854775809", "100000000000000000000", "end"]
+  }
+}
