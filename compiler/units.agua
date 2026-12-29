@@ -729,7 +729,7 @@ fn build_declared(
     }
     match edited {
       Some(units) => {
-        let program = link(placed_again(w, cache, units), cache.targets, target)
+        let program = link(placed_again(w, cache, units), cache.targets, target, names.services.has("net" ++ "::Tls"))
         let kept = if plan.todo == [] { None } else { Some(Cache { ..cache, items: before, kept: units }) }
         Built { program, diags: [], kept, loaded: None, marks: [] }
       }
@@ -746,7 +746,7 @@ fn build_declared(
         }
         let image = match live {
           Some(l) => live_image(must(renewing), all, ask, target, must(marking), numbers, names, seen_in(source, items, texts))
-          None => Image { program: link(all.placed, all.targets, target), loaded: None }
+          None => Image { program: link(all.placed, all.targets, target, names.services.has("net" ++ "::Tls")), loaded: None }
         }
         let program = image.program
         let loaded = image.loaded

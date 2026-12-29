@@ -1,0 +1,278 @@
+
+// Native streams. Only the runtime sees descriptors and addresses. A stale number never selects a reused descriptor.
+// 17412: ELF import, 17413: open streams, 17414: last number, 17415: TLS library.
+// Stream words: next, number, socket, kind (0 TCP, 1 TLS, 2 listener), deadline in ms, provider state.
+fn rt_net_space(n: Int) -> Int {
+  let p = rt_alloc(n)
+  for i in 0..n / 8 { rt_store(p + 8 * i, 0) }
+  p
+}
+
+fn rt_net_find(slot: Int, id: Int) -> Int {
+  let p = rt_load(slot)
+  if p == 0 || rt_load(p + 8) == id { slot } else { rt_net_find(p, id) }
+}
+
+fn rt_net_symbol(lib: Int, name: Int) -> Int {
+  if rt_on("linux") {
+    rt_call_far(rt_load(rt_global(17412)), lib, rt_at_too(name), 0, 0, 0, 0)
+  } else if rt_on("windows") {
+    rt_library("GetProcAddress", lib, rt_at_too(name), 0, 0, 0, 0)
+  } else {
+    rt_library("dlsym", if lib == 0 { -2 } else { lib }, rt_at_too(name), 0, 0, 0, 0)
+  }
+}
+
+fn rt_net_func(lib: Int, name: Int, a: Int, b: Int, c: Int, d: Int, e: Int) -> Int {
+  let f = rt_net_symbol(lib, name)
+  if f == 0 { 0 } else if rt_on("windows") {
+    let args = rt_net_space(104)
+    rt_store(args, a)
+    rt_store(args + 8, b)
+    rt_store(args + 16, c)
+    rt_store(args + 24, d)
+    rt_store(args + 32, e)
+    rt_store(args + 96, f)
+    let result = rt_library_long("", args)
+    rt_give_back(args, 104)
+    result
+  } else { rt_call_far(f, a, b, c, d, e, 0) }
+}
+
+fn rt_sock(name: Int, a: Int, b: Int, c: Int, d: Int, e: Int) -> Int {
+  let lib = if rt_on("windows") { rt_library("GetModuleHandleA", rt_at_too(rt_ptr("ws2_32.dll")), 0, 0, 0, 0, 0) } else { 0 }
+  rt_net_func(lib, name, a, b, c, d, e)
+}
+
+fn rt_net_start() -> Bool {
+  if rt_on("windows") {
+    if rt_load(rt_global(17412)) != 0 { true } else {
+      let lib = rt_library("LoadLibraryExA", rt_at(rt_ptr("ws2_32.dll")), 0, 2048, 0, 0, 0)
+      let data = rt_alloc(512)
+      let ok = lib != 0 && rt_win(rt_sock(rt_ptr("WSAStartup"), 514, data, 0, 0, 0)) == 0
+      rt_give_back(data, 512)
+      if ok { rt_store(rt_global(17412), lib) }
+      ok
+    }
+  } else { true }
+}
+
+fn rt_net_close(fd: Int) {
+  if rt_on("windows") { let _ = rt_sock(rt_ptr("closesocket"), fd, 0, 0, 0, 0) } else { rt_close(fd) }
+}
+
+fn rt_net_ready(fd: Int, writing: Bool, until: Int) -> Int {
+  let left = until - rt_now() / 1000000
+  if left <= 0 { -2 } else {
+    let p = rt_alloc(16)
+    rt_store(p, fd)
+    let result = if rt_on("windows") {
+      rt_store(p + 8, if writing { 16 } else { 256 })
+      rt_sock(rt_ptr("WSAPoll"), p, 1, left, 0, 0)
+    } else {
+      rt_store(p + 4, if writing { 4 } else { 1 })
+      rt_sock(rt_ptr("poll"), p, 1, left, 0, 0)
+    }
+    rt_give_back(p, 16)
+    if rt_win(result) == 1 { 0 } else if rt_win(result) == 0 { -2 } else { -1 }
+  }
+}
+
+fn rt_net_setup(fd: Int) -> Bool {
+  let one = rt_alloc(8)
+  rt_store(one, 1)
+  let ok = if rt_on("windows") {
+    rt_library("SetHandleInformation", fd, 1, 0, 0, 0, 0) != 0 && rt_win(rt_sock(rt_ptr("ioctlsocket"), fd, 2147772030, one, 0, 0)) == 0
+  } else if rt_on("macos") {
+    rt_narrow(rt_library("fcntl", fd, 2, 1, 0, 0, 0)) == 0 && rt_narrow(rt_library("fcntl", fd, 4, 4, 0, 0, 0)) == 0 && rt_narrow(rt_library("setsockopt", fd, 65535, 4130, one, 4, 0)) == 0
+  } else {
+    rt_win(rt_sock(rt_ptr("fcntl"), fd, 2, 1, 0, 0)) == 0 && rt_win(rt_sock(rt_ptr("fcntl"), fd, 4, 2048, 0, 0)) == 0
+  }
+  rt_give_back(one, 8)
+  ok
+}
+
+fn rt_net_connected(fd: Int, addr: Int, size: Int, until: Int) -> Int {
+  if rt_win(rt_sock(rt_ptr("connect"), fd, addr, size, 0, 0)) == 0 { 0 } else {
+    let pending = if rt_on("windows") { rt_win(rt_sock(rt_ptr("WSAGetLastError"), 0, 0, 0, 0, 0)) == 10035 } else if rt_on("macos") { rt_mistake() == -36 } else { rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0)) == 115 }
+    let result = if pending { rt_net_ready(fd, true, until) } else { -1 }
+    if result != 0 { result } else {
+      let p = rt_alloc(16)
+      rt_store(p + 8, 4)
+      let level = if rt_on("linux") { 1 } else { 65535 }
+      let error = if rt_on("linux") { 4 } else { 4103 }
+      let ok = rt_win(rt_sock(rt_ptr("getsockopt"), fd, level, error, p, p + 8)) == 0 && rt_low(p) == 0
+      rt_give_back(p, 16)
+      if ok { 0 } else { -1 }
+    }
+  }
+}
+
+fn rt_net_try(info: Int, port: Int, listen: Bool, until: Int) -> Int {
+  if info == 0 { -1 } else if rt_now() / 1000000 >= until { -2 } else {
+    let addr = if rt_on("linux") { rt_load(info + 24) } else { rt_load(info + 32) }
+    let size = rt_low(info + 16)
+    rt_store_byte(addr + 2, port / 256)
+    rt_store_byte(addr + 3, port % 256)
+    let raw = rt_sock(rt_ptr("socket"), rt_low(info + 4), 1, 6, 0, 0)
+    let fd = if rt_on("windows") { raw } else { rt_win(raw) }
+    let valid = fd != -1 && fd != 4294967295
+    let status = if !valid || !rt_net_setup(fd) { -1 } else if listen {
+      if rt_win(rt_sock(rt_ptr("bind"), fd, addr, size, 0, 0)) == 0 && rt_win(rt_sock(rt_ptr("listen"), fd, 128, 0, 0, 0)) == 0 { 0 } else { -1 }
+    } else { rt_net_connected(fd, addr, size, until) }
+    if status == 0 { fd } else {
+      if valid { rt_net_close(fd) }
+      if status == -2 { status } else { rt_net_try(rt_load(info + 40), port, listen, until) }
+    }
+  }
+}
+
+fn rt_net_open(host: Int, port: Int, listen: Bool, until: Int) -> Int {
+  let hints = rt_net_space(64)
+  rt_store(hints + 8, 1 + 6 * 4294967296)
+  let code = rt_sock(rt_ptr("getaddrinfo"), host, 0, hints, hints + 48, 0)
+  let info = rt_load(hints + 48)
+  rt_give_back(hints, 64)
+  if rt_win(code) != 0 || info == 0 { -3 } else {
+    let fd = rt_net_try(info, port, listen, until)
+    let _ = rt_sock(rt_ptr("freeaddrinfo"), info, 0, 0, 0, 0)
+    fd
+  }
+}
+
+fn rt_net_accept(fd: Int, until: Int) -> Int {
+  let ready = rt_net_ready(fd, false, until)
+  if ready != 0 { ready } else {
+    let raw = rt_sock(rt_ptr("accept"), fd, 0, 0, 0, 0)
+    let client = if rt_on("windows") { raw } else { rt_win(raw) }
+    if client == -1 || client == 4294967295 { -1 } else if rt_net_setup(client) { client } else { rt_net_close(client); -1 }
+  }
+}
+
+fn rt_net_plain(fd: Int, at: Int, n: Int, writing: Bool, until: Int) -> Int {
+  let ready = rt_net_ready(fd, writing, until)
+  if ready != 0 { ready } else {
+    let flags = if rt_on("linux") { 16384 } else { 0 }
+    let done = rt_win(rt_sock(if writing { rt_ptr("send") } else { rt_ptr("recv") }, fd, at, n, flags, 0))
+    if done == 4294967295 { -1 } else { done }
+  }
+}
+
+// OpenSSL 3. Losing the trust store or any verification setting fails the handshake.
+fn rt_ssl(name: Int, a: Int, b: Int, c: Int, d: Int) -> Int { rt_net_func(rt_load(rt_global(17415)), name, a, b, c, d, 0) }
+
+fn rt_ssl_step(p: Int, at: Int, n: Int, writing: Bool) -> Int {
+  let ssl = rt_load(p + 40)
+  let until = rt_load(p + 32)
+  if rt_now() / 1000000 >= until { -2 } else {
+    let _ = rt_ssl(rt_ptr("ERR_clear_error"), 0, 0, 0, 0)
+    let name = if at == 0 { rt_ptr("SSL_connect") } else if writing { rt_ptr("SSL_write") } else { rt_ptr("SSL_read") }
+    let result = rt_win(rt_ssl(name, ssl, at, n, 0))
+    if result > 0 && result < 2147483648 { result } else {
+      let error = rt_win(rt_ssl(rt_ptr("SSL_get_error"), ssl, result, 0, 0))
+      if error == 2 || error == 3 {
+        let ready = rt_net_ready(rt_load(p + 16), error == 3, until)
+        if ready == 0 { rt_ssl_step(p, at, n, writing) } else { ready }
+      } else if error == 6 && at != 0 && !writing { 0 } else { -4 }
+    }
+  }
+}
+
+fn rt_ssl_open(p: Int, host: Int) -> Int {
+  if rt_load(rt_global(17415)) == 0 {
+    rt_store(rt_global(17415), rt_net_func(0, rt_ptr("dlopen"), rt_at(rt_ptr("libssl.so.3")), 2, 0, 0, 0))
+  }
+  if rt_load(rt_global(17415)) == 0 { -5 } else {
+    let method = rt_ssl(rt_ptr("TLS_client_method"), 0, 0, 0, 0)
+    let ctx = rt_ssl(rt_ptr("SSL_CTX_new"), method, 0, 0, 0)
+    if ctx == 0 { -4 } else {
+      let _ = rt_ssl(rt_ptr("SSL_CTX_set_verify"), ctx, 1, 0, 0)
+      let ssl = if rt_win(rt_ssl(rt_ptr("SSL_CTX_set_default_verify_paths"), ctx, 0, 0, 0)) == 1 && rt_ssl(rt_ptr("SSL_CTX_ctrl"), ctx, 123, 771, 0) == 1 { rt_ssl(rt_ptr("SSL_new"), ctx, 0, 0, 0) } else { 0 }
+      let _ = rt_ssl(rt_ptr("SSL_CTX_free"), ctx, 0, 0, 0)
+      rt_store(p + 40, ssl)
+      if ssl == 0 || rt_win(rt_ssl(rt_ptr("SSL_get_verify_mode"), ssl, 0, 0, 0)) != 1 || rt_win(rt_ssl(rt_ptr("SSL_set_fd"), ssl, rt_load(p + 16), 0, 0)) != 1 { -4 } else {
+        let param = rt_ssl(rt_ptr("SSL_get0_param"), ssl, 0, 0, 0)
+        let ip = rt_alloc(16)
+        let numeric = rt_sock(rt_ptr("inet_pton"), 2, host, ip, 0, 0) == 1 || rt_sock(rt_ptr("inet_pton"), 10, host, ip, 0, 0) == 1
+        rt_give_back(ip, 16)
+        let ok = if numeric { rt_win(rt_ssl(rt_ptr("X509_VERIFY_PARAM_set1_ip_asc"), param, host, 0, 0)) == 1 } else {
+          rt_ssl(rt_ptr("SSL_ctrl"), ssl, 55, 0, host) == 1 && rt_win(rt_ssl(rt_ptr("SSL_set1_host"), ssl, host, 0, 0)) == 1
+        }
+        if !ok { -4 } else { rt_ssl_step(p, 0, 0, false) }
+      }
+    }
+  }
+}
+
+fn rt_net_drop(p: Int) {
+  if rt_load(p + 40) != 0 {
+    if rt_on("linux") { let _ = rt_ssl(rt_ptr("SSL_free"), rt_load(p + 40), 0, 0, 0) } else if rt_on("windows") { rt_schannel_close(rt_load(p + 40)) } else {}
+  }
+  if rt_on("macos") {
+    if rt_load(p + 24) == 1 { rt_cf_close(p) } else { rt_net_close(rt_load(p + 16)) }
+  } else { rt_net_close(rt_load(p + 16)) }
+  rt_give_back(p, 64)
+}
+
+fn rt_net_register(fd: Int, kind: Int, host: Int, until: Int) -> Int {
+  if fd < 0 { fd } else {
+    let p = rt_net_space(64)
+    rt_store(p + 16, fd)
+    rt_store(p + 24, kind)
+    rt_store(p + 32, until)
+    let result = if kind != 1 { 1 } else if rt_on("linux") { rt_ssl_open(p, host) } else if rt_on("macos") { rt_cf_open(p, host, fd) } else if rt_on("windows") { rt_schannel_open(p, host) } else { -5 }
+    if result != 1 { rt_net_drop(p); result } else {
+      let id = rt_load(rt_global(17414)) + 1
+      rt_store(rt_global(17414), id)
+      rt_store(p, rt_load(rt_global(17413)))
+      rt_store(p + 8, id)
+      rt_store(rt_global(17413), p)
+      id
+    }
+  }
+}
+
+fn rt_net_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
+  let done = if rt_load(p + 24) == 0 {
+    rt_net_plain(rt_load(p + 16), at, rt_least(n, 2147483647), writing, rt_load(p + 32))
+  } else if rt_on("linux") {
+    rt_ssl_step(p, at, rt_least(n, 16384), writing)
+  } else if rt_on("macos") {
+    rt_cf_move(p, at, n, writing)
+  } else if rt_on("windows") {
+    if writing { rt_schannel_write(p, rt_load(p + 40), at, n) } else { rt_schannel_read(p, rt_load(p + 40), at, false) }
+  } else { -5 }
+  if writing && done > 0 && done < n { rt_net_move(p, at + done, n - done, true) } else if writing && n > 0 && done == 0 { -1 } else { done }
+}
+
+fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, out: Int) -> Int {
+  let until = rt_now() / 1000000 + limit
+  if op <= 2 {
+    let apple = if rt_on("macos") { op == 1 } else { false }
+    if !rt_net_start() { -1 } else { rt_net_register(if apple { id } else { rt_net_open(host, id, op == 2, until) }, op, host, until) }
+  } else {
+    let slot = rt_net_find(rt_global(17413), id)
+    let p = rt_load(slot)
+    if p == 0 || op != 3 && (rt_load(p + 24) == 1) != (limit == 1) { -6 } else if op == 6 {
+      rt_store(slot, rt_load(p))
+      rt_net_drop(p)
+      0
+    } else if rt_load(p + 24) == 2 {
+      if op == 3 { rt_net_register(rt_net_accept(rt_load(p + 16), until), 0, 0, rt_now() / 1000000 + limit) } else { -6 }
+    } else if op == 4 { rt_net_move(p, out + 40, 16384, false) } else if op == 5 {
+      if rt_load(data + 16) == 0 { 0 } else { rt_net_move(p, data + 32, rt_load(data + 16), true) }
+    } else { -6 }
+  }
+}
+
+fn rt_socket_io(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
+  let room = if op == 4 { 16392 } else { 8 }
+  let out = rt_sized(t, 8, room, 33 + room)
+  let result = if rt_on("wasm") { -5 } else if rt_on("android") { -5 } else if rt_on("ios") { -5 } else { rt_net_op(op, id, limit, rt_at(host), data, out) }
+  rt_store(out + 32, result)
+  if op == 4 && result > 0 { rt_store(out + 16, 8 + result) }
+  rt_store_byte(out + 32 + rt_load(out + 16), 0)
+  rt_rel(host)
+  rt_rel(data)
+  out
+}

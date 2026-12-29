@@ -140,6 +140,7 @@ fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
 fn worker_module() -> Str { embed "../runtime/worker.agua" }
 fn ui_module() -> Str { embed "../runtime/ui.agua" }
+fn net_module() -> Str { embed "../runtime/net.agua" }
 fn gpu_part() -> Str { embed "../runtime/gpu.agua" }
 
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
@@ -196,7 +197,7 @@ fn with_modules(
       let grant = grant_for(grants, name)
       if !known && is_built_in("${name}::") {
         if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
-        let part = Written { path: "(${name})", home: "${name}::", text: if name == "ui" { ui_module() } else { worker_module() }, gota: None }
+        let part = Written { path: "(${name})", home: "${name}::", text: if name == "ui" { ui_module() } else if name == "net" { net_module() } else { worker_module() }, gota: None }
         if name == "ui" { all.push(part).push(Written { ..part, path: "(ui/gpu)", text: gpu_part() }) } else { all.push(part) }
       } else if known || grant == None && !others.contains(name) {
         all
@@ -242,7 +243,7 @@ fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
   let runtime = shared.text.size()
-  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() ++ windows_text() ++ web_text() } else { shared.text } }
+  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() ++ windows_text() ++ web_text() ++ (embed "../runtime/sockets.agua") } else { shared.text } }
   Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 

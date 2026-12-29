@@ -1,0 +1,296 @@
+// One deadline covers a stream, including connecting. An empty read means EOF.
+pub enum Problem { Timeout, Dns, Io, Closed, TlsFailed, Unavailable, Invalid, TooLarge, Truncated }
+
+pub service Tcp {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem
+  fn listen(host: Str, port: Int) -> Int fails Problem
+  fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem
+  fn read(stream: Int) -> Bytes fails Problem
+  fn write(stream: Int, data: Bytes) fails Problem
+  fn close(stream: Int)
+}
+
+pub service Tls {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem
+  fn read(stream: Int) -> Bytes fails Problem
+  fn write(stream: Int, data: Bytes) fails Problem
+  fn close(stream: Int)
+}
+
+pub layer SystemTcp for Tcp {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem { opened(0, host, port, timeout_ms)? }
+  fn listen(host: Str, port: Int) -> Int fails Problem { opened(2, host, port, 30000)? }
+  fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem {
+    if timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
+    checked(socket_io(3, listener, timeout_ms, "", empty_bytes()))?
+  }
+  fn read(stream: Int) -> Bytes fails Problem { received(socket_io(4, stream, 0, "", empty_bytes()))? }
+  fn write(stream: Int, data: Bytes) fails Problem { let _ = checked(socket_io(5, stream, 0, "", data))? }
+  fn close(stream: Int) { let _ = socket_io(6, stream, 0, "", empty_bytes()) }
+}
+
+pub layer SystemTls for Tls {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem { opened(1, host, port, timeout_ms)? }
+  fn read(stream: Int) -> Bytes fails Problem { received(socket_io(4, stream, 1, "", empty_bytes()))? }
+  fn write(stream: Int, data: Bytes) fails Problem { let _ = checked(socket_io(5, stream, 1, "", data))? }
+  fn close(stream: Int) { let _ = socket_io(6, stream, 1, "", empty_bytes()) }
+}
+
+fn checked(b: Bytes) -> Int fails Problem {
+  let n = b.number_at(0, 8)
+  if n == -2 { fail Timeout }
+  if n == -3 { fail Dns }
+  if n == -4 { fail TlsFailed }
+  if n == -5 { fail Unavailable }
+  if n == -6 { fail Closed }
+  if n < 0 { fail Io }
+  n
+}
+
+fn received(b: Bytes) -> Bytes fails Problem {
+  let n = checked(b)?
+  b.copy_bytes(8, 8 + n)
+}
+
+fn opened(kind: Int, host: Str, port: Int, timeout: Int) -> Int fails Problem {
+  if !valid_host(host) || port < 1 || port > 65535 || timeout <= 0 || timeout > 2147483647 { fail Invalid }
+  checked(socket_io(kind, port, timeout, host, empty_bytes()))?
+}
+
+fn valid_host(s: Str) -> Bool {
+  for i in 0..s.size() with ok = s.size() > 0 && s.size() <= 253 {
+    let c = s.byte(i)
+    ok && (alnum(c) || c == 45 || c == 46 || c == 58)
+  }
+}
+
+fn alnum(c: Int) -> Bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+// HTTP/1.1. Only the framing code may supply Host, Connection or a length.
+pub struct Call { method: Str, url: Str, headers: List<Header>, body: Bytes }
+pub struct Reply { status: Int, headers: List<Header>, body: Bytes }
+pub struct Incoming { method: Str, target: Str, headers: List<Header>, body: Bytes }
+struct Address { secure: Bool, host: Str, port: Int, authority: Str, target: Str }
+
+fn crlf() -> Str { empty_bytes().push_bytes(2573, 2).copy_text(0, 2) }
+
+fn lower(s: Str) -> Str ensures result.size() == s.size() {
+  let b = for i in 0..s.size() with b = empty_bytes() {
+    let c = s.byte(i)
+    b.push_bytes(if c >= 65 && c <= 90 { c + 32 } else { c }, 1)
+  }
+  b.copy_text(0, s.size())
+}
+
+fn token(s: Str) -> Bool {
+  for i in 0..s.size() with ok = s != "" {
+    let c = s.byte(i)
+    ok && (alnum(c) || c < 128 && "!#$%&'*+-.^_`|~".find_text(s.slice(i, i + 1), 0) != None)
+  }
+}
+
+fn printable(s: Str, space: Bool) -> Bool {
+  for i in 0..s.size() with ok = true {
+    let c = s.byte(i)
+    ok && (c > 32 && c < 127 || space && (c == 32 || c == 9))
+  }
+}
+
+fn decimal(s: Str) -> Int fails Problem {
+  if s.size() == 0 || s.size() > 10 { fail Invalid }
+  for i in 0..s.size() with n = 0 {
+    let c = s.byte(i)
+    if c < 48 || c > 57 { fail Invalid }
+    n * 10 + c - 48
+  }
+}
+
+fn address(url: Str) -> Address fails Problem {
+  let secure = url.starts_with("https://")
+  if !secure && !url.starts_with("http://") || !printable(url, false) || url.find_text("#", 0) != None || url.find_text("\\", 0) != None { fail Invalid }
+  let start = if secure { 8 } else { 7 }
+  let end = url.scan_ascii("/?", start)
+  let authority = url.slice(start, end)
+  let bracket = authority.starts_with("[")
+  let split = if bracket { authority.find_text("]", 0).or(authority.size()) } else { authority.find_text(":", 0).or(authority.size()) }
+  if bracket && split == authority.size() { fail Invalid }
+  let host = authority.slice(if bracket { 1 } else { 0 }, split)
+  let after = if bracket { split + 1 } else { split }
+  if !valid_host(host) || bracket && host.find_text(":", 0) == None { fail Invalid }
+  let port = if after == authority.size() { if secure { 443 } else { 80 } } else {
+    if authority.byte(after) != 58 { fail Invalid }
+    decimal(authority.slice(after + 1, authority.size()))?
+  }
+  if port < 1 || port > 65535 { fail Invalid }
+  let path = url.slice(end, url.size())
+  Address { secure, host, port, authority, target: if path.starts_with("/") { path } else { "/" ++ path } }
+}
+
+fn encode(first: Str, headers: List<Header>, body: Bytes, omit: Bool, length: Bool) -> Bytes fails Problem {
+  let line = crlf()
+  let head = for h in headers with b = empty_bytes().push_text(first).push_text(line) {
+    if !token(h.name) || !printable(h.value, true) || ["host", "content-length", "connection", "transfer-encoding", "expect", "upgrade", "trailer"].contains(lower(h.name)) { fail Invalid }
+    b.push_text(h.name).push_text(": ").push_text(h.value).push_text(line)
+  }
+  let sized = if length { head.push_text("Content-Length: ${body.byte_count()}").push_text(line) } else { head }
+  let out = sized.push_text("Connection: close").push_text(line).push_text(line)
+  if out.byte_count() > 32768 { fail TooLarge }
+  if omit { out } else { out.push_all(body) }
+}
+
+struct Head { first: Str, headers: List<Header>, length: Option<Int>, chunked: Bool, host: Bool }
+
+fn parse_head(b: Bytes, end: Int, request: Bool) -> Head fails Problem {
+  let lines = b.copy_text(0, end).split(crlf())
+  if !printable(lines[0], true) || lines.len() > 129 { fail Invalid }
+  let initial = Head { first: lines[0], headers: [], length: None, chunked: false, host: false }
+  let head = for i in 1..lines.len() with h = initial {
+    let s = lines[i]
+    let at = s.find_text(":", 0).or(s.size())
+    if at == s.size() || !printable(s, true) { fail Invalid }
+    let name = s.slice(0, at)
+    if !token(name) { fail Invalid }
+    let key = lower(name)
+    let value = s.slice(at + 1, s.size()).trim()
+    let next = Head { ..h, headers: h.headers.push(Header { name, value }) }
+    if key == "content-length" {
+      if h.length != None || h.chunked { fail Invalid }
+      Head { ..next, length: Some(decimal(value)?) }
+    } else if key == "transfer-encoding" {
+      if h.length != None || h.chunked || lower(value) != "chunked" { fail Invalid }
+      Head { ..next, chunked: true }
+    } else if key == "host" {
+      if h.host || value == "" || !printable(value, false) { fail Invalid }
+      Head { ..next, host: true }
+    } else if request && (key == "expect" || key == "upgrade") { fail Invalid } else { next }
+  }
+  if request && !head.host { fail Invalid }
+  head
+}
+
+// Scan only newly arrived bytes. Never turn the body into text, even while looking for a line break.
+fn boundary(b: Bytes, i: Int, width: Int) -> Int {
+  if i + width > b.byte_count() { -1 } else if b.byte_at(i) == 13 && b.byte_at(i + 1) == 10 && (width == 2 || b.number_at(i + 2, 2) == 2573) { i } else { boundary(b, i + 1, width) }
+}
+
+struct Frame { head: Option<Head>, status: Int, at: Int, scan: Int, body: Bytes, chunks: Int }
+fn start_frame() -> Frame { Frame { head: None, status: 0, at: 0, scan: 0, body: empty_bytes(), chunks: 0 } }
+enum Progress { More(Frame), Complete(Head, Int, Bytes) }
+
+fn chunk_size(b: Bytes, start: Int, end: Int) -> Int fails Problem {
+  if start == end || end - start > 8 { fail Invalid }
+  for i in start..end with n = 0 {
+    let c = b.byte_at(i)
+    let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { fail Invalid }
+    n * 16 + digit
+  }
+}
+
+fn chunks(b: Bytes, f: Frame, h: Head, limit: Int) -> Progress fails Problem {
+  let end = boundary(b, f.at, 2)
+  if end < 0 {
+    if b.byte_count() - f.at > 9 { fail Invalid }
+    More(f)
+  } else {
+    let n = chunk_size(b, f.at, end)?
+    if n > limit - f.body.byte_count() || f.chunks > 65536 { fail TooLarge }
+    let after = end + 2 + n
+    if after + 2 > b.byte_count() { More(f) } else if b.number_at(after, 2) != 2573 { fail Invalid } else if n == 0 {
+      Complete(h, f.status, f.body)
+    } else {
+      let body = f.body.push_all(b.copy_bytes(end + 2, after))
+      chunks(b, Frame { ..f, body, at: after + 2, chunks: f.chunks + 1 }, h, limit)?
+    }
+  }
+}
+
+fn frame(b: Bytes, f: Frame, limit: Int, request: Bool, head_only: Bool, eof: Bool) -> Progress fails Problem {
+  match f.head {
+    None => {
+      let end = boundary(b, f.scan, 4)
+      if end < 0 {
+        if b.byte_count() >= 32768 { fail TooLarge }
+        More(Frame { ..f, scan: if b.byte_count() < 3 { 0 } else { b.byte_count() - 3 } })
+      } else {
+        if end + 4 > 32768 { fail TooLarge }
+        let h = parse_head(b, end, request)?
+        let status = if request { 0 } else {
+          if !h.first.starts_with("HTTP/1.1 ") && !h.first.starts_with("HTTP/1.0 ") || h.first.size() < 12 || h.first.size() > 12 && h.first.byte(12) != 32 { fail Invalid }
+          let code = decimal(h.first.slice(9, 12))?
+          if code < 200 || code > 599 { fail Invalid }
+          code
+        }
+        frame(b, Frame { ..f, head: Some(h), status, at: end + 4 }, limit, request, head_only, eof)?
+      }
+    }
+    Some(h) => {
+      let size = b.byte_count() - f.at
+      if head_only || f.status == 204 || f.status == 304 { Complete(h, f.status, empty_bytes()) } else if h.chunked {
+        chunks(b, f, h, limit)?
+      } else {
+        let length = h.length.or(if request { 0 } else { size })
+        if length > limit { fail TooLarge }
+        if size < length || !request && h.length == None && !eof { More(f) } else { Complete(h, f.status, b.copy_bytes(f.at, f.at + length)) }
+      }
+    }
+  }
+}
+
+fn read_reply(id: Int, secure: Bool, head: Bool, limit: Int, b: Bytes, f: Frame) -> Reply needs Tcp, Tls fails Problem {
+  let data = if secure { Tls.read(id)? } else { Tcp.read(id)? }
+  let eof = data.byte_count() == 0
+  let all = b.push_all(data)
+  match frame(all, f, limit, false, head, eof)? {
+    More(next) => {
+      if eof { fail Truncated }
+      read_reply(id, secure, head, limit, all, next)?
+    }
+    Complete(h, status, body) => Reply { status, headers: h.headers, body }
+  }
+}
+
+fn close_stream(id: Int, secure: Bool) needs Tcp, Tls { if secure { Tls.close(id) } else { Tcp.close(id) } }
+
+pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Reply needs Tcp, Tls fails Problem {
+  let a = address(call.url)?
+  if !token(call.method) || call.method == "CONNECT" || max_bytes < 0 || timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
+  let line = "${call.method} ${a.target} HTTP/1.1${crlf()}Host: ${a.authority}"
+  let data = encode(line, call.headers, call.body, false, true)?
+  let id = if a.secure { Tls.connect(a.host, a.port, timeout_ms)? } else { Tcp.connect(a.host, a.port, timeout_ms)? }
+  if a.secure { Tls.write(id, data) catch { e => { Tls.close(id); fail e } } } else { Tcp.write(id, data) catch { e => { Tcp.close(id); fail e } } }
+  let reply = read_reply(id, a.secure, call.method == "HEAD", max_bytes, empty_bytes(), start_frame()) catch { e => { close_stream(id, a.secure); fail e } }
+  close_stream(id, a.secure)
+  reply
+}
+
+fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Tcp fails Problem {
+  let data = Tcp.read(id)?
+  if data.byte_count() == 0 { fail Truncated }
+  let all = b.push_all(data)
+  match frame(all, f, limit, true, false, false)? {
+    More(next) => read_request(id, limit, all, next)?
+    Complete(h, _, body) => {
+      let parts = h.first.split(" ")
+      if parts.len() != 3 || !token(parts[0]) || !parts[1].starts_with("/") || !printable(parts[1], false) || parts[2] != "HTTP/1.1" { fail Invalid }
+      Incoming { method: parts[0], target: parts[1], headers: h.headers, body }
+    }
+  }
+}
+
+pub service Handler { fn respond(request: Incoming) -> Reply }
+
+fn exchange(id: Int, limit: Int) needs Tcp, Handler fails Problem {
+  let request = read_request(id, limit, empty_bytes(), start_frame())?
+  let r = Handler.respond(request)
+  if r.status < 200 || r.status > 599 { fail Invalid }
+  let empty = r.status == 204 || r.status == 304
+  let data = encode("HTTP/1.1 ${r.status} ", r.headers, r.body, empty || request.method == "HEAD", !empty)?
+  Tcp.write(id, data)?
+}
+
+pub fn serve_one(listener: Int, timeout_ms: Int, max_bytes: Int) needs Tcp, Handler fails Problem {
+  if max_bytes < 0 { fail Invalid }
+  let id = Tcp.accept(listener, timeout_ms)?
+  exchange(id, max_bytes) catch { e => { Tcp.close(id); fail e } }
+  Tcp.close(id)
+}

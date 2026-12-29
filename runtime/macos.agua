@@ -603,3 +603,49 @@ fn rt_window_next(w: Int) -> Int {
 }
 // Only the lowest byte of a yes or no counts.
 fn rt_says(of: Int, question: Int) -> Bool { bit_and(rt_send(of, question, 0, 0, 0, 0), 255) != 0 }
+
+// CFNetwork owns both halves of the connection. Creating the pair by host name gives it the identity to verify.
+fn rt_cf_open(p: Int, host: Int, port: Int) -> Int {
+  if rt_load(rt_global(17415)) == 0 {
+    rt_store(rt_global(17415), rt_library("dlopen", rt_at(rt_ptr("/System/Library/Frameworks/CFNetwork.framework/CFNetwork")), 2, 0, 0, 0, 0))
+  }
+  let key = rt_symbol(rt_at(rt_ptr("kCFStreamPropertySocketSecurityLevel")))
+  let level = rt_symbol(rt_at(rt_ptr("kCFStreamSocketSecurityLevelNegotiatedSSL")))
+  if key == 0 || level == 0 { -5 } else {
+    let name = rt_loaded(rt_ptr("CFStringCreateWithCString"), 0, host, 134217984, 0, 0, 0)
+    let _ = rt_loaded(rt_ptr("CFStreamCreatePairWithSocketToHost"), 0, name, port, p + 40, p + 48, 0)
+    let _ = rt_loaded(rt_ptr("CFRelease"), name, 0, 0, 0, 0, 0)
+    let input = rt_load(p + 40)
+    let output = rt_load(p + 48)
+    if input == 0 || output == 0 || bit_and(rt_loaded(rt_ptr("CFReadStreamSetProperty"), input, rt_load(key), rt_load(level), 0, 0, 0), 255) == 0 || bit_and(rt_loaded(rt_ptr("CFReadStreamOpen"), input, 0, 0, 0, 0, 0), 255) == 0 || bit_and(rt_loaded(rt_ptr("CFWriteStreamOpen"), output, 0, 0, 0, 0, 0), 255) == 0 { -4 } else {
+      rt_cf_ready(output, true, rt_load(p + 32))
+    }
+  }
+}
+
+fn rt_cf_ready(stream: Int, writing: Bool, until: Int) -> Int {
+  let status = rt_loaded(if writing { rt_ptr("CFWriteStreamGetStatus") } else { rt_ptr("CFReadStreamGetStatus") }, stream, 0, 0, 0, 0, 0)
+  if status == 5 && !writing { 0 } else if status >= 5 { -4 } else if rt_now() / 1000000 >= until { -2 } else if status == 2 && bit_and(rt_loaded(if writing { rt_ptr("CFWriteStreamCanAcceptBytes") } else { rt_ptr("CFReadStreamHasBytesAvailable") }, stream, 0, 0, 0, 0, 0), 255) != 0 { 1 } else {
+    host_Clock_pause(1)
+    rt_cf_ready(stream, writing, until)
+  }
+}
+
+fn rt_cf_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
+  let stream = rt_load(p + (if writing { 48 } else { 40 }))
+  let ready = rt_cf_ready(stream, writing, rt_load(p + 32))
+  if ready != 1 { ready } else {
+    let done = rt_loaded(if writing { rt_ptr("CFWriteStreamWrite") } else { rt_ptr("CFReadStreamRead") }, stream, at, rt_least(n, 16384), 0, 0, 0)
+    if done < 0 { -4 } else { done }
+  }
+}
+
+fn rt_cf_close(p: Int) {
+  for i in 0..2 {
+    let stream = rt_load(p + 40 + i * 8)
+    if stream != 0 {
+      let _ = rt_loaded(if i == 0 { rt_ptr("CFReadStreamClose") } else { rt_ptr("CFWriteStreamClose") }, stream, 0, 0, 0, 0, 0)
+      let _ = rt_loaded(rt_ptr("CFRelease"), stream, 0, 0, 0, 0, 0)
+    }
+  }
+}

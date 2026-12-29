@@ -610,13 +610,18 @@ layer X64(
   }
   fn call_library_long(name: Str) {
     become calls = true
-    // sub rsp, 80; mov r11, rcx
-    let start = x_regs(code.push_bytes(1357677384, 4), 139, 1, 11, 1)
-    let rest = for i in 4..10 with b = start { x_mem(x_mem(b, 139, 1, 0, 11, 8 * i), 137, 1, 0, 4, 8 * i) }
+    // An unnamed call takes twelve arguments followed by the address, for functions loaded at runtime.
+    let n = if name == "" { 12 } else { 10 }
+    let start = x_regs(code.push_bytes(1357677384, 3).push_bytes(n * 8, 1), 139, 1, 11, 1)
+    let rest = for i in 4..n with b = start { x_mem(x_mem(b, 139, 1, 0, 11, 8 * i), 137, 1, 0, 4, 8 * i) }
     let first = x_mem(x_mem(x_mem(x_mem(rest, 139, 1, 1, 11, 0), 139, 1, 2, 11, 8), 139, 1, 8, 11, 16), 139, 1, 9, 11, 24)
-    become code = first.push_bytes(5631, 2).push_bytes(0, 4)
-    become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
-    become code = code.push_bytes(1355055944, 4)
+    if name == "" {
+      become code = x_mem(first, 255, 1, 2, 11, 96)
+    } else {
+      become code = first.push_bytes(5631, 2).push_bytes(0, 4)
+      become refs = refs.push(Ref { at: code.byte_count() - 4, to: LibraryKey(name), add: 0, width: 0 })
+    }
+    become code = code.push_bytes(1355055944, 3).push_bytes(n * 8, 1)
   }
   fn jump_if_short(label: Int) {
     // test al, 1; jne ..
@@ -1203,11 +1208,17 @@ layer Arm64(
   }
   fn call_library_long(name: Str) {
     become calls = true
-    // Windows takes eight words in x0..x7 and the last two on the stack. Load x1 last: it holds the address.
-    let rest = for i in 0..2 with b = a_add(code, 31, 31, -16) { a_mem(a_mem(b, true, 9, 1, 64 + i * 8), false, 9, 31, i * 8) }
+    // Windows takes eight words in x0..x7 and the rest on the stack. Load x1 last: it holds the address.
+    let n = if name == "" { 4 } else { 2 }
+    let start = if name == "" { a_mem(code, true, 16, 1, 96) } else { code }
+    let rest = for i in 0..n with b = a_add(start, 31, 31, 0 - n * 8) { a_mem(a_mem(b, true, 9, 1, 64 + i * 8), false, 9, 31, i * 8) }
     let ready = for i in [0, 2, 3, 4, 5, 6, 7, 1] with b = rest { a_mem(b, true, i, 1, i * 8) }
-    become refs = refs.push(Ref { at: ready.byte_count(), to: LibraryKey(name), add: 0, width: -2 })
-    become code = a_library(ready)
+    if name == "" {
+      become code = a_add(a_word(ready, 3594453504), 31, 31, 32)
+    } else {
+      become refs = refs.push(Ref { at: ready.byte_count(), to: LibraryKey(name), add: 0, width: -2 })
+      become code = a_library(ready)
+    }
   }
   fn jump_if_short(label: Int) {
     // tst x0, 1; b.ne ..
@@ -1263,21 +1274,40 @@ layer Arm64(
 // ---- ELF, the format of Linux executables ----
 
 fn image_start() -> Int { 4194304 }
-fn elf_size() -> Int { 232 }
+fn elf_size(dynamic: Bool) -> Int { if dynamic { 712 } else { 232 } }
 fn globals_start() -> Int { 1073741824 }
 
 // The file is mapped as it is: these headers, the constants, then the code. Constants are never written to. The globals
 // start out as zeros and take no space in the file.
-fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int) -> Bytes {
-  let size = elf_size() + data.byte_count() + code.byte_count()
-  let entry = image_start() + elf_size() + data.byte_count()
+fn elf_file(processor: Int, data: Bytes, code: Bytes, globals_size: Int, dynamic: Bool) -> Bytes {
+  let size = elf_size(dynamic) + data.byte_count() + code.byte_count()
+  let entry = image_start() + elf_size(dynamic) + data.byte_count()
   let ident = empty_bytes().push_bytes(282584257676671, 8).push_bytes(0, 8)
   let kind = ident.push_bytes(2, 2).push_bytes(processor, 2).push_bytes(1, 4).push_bytes(entry, 8).push_bytes(64, 8)
-  let head = kind.push_bytes(0, 8).push_bytes(0, 4).push_bytes(64, 2).push_bytes(56, 2).push_bytes(3, 2).push_bytes(0, 6)
+  let head = kind.push_bytes(0, 8).push_bytes(0, 4).push_bytes(64, 2).push_bytes(56, 2).push_bytes(if dynamic { 5 } else { 3 }, 2).push_bytes(0, 6)
+  let headers = if dynamic { elf_part(head, 3, 344, 32) } else { head }
   // Readable and executable; readable and writable; and a stack that cannot be executed.
-  let one = elf_segment(head, 1, 5, image_start(), size, size, 65536)
+  let one = elf_segment(headers, 1, 5, image_start(), size, size, 65536)
   let two = elf_segment(one, 1, 6, globals_start(), 0, globals_size, 65536)
-  elf_segment(two, 1685382481, 6, 0, 0, 0, 16).push_all(data).push_all(code)
+  let stack = elf_segment(two, 1685382481, 6, 0, 0, 0, 16)
+  let full = if dynamic { elf_loader(elf_part(stack, 2, 504, 208), processor) } else { stack }
+  full.push_all(data).push_all(code)
+}
+
+fn elf_part(b: Bytes, kind: Int, offset: Int, size: Int) -> Bytes {
+  elf_segment(b, kind, 4, image_start() + offset, size, size, 8).set_bytes(b.byte_count() + 8, offset, 8)
+}
+
+// The one import is dlsym. The loader writes its address to word 17412, outside the constant and code pages.
+fn elf_loader(head: Bytes, processor: Int) -> Bytes {
+  let path = if processor == 62 { "/lib64/ld-linux-x86-64.so.2" } else { "/lib/ld-linux-aarch64.so.1" }
+  let strings = head.padded_text(path, 32).push_bytes(0, 1).padded_text("libc.so.6", 10).padded_text("dlsym", 13)
+  let symbols = strings.push_bytes(0, 24).push_bytes(11, 4).push_bytes(18, 1).push_bytes(0, 19)
+  let hash = mac_words(symbols, [1, 2, 1, 0, 0, 0, 0, 0])
+  let reloc = hash.push_bytes(globals_start() + 17412 * 8, 8).push_bytes(if processor == 62 { 6 } else { 1025 }, 4).push_bytes(1, 4).push_bytes(0, 8)
+  let base = image_start()
+  let tags = [1, 1, 5, base + 376, 10, 24, 6, base + 400, 11, 24, 4, base + 448, 7, base + 480, 8, 24, 9, 24, 0, 0]
+  for tag in tags with out = reloc.push_bytes(0, 0) { out.push_bytes(tag, 8) }.push_bytes(0, 48)
 }
 
 // Adds a list of sections that only has their names. Linux needs none, but Android's emulator refuses a program without it.

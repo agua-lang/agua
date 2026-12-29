@@ -572,3 +572,154 @@ fn rt_windows_symbol(name: Int) -> Int {
 }
 fn rt_windows_9000() -> Int { -38 }
 fn rt_windows_9001() -> Int { -38 }
+
+// Schannel. State: credentials, context, stream sizes, buffered byte count at 56, then 64 KiB of ciphertext.
+fn rt_sspi(name: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
+  let lib = rt_load(rt_global(17415))
+  if rt_net_symbol(lib, name) == 0 { -1 } else { rt_win(rt_net_func(lib, name, a, b, c, d, 0)) }
+}
+
+fn rt_sspi_long(name: Int, args: Int) -> Int {
+  let f = rt_net_symbol(rt_load(rt_global(17415)), name)
+  rt_store(args + 96, f)
+  let code = if f == 0 { -1 } else { rt_win(rt_library_long("", args)) }
+  rt_give_back(args, 104)
+  code
+}
+
+fn rt_schannel_open(p: Int, host: Int) -> Int {
+  if rt_load(rt_global(17415)) == 0 { rt_store(rt_global(17415), rt_library("LoadLibraryExA", rt_at(rt_ptr("secur32.dll")), 0, 2048, 0, 0, 0)) }
+  if rt_load(rt_global(17415)) == 0 { -5 } else {
+    let s = rt_net_space(65600)
+    let config = rt_net_space(80)
+    rt_store(config, 4)
+    // SCH_USE_STRONG_CRYPTO, SCH_CRED_AUTO_CRED_VALIDATION, SCH_CRED_NO_DEFAULT_CREDS.
+    rt_store(config + 72, 4194352)
+    let args = rt_net_space(104)
+    rt_store(args + 8, rt_at(rt_ptr("Microsoft Unified Security Protocol Provider")))
+    rt_store(args + 16, 2)
+    rt_store(args + 32, config)
+    rt_store(args + 56, s)
+    rt_store(args + 64, s + 32)
+    let code = rt_sspi_long(rt_ptr("AcquireCredentialsHandleA"), args)
+    rt_give_back(config, 80)
+    if code != 0 { rt_give_back(s, 65600); -4 } else {
+      rt_store(p + 40, s)
+      rt_schannel_handshake(p, s, host, true, false)
+    }
+  }
+}
+
+fn rt_schannel_close(s: Int) {
+  if rt_load(s + 16) != 0 || rt_load(s + 24) != 0 { let _ = rt_sspi(rt_ptr("DeleteSecurityContext"), s + 16, 0, 0, 0) }
+  let _ = rt_sspi(rt_ptr("FreeCredentialsHandle"), s, 0, 0, 0)
+  rt_give_back(s, 65600)
+}
+
+fn rt_sec_buffer(at: Int, kind: Int, data: Int, n: Int) {
+  rt_store(at, n + rt_shl(kind, 32))
+  rt_store(at + 8, data)
+}
+
+fn rt_sec_desc(at: Int, count: Int) {
+  rt_store(at, rt_shl(count, 32))
+  rt_store(at + 8, at + 16)
+}
+
+fn rt_sec_send(p: Int, at: Int, n: Int) -> Int {
+  if n == 0 { 1 } else {
+    let done = rt_net_plain(rt_load(p + 16), at, n, true, rt_load(p + 32))
+    if done <= 0 { if done == -2 { -2 } else { -4 } } else { rt_sec_send(p, at + done, n - done) }
+  }
+}
+
+fn rt_sec_fill(p: Int, s: Int) -> Int {
+  let n = rt_load(s + 56)
+  let got = rt_net_plain(rt_load(p + 16), s + 64 + n, 65536 - n, false, rt_load(p + 32))
+  if got <= 0 { if got == -2 { -2 } else { -4 } } else { rt_store(s + 56, n + got); 1 }
+}
+
+// Schannel may consume less than one socket read. Keep the following records, even across the last handshake step.
+fn rt_sec_extra(s: Int, desc: Int, count: Int) {
+  let extra = for i in 0..count with n = 0 {
+    let b = desc + 16 + 16 * i
+    if rt_low(b + 4) == 5 { rt_low(b) } else { n }
+  }
+  if extra > 0 { rt_copy(s + 64, s + 64 + rt_load(s + 56) - extra, extra) }
+  rt_store(s + 56, extra)
+}
+
+fn rt_schannel_handshake(p: Int, s: Int, host: Int, first: Bool, more: Bool) -> Int {
+  let ready = if more { rt_sec_fill(p, s) } else { 1 }
+  if ready != 1 { ready } else {
+    let input = rt_net_space(96)
+    let output = input + 48
+    rt_sec_desc(input, 2)
+    rt_sec_buffer(input + 16, 2, s + 64, rt_load(s + 56))
+    rt_sec_desc(output, 1)
+    rt_sec_buffer(output + 16, 2, 0, 0)
+    let args = rt_net_space(104)
+    rt_store(args, s)
+    if !first { rt_store(args + 8, s + 16); rt_store(args + 48, input) }
+    rt_store(args + 16, host)
+    rt_store(args + 24, 49436)
+    rt_store(args + 40, 16)
+    rt_store(args + 64, s + 16)
+    rt_store(args + 72, output)
+    rt_store(args + 80, output + 32)
+    rt_store(args + 88, output + 40)
+    let status = rt_sspi_long(rt_ptr("InitializeSecurityContextA"), args)
+    let token = rt_load(output + 24)
+    let sent = if token == 0 { 1 } else {
+      let done = rt_sec_send(p, token, rt_low(output + 16))
+      let _ = rt_sspi(rt_ptr("FreeContextBuffer"), token, 0, 0, 0)
+      done
+    }
+    if !first && status != 2148074264 { rt_sec_extra(s, input, 2) }
+    rt_give_back(input, 96)
+    if sent != 1 { sent } else if status == 590610 || status == 2148074264 {
+      rt_schannel_handshake(p, s, host, false, status == 2148074264 || rt_load(s + 56) == 0)
+    } else if status == 0 && rt_sspi(rt_ptr("QueryContextAttributesA"), s + 16, 4, s + 32, 0) == 0 { 1 } else { -4 }
+  }
+}
+
+fn rt_schannel_write(p: Int, s: Int, at: Int, n: Int) -> Int {
+  let head = rt_low(s + 32)
+  let tail = rt_low(s + 36)
+  let size = rt_least(n, rt_low(s + 40))
+  let room = 80 + head + size + tail
+  let desc = rt_net_space(room)
+  rt_sec_desc(desc, 4)
+  rt_sec_buffer(desc + 16, 7, desc + 80, head)
+  rt_sec_buffer(desc + 32, 1, desc + 80 + head, size)
+  rt_sec_buffer(desc + 48, 6, desc + 80 + head + size, tail)
+  rt_copy(desc + 80 + head, at, size)
+  let result = if rt_sspi(rt_ptr("EncryptMessage"), s + 16, 0, desc, 0) != 0 { -4 } else {
+    for i in 0..3 with done = 1 {
+      let b = desc + 16 + 16 * i
+      if done == 1 { rt_sec_send(p, rt_load(b + 8), rt_low(b)) } else { done }
+    }
+  }
+  rt_give_back(desc, room)
+  if result == 1 { size } else { result }
+}
+
+fn rt_schannel_read(p: Int, s: Int, at: Int, more: Bool) -> Int {
+  let ready = if more || rt_load(s + 56) == 0 { rt_sec_fill(p, s) } else { 1 }
+  if ready != 1 { ready } else {
+    let desc = rt_net_space(80)
+    rt_sec_desc(desc, 4)
+    rt_sec_buffer(desc + 16, 1, s + 64, rt_load(s + 56))
+    let status = rt_sspi(rt_ptr("DecryptMessage"), s + 16, desc, 0, 0)
+    let size = if status == 0 {
+      let n = for i in 0..4 with n = 0 {
+        let b = desc + 16 + i * 16
+        if rt_low(b + 4) != 1 { n } else if rt_low(b) > 16384 { -4 } else { rt_copy(at, rt_load(b + 8), rt_low(b)); rt_low(b) }
+      }
+      rt_sec_extra(s, desc, 4)
+      n
+    } else { -4 }
+    rt_give_back(desc, 80)
+    if status == 590615 { 0 } else if status == 2148074264 || size == 0 { rt_schannel_read(p, s, at, status == 2148074264) } else { size }
+  }
+}

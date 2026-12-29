@@ -421,7 +421,7 @@ fn live_image(
   let on_windows = target.starts_with("windows-")
   let base = if !first || on_mac { 0 } else if on_windows { win_base(target) } else { image_start() }
   // The first image says where its changes are and how many, as the others do in their longer start.
-  let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else if on_windows { 4096 + 16 } else { elf_size() + 16 })
+  let start = base + (if !first { 80 } else if on_mac { mac_head() + 16 } else if on_windows { 4096 + 16 } else { elf_size(true) + 16 })
   // On macOS and Windows the entries of the program and what they lead to go between its code and its constants, so there has to be room.
   let code_end = start + code_size(all.placed)
   let data_at = paged(code_end + 32 * all.placed.len() + 16)
@@ -491,7 +491,7 @@ fn live_image(
     } else if on_mac {
       mac_file(head.push_all(code).push_all(changes), 16, halves.data, data_at, own_addresses(all.placed, at), size, target)
     } else {
-      elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size)
+      elf_file(processor_of(target), head.push_all(halves.data), code.push_all(changes), size, true)
     }
     Image { program, loaded: Some(Loaded { live: live, marking: m, names, seen }) }
   } else {

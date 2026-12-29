@@ -729,7 +729,7 @@ fn write_entry(w: Whole) needs Machine {
       Machine.address(2, raw("rt_windows_symbol"), 0)
     } else {
       Machine.number(0, image_start())
-      Machine.number(1, image_start() + elf_size())
+      Machine.number(1, image_start() + elf_size(true))
       Machine.number(2, 0)
     }
     Machine.call_piece(raw("rt_live_start"))
@@ -990,7 +990,7 @@ fn origin_of(w: Whole, key: Key) -> Int {
 }
 
 // Lays the pieces out one after the other and fills in their references.
-fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
+fn link(all: List<Placed>, targets: Bytes, target: Str, networking: Bool) -> Bytes {
   if target == "wasm" {
     wasm_file(all, targets)
   } else if for_apple(target) {
@@ -1005,14 +1005,15 @@ fn link(all: List<Placed>, targets: Bytes, target: Str) -> Bytes {
     let out = filled(all, targets, at, at)
     win_file(out.code, 0, out.data, data_at, own_addresses(all, at), globals_size(), target)
   } else {
-    let at = places_from(all, image_start() + elf_size())
+    let dynamic = networking && target.starts_with("linux-")
+    let at = places_from(all, image_start() + elf_size(dynamic))
     let out = filled(all, targets, at, at)
-    let file = elf_file(processor_of(target), out.data, out.code, globals_size())
+    let file = elf_file(processor_of(target), out.data, out.code, globals_size(), dynamic)
     if target == "android-arm64" { with_sections(file) } else { file }
   }
 }
 fn processor_of(target: Str) -> Int { if target.ends_with("arm64") { 183 } else { 62 } }
-fn globals_size() -> Int { 139296 }
+fn globals_size() -> Int { 139328 }
 
 // Constants first, since only they need to be aligned.
 fn places_from(all: List<Placed>, start: Int) -> List<Int> {
