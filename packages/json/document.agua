@@ -12,13 +12,19 @@ fn after(doc: Document, i: Int) -> Int {
 }
 
 fn string_at(doc: Document, i: Int) -> Str {
-  let quoted = quoted_at(doc.source, doc.offsets[i] + 1) catch { why => trap(why) }
-  quoted.text
+  quoted_at(doc.source, doc.offsets[i] + 1) catch { why => trap(why) }
 }
 
-fn digits(doc: Document, i: Int) -> Str {
-  let start = doc.offsets[i]
-  doc.source.slice(start, number_end(doc.source, start))
+fn digits(text: Str, start: Int) -> Str {
+  // The index already validated the grammar. Stop at the first separator.
+  text.slice(start, number_limit(text, start))
+}
+
+fn number_limit(text: Str, at: Int) -> Int {
+  let c = if at < text.size() { text.byte(at) } else { -1 }
+  if c >= 48 && c <= 57 || c == 45 || c == 46 || c == 43 || c == 69 || c == 101 {
+    number_limit(text, at + 1)
+  } else { at }
 }
 
 // None for a scalar, Some(0) for an empty array or object.
@@ -63,20 +69,34 @@ pub fn value(doc: Document) -> Json { decoded(doc, doc.root, 0) }
 
 fn decoded(doc: Document, i: Int, depth: Int) -> Json {
   if depth > deepest() { trap("invalid JSON index") }
-  match doc.source.byte(doc.offsets[i]) {
+  let start = doc.offsets[i]
+  let c = doc.source.byte(start)
+  match c {
     123 => Fields(object_values(doc, i + 3, after(doc, i), depth, map()))
     91 => Items(array_values(doc, i + 3, after(doc, i), depth, []))
-    34 => Text(string_at(doc, i))
+    _ => scalar(doc.source, start, c)
+  }
+}
+
+fn scalar(text: Str, start: Int, c: Int) -> Json {
+  match c {
+    34 => Text(quoted_at(text, start + 1) catch { why => trap(why) })
     116 => Truth(true)
     102 => Truth(false)
     110 => Nothing
-    _ => Number(digits(doc, i))
+    _ => Number(digits(text, start))
   }
 }
 
 fn array_values(doc: Document, i: Int, end: Int, depth: Int, out: List<Json>) -> List<Json> {
   if i >= end { out } else {
-    array_values(doc, after(doc, i), end, depth, out.push(decoded(doc, i, depth + 1)))
+    let start = doc.offsets[i]
+    let c = doc.source.byte(start)
+    if c == 91 || c == 123 {
+      array_values(doc, after(doc, i), end, depth, out.push(decoded(doc, i, depth + 1)))
+    } else {
+      array_values(doc, i + 1, end, depth, out.push(scalar(doc.source, start, c)))
+    }
   }
 }
 

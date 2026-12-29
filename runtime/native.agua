@@ -868,7 +868,9 @@ fn rt_some(t: Int, x: Int) -> Int {
   p
 }
 
-fn rt_parse_int(s: Int, t: Int) -> Int {
+fn rt_parse_int(s: Int, t: Int) -> Int { rt_integer(s, 0, t) }
+// With no Option type the caller wants the integer or its own default.
+fn rt_integer(s: Int, default: Int, t: Int) -> Int {
   let at = rt_at(s)
   let minus = if rt_load_byte(at) == 45 { 1 } else { 0 }
   let n = rt_size(s)
@@ -876,9 +878,10 @@ fn rt_parse_int(s: Int, t: Int) -> Int {
   let below = if n == minus { 1 } else { rt_parse(at + minus, n - minus, 0) }
   rt_rel(s)
   if below > 0 || minus == 0 && below != 0 && below == 0 - below {
-    rt_none(t)
+    if t == 0 { default } else { rt_none(t) }
   } else {
-    rt_some(t, if minus == 1 { below } else { 0 - below })
+    let value = if minus == 1 { below } else { 0 - below }
+    if t == 0 { value } else { rt_some(t, value) }
   }
 }
 fn rt_parse(at: Int, n: Int, value: Int) -> Int {
@@ -942,9 +945,19 @@ fn rt_push_all(b: Int, more: Int) -> Int {
   s
 }
 fn rt_push_text(b: Int, more: Int) -> Int {
-  let s = rt_say(b, more)
-  rt_rel(more)
-  s
+  if rt_is_short(more) {
+    // A short text needs no release. Reserve the whole word even when only
+    // a few bytes count toward the length.
+    let n = rt_load(b + 16)
+    let s = if rt_load(b) == 1 && n + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
+    rt_store(s + n + 32, rt_shr(more, 8))
+    rt_store(s + 16, n + rt_size(more))
+    s
+  } else {
+    let s = rt_add_long(b, more + 32, rt_load(more + 16))
+    rt_rel(more)
+    s
+  }
 }
 
 fn rt_in_bytes(b: Int, from: Int, to: Int, where_text: Int) {

@@ -271,8 +271,15 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     }
     KCall("or", _, args) => match looked_up_in(args[0]) {
       Some(of) => found_or(of, args[1])
-      None => {
-        let _ = call(e, tail)
+      None => match args[0].kind {
+        // Parsing is pure. Evaluate both arguments, including the default,
+        // but don't allocate a Some just to take the integer out again.
+        KCall("parse_int", _, parts) => {
+          arguments([parts[0], args[1]], [0, 1], 0)
+          Machine.number(2, 0)
+          Machine.call_piece(raw("rt_integer"))
+        }
+        _ => { let _ = call(e, tail) }
       }
     }
     KCall(_, _, _) => {

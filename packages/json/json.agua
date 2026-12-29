@@ -10,7 +10,6 @@ pub enum Json { Nothing, Truth(Bool), Number(Str), Text(Str), Items(List<Json>),
 // position. Containers add the position past their subtree and their child count.
 pub struct Document { source: Str, offsets: List<Int>, root: Int }
 struct Read { offsets: List<Int>, at: Int }
-struct Quoted { text: Str, at: Int }
 
 fn deepest() -> Int { 64 }
 
@@ -156,20 +155,20 @@ fn string_end(text: Str, start: Int) -> Int fails Str {
 }
 
 // Most strings have no escapes. Allocate a buffer only at the first backslash.
-fn quoted_at(text: Str, start: Int) -> Quoted fails Str {
+fn quoted_at(text: Str, start: Int) -> Str fails Str {
   let at = plain_end(text, start)?
   if at < text.size() && text.byte(at) == 34 {
-    Quoted { text: text.slice(start, at), at: at + 1 }
+    text.slice(start, at)
   } else {
     escaped_at(text, start, at, empty_bytes())?
   }
 }
 
-fn escaped_at(text: Str, start: Int, at: Int, before: Bytes) -> Quoted fails Str {
+fn escaped_at(text: Str, start: Int, at: Int, before: Bytes) -> Str fails Str {
   let c = peek(text, at)
   let out = if start == at { before } else { before.push_text(text.slice(start, at)) }
   if c == 34 {
-    Quoted { text: out.copy_text(0, out.byte_count()), at: at + 1 }
+    out.copy_text(0, out.byte_count())
   } else if c == 92 {
     let escape = peek(text, at + 1)
     let code = escape_code(text, at, escape)?
@@ -297,7 +296,7 @@ pub fn int_field(doc: Document, name: Str) -> Option<Int> {
   match doc.field(name) {
     Some(child) => {
       let c = kind(child)
-      if c == 45 || c >= 48 && c <= 57 { digits(child, child.root).parse_int() } else { None }
+      if c == 45 || c >= 48 && c <= 57 { digits(child.source, child.offsets[child.root]).parse_int() } else { None }
     }
     _ => None
   }

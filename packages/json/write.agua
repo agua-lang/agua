@@ -13,7 +13,9 @@ fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
     Nothing => out.push_text("null")
     Truth(b) => out.push_text(if b { "true" } else { "false" })
     Number(n) => {
-      if n == "" || number_end(n, 0) != n.size() { fail "invalid JSON number" }
+      let first = if n.size() == 0 { -1 } else { n.byte(0) }
+      let whole = first >= 49 && first <= 57 && digits_end(n, 1) == n.size()
+      if first < 0 || !whole && number_end(n, 0) != n.size() { fail "invalid JSON number" }
       out.push_text(n)
     }
     Text(s) => quoted(s, 0, out.push_bytes(34, 1))?
