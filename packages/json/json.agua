@@ -8,6 +8,7 @@ pub enum Json { Nothing, Truth(Bool), Number(Str), Text(Str), Items(List<Json>),
 
 // A view shares its source and the index with its parent. Each scalar takes one
 // position. Containers add the position past their subtree and their child count.
+// Wide objects end with a table of field positions, after the ordered children.
 pub struct Document { source: Str, offsets: List<Int>, root: Int }
 struct Read { offsets: List<Int>, at: Int }
 
@@ -96,17 +97,62 @@ fn fields_at(text: Str, from: Int, depth: Int, initials: Int, offsets: List<Int>
 
 fn close_object(text: Str, next: Int, seen: Int, offsets: List<Int>, root: Int, count: Int) -> Read fails Str {
   if peek(text, next) != 125 { fail wrong(next, "expected `,` or `}`") }
-  if seen == -1 && count > 1 {
-    check_names(Document { source: text, offsets, root }, root + 3, map())?
+  let slots = table_size(count)
+  if slots > 0 {
+    let base = offsets.len()
+    let all = for _ in 0..slots with out = offsets { out.push(0) }
+    closed(index_names(text, all, root, root + 3, base)?, next, root, count)
+  } else {
+    if seen == -1 && count > 1 {
+      check_names(Document { source: text, offsets, root }, root + 3, offsets.len(), map())?
+    }
+    closed(offsets, next, root, count)
   }
-  closed(offsets, next, root, count)
 }
 
-fn check_names(doc: Document, i: Int, names: Map<Str, Bool>) fails Str {
+fn table_size(count: Int) -> Int { if count < 32 { 0 } else { count * 2 } }
+
+// The table doubles as the duplicate check. A collision must compare decoded
+// names. Bound the work per insertion even for adversarial clusters: -1 in
+// the first slot selects the ordinary duplicate check and linear lookup.
+fn index_names(text: Str, offsets: List<Int>, root: Int, i: Int, base: Int) -> List<Int> fails Str {
+  if i >= base { offsets } else {
+    let start = offsets[i] + 1
+    let raw = name_hash(text, start, -1, 2166136261)
+    let hash = if raw >= 0 { raw } else {
+      let name = quoted_at(text, start)?
+      name_hash(name, 0, name.size(), 2166136261)
+    }
+    // Store a 16-bit tag beside the position to skip unrelated names.
+    let tag = shift_right(hash, 16)
+    let at = base + hash % (offsets.len() - base)
+    let slot = if i >= shift_left(1, 47) { -1 } else { insertion(offsets, base, at, tag, 64) }
+    let target = if slot < 0 || offsets[slot] == 0 { slot } else {
+      probe_name(text, offsets, quoted_at(text, start)?, tag, base, offsets.len(), at, 64)
+    }
+    if target < 0 {
+      check_names(Document { source: text, offsets, root }, root + 3, base, map())?
+      offsets.set(base, -1)
+    } else {
+      if offsets[target] != 0 { fail wrong(offsets[i], "a name is there twice") }
+      let c = text.byte(offsets[i + 1])
+      let next = if c == 91 || c == 123 { offsets[i + 2] } else { i + 2 }
+      index_names(text, offsets.set(target, shift_left(i, 16) + tag), root, next, base)?
+    }
+  }
+}
+
+fn insertion(offsets: List<Int>, base: Int, at: Int, tag: Int, left: Int) -> Int {
+  if left == 0 { -1 }
+  else if offsets[at] == 0 || bit_and(offsets[at], 65535) == tag { at }
+  else { insertion(offsets, base, if at + 1 == offsets.len() { base } else { at + 1 }, tag, left - 1) }
+}
+
+fn check_names(doc: Document, i: Int, end: Int, names: Map<Str, Bool>) fails Str {
   let name = string_at(doc, i)
   if names.has(name) { fail wrong(doc.offsets[i], "a name is there twice") }
   let next = after(doc, i + 1)
-  if next < doc.offsets.len() { check_names(doc, next, names.put(name, true))? }
+  if next < end { check_names(doc, next, end, names.put(name, true))? }
 }
 
 fn closed(offsets: List<Int>, at: Int, root: Int, count: Int) -> Read {
@@ -325,8 +371,23 @@ pub fn int_field(doc: Document, name: Str) -> Option<Int> {
   if i < 0 { None } else {
     let start = doc.offsets[i]
     let c = doc.source.byte(start)
-    if c == 45 || c >= 48 && c <= 57 { digits(doc.source, start).parse_int() } else { None }
+    if c != 45 && (c < 48 || c > 57) { None } else {
+      let below = integer_below(doc.source, start + 1, c == 45, if c == 45 { 0 } else { 48 - c })
+      if below > 0 { None } else { Some(if c == 45 { below } else { 0 - below }) }
+    }
   }
+}
+
+// Only for validated tokens. Accumulate below zero so the minimum fits.
+// A positive result means the token needs its original spelling.
+fn integer_below(text: Str, at: Int, negative: Bool, below: Int) -> Int {
+  let c = if at < text.size() { text.byte(at) } else { -1 }
+  if c >= 48 && c <= 57 {
+    let digit = c - 48
+    if below < -922337203685477580 || below == -922337203685477580 && digit > (if negative { 8 } else { 7 }) {
+      1
+    } else { integer_below(text, at + 1, negative, below * 10 - digit) }
+  } else if c == 46 || c == 69 || c == 101 { 1 } else { below }
 }
 
 // ---- Tests ----
@@ -337,6 +398,12 @@ fn read(text: Str) -> Option<Json> {
 }
 
 fn known(text: Str) -> Option<Json> fails Str { Some(parse(text)?.value()) }
+
+test "integer fields accept both limits and negative zero, but not powers or overflow" {
+  let doc = parse("{\"a\":-9223372036854775808,\"b\":9223372036854775807,\"c\":-9223372036854775809,\"d\":-0,\"e\":1E0}")?
+  assert doc.int_field("a") == Some(-9223372036854775807 - 1) && doc.int_field("b") == Some(9223372036854775807)
+  assert doc.int_field("c") == None && doc.int_field("d") == Some(0) && doc.int_field("e") == None
+}
 
 test "values" {
   assert read(" {\"a\" : [1, -2.5e+3, true, null], \"b\": {}} ")

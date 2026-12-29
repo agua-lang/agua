@@ -46,8 +46,39 @@ pub fn bool_field(doc: Document, name: Str) -> Option<Bool> {
 // Typed lookups need only the value's position, not a new document view.
 fn field_index(doc: Document, name: Str) -> Int {
   if kind(doc) != 123 { -1 } else {
-    let first = if name.size() == 0 { 34 } else { name.byte(0) }
-    find_field(doc.source, doc.offsets, name, first, doc.root + 3, after(doc, doc.root))
+    let end = after(doc, doc.root)
+    let base = end - table_size(doc.offsets[doc.root + 2])
+    if base < end && doc.offsets[base] != -1 {
+      let slot = name_slot(doc.source, doc.offsets, name, base, end)
+      if slot < 0 || doc.offsets[slot] == 0 { -1 } else { shift_right(doc.offsets[slot], 16) + 1 }
+    } else {
+      let first = if name.size() == 0 { 34 } else { name.byte(0) }
+      find_field(doc.source, doc.offsets, name, first, doc.root + 3, base)
+    }
+  }
+}
+
+// FNV-1a over decoded bytes. Mix the high bits into the low ones before
+// reducing to a slot. An escape needs the decoder before we can hash it.
+fn name_hash(text: Str, at: Int, end: Int, h: Int) -> Int {
+  if at == end { bit_xor(h, shift_right(h, 16)) } else {
+    let c = text.byte(at)
+    if end < 0 && c == 34 { bit_xor(h, shift_right(h, 16)) }
+    else if end < 0 && c == 92 { -1 }
+    else { name_hash(text, at + 1, end, bit_and(bit_xor(h, c) * 16777619, 4294967295)) }
+  }
+}
+
+fn name_slot(text: Str, offsets: List<Int>, name: Str, base: Int, end: Int) -> Int {
+  let hash = name_hash(name, 0, name.size(), 2166136261)
+  probe_name(text, offsets, name, shift_right(hash, 16), base, end, base + hash % (end - base), 64)
+}
+
+fn probe_name(text: Str, offsets: List<Int>, name: Str, tag: Int, base: Int, end: Int, slot: Int, left: Int) -> Int {
+  if left == 0 { -1 } else {
+    let entry = offsets[slot]
+    if entry == 0 || bit_and(entry, 65535) == tag && matches_name(text, offsets[shift_right(entry, 16)] + 1, name, 0) { slot }
+    else { probe_name(text, offsets, name, tag, base, end, if slot + 1 == end { base } else { slot + 1 }, left - 1) }
   }
 }
 
@@ -99,7 +130,7 @@ fn decoded(doc: Document, i: Int, depth: Int) -> Json {
   let start = doc.offsets[i]
   let c = doc.source.byte(start)
   match c {
-    123 => Fields(object_values(doc, i + 3, after(doc, i), depth, map()))
+    123 => Fields(object_values(doc, i + 3, after(doc, i) - table_size(doc.offsets[i + 2]), depth, map()))
     91 => Items(array_values(doc, i + 3, after(doc, i), depth, []))
     _ => scalar(doc.source, start, c)
   }
@@ -129,7 +160,14 @@ fn array_values(doc: Document, i: Int, end: Int, depth: Int, out: List<Json>) ->
 
 fn object_values(doc: Document, i: Int, end: Int, depth: Int, out: Map<Str, Json>) -> Map<Str, Json> {
   if i >= end { out } else {
-    object_values(doc, after(doc, i + 1), end, depth, out.put(string_at(doc, i), decoded(doc, i + 1, depth + 1)))
+    let key = string_at(doc, i)
+    let start = doc.offsets[i + 1]
+    let c = doc.source.byte(start)
+    if c == 91 || c == 123 {
+      object_values(doc, after(doc, i + 1), end, depth, out.put(key, decoded(doc, i + 1, depth + 1)))
+    } else {
+      object_values(doc, i + 2, end, depth, out.put(key, scalar(doc.source, start, c)))
+    }
   }
 }
 

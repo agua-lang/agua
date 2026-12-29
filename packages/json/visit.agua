@@ -30,7 +30,8 @@ fn visit_range(doc: Document, i: Int, end: Int, fields: Bool, depth: Int) needs 
       let next = after(doc, child)
       let size = doc.offsets[child + 2]
       if c == 123 { Visitor.object(size) } else { Visitor.array(size) }
-      visit_range(doc, child + 3, next, c == 123, depth + 1)
+      let end_fields = if c == 123 { next - table_size(size) } else { next }
+      visit_range(doc, child + 3, end_fields, c == 123, depth + 1)
       Visitor.finish()
       visit_range(doc, next, end, fields, depth)
     } else {
@@ -39,29 +40,17 @@ fn visit_range(doc: Document, i: Int, end: Int, fields: Bool, depth: Int) needs 
         116 => Visitor.truth(true)
         102 => Visitor.truth(false)
         110 => Visitor.nothing()
-        45 => visit_number(doc.source, start, start + 1, true, 0)
-        _ => visit_number(doc.source, start, start + 1, false, 48 - c)
+        _ => {
+          let below = integer_below(doc.source, start + 1, c == 45, if c == 45 { 0 } else { 48 - c })
+          if below > 0 || c == 45 && below == 0 {
+            Visitor.number(digits(doc.source, start))
+          } else {
+            Visitor.integer(if c == 45 { below } else { 0 - below })
+          }
+        }
       }
       visit_range(doc, child + 1, end, fields, depth)
     }
-  }
-}
-
-// Accumulate below zero so the lowest signed integer fits. Only the parser
-// decides validity. Fall back to the original token before any overflow.
-fn visit_number(text: Str, start: Int, at: Int, negative: Bool, below: Int) needs Visitor {
-  let c = if at < text.size() { text.byte(at) } else { -1 }
-  if c >= 48 && c <= 57 {
-    let digit = c - 48
-    if below < -922337203685477580 || below == -922337203685477580 && digit > (if negative { 8 } else { 7 }) {
-      Visitor.number(digits(text, start))
-    } else {
-      visit_number(text, start, at + 1, negative, below * 10 - digit)
-    }
-  } else if c == 46 || c == 69 || c == 101 || negative && below == 0 {
-    Visitor.number(digits(text, start))
-  } else {
-    Visitor.integer(if negative { below } else { 0 - below })
   }
 }
 
@@ -87,6 +76,27 @@ test "visit stays inside the selected value and balances empty containers" {
   provide Trace([]) {
     doc.field("b").or(doc).visit()
     assert Trace.events == ["int 9"]
+  }
+}
+
+test "wide objects preserve order and distinguish names with identical hashes" {
+  for n in [29, 30] {
+    let prefix = for i in 0..n with s = "{" { s ++ "\"key${i}\":${i}," }
+    // costarring and liquid have the same FNV-1a hash.
+    let body = prefix ++ "\"costarring\":[1],\"l\\u0069quid\":2"
+    let doc = parse("[${body}},9]")?
+    let obj = doc.items().or([])[0]
+    assert obj.count() == Some(n + 2) && obj.field("key") == None
+    assert obj.int_field("liquid") == Some(2) && obj.int_field("key28") == Some(28)
+    assert obj.field("costarring").or(doc).value() == Items([Number("1")])
+    assert read(body ++ ",\"liquid\":3}") == None
+    assert parse(write(doc.value())?)?.value() == doc.value()
+    provide Trace([]) {
+      doc.visit()
+      let events = for i in 0..n with xs = ["array 2", "object ${n + 2}"] { xs.push("key key${i}").push("int ${i}") }
+      assert Trace.events == events.push("key costarring").push("array 1").push("int 1").push("end")
+        .push("key liquid").push("int 2").push("end").push("int 9").push("end")
+    }
   }
 }
 
