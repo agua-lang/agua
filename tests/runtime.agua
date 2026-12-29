@@ -51,9 +51,9 @@ fn main() needs Console, Files, Process, Clock, Edits fails Bad {
   let id = Process.start(if windows { ["cmd", "/c", "exit", "7"] } else { ["sh", "-c", "read line <\"\$0\"; exit 7", deep] })
   let stuck = Process.start(if windows { [Process.program(), "wait", "${folder}/stop"] } else { ["sleep", "60"] })
   let none = Process.start(["nope"])
-  let before = Clock.now_ms()
+  let before = Clock.monotonic_ms()
   Clock.pause(300)
-  Console.print("${Clock.now_ms() - before >= 299} ${Process.ended(id)} ${Process.ended(id)} ${Process.ended(none)} ${Process.ended(stuck)} ${Process.is_running(stuck)}")
+  Console.print("${Clock.monotonic_ms() - before >= 299} ${Process.ended(id)} ${Process.ended(id)} ${Process.ended(none)} ${Process.ended(stuck)} ${Process.is_running(stuck)}")
   if windows { Files.write("${folder}/stop", "done") catch { _ => () } } else { let _ = Process.run(["kill", "${stuck}"]) }
   for _ in 0..500 { if Process.ended(stuck) == None { Clock.pause(10) } }
   Console.print("${Process.ended(stuck) == Some(if windows { 23 } else { 143 })} ${Process.is_running(0)} ${Process.is_running(-1)} ${Process.is_running(99999999)}")

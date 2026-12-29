@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "time", title: "Measure elapsed time and read timestamps", date: "2026-12-30", version: "0.17.0",
+      summary: "Use a monotonic clock for elapsed time and the time gota for calendar dates, durations and RFC 3339.",
+      body: embed "changelog/time.html",
+    },
+    Update {
       slug: "subprocess", title: "Capture output and pipe commands together", date: "2026-12-29", version: "0.17.0",
       summary: "Send bytes to a program, choose its working directory and collect stdout and stderr separately. Cancel a pipeline while it runs.",
       body: embed "changelog/subprocess.html",

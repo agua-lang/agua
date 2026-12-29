@@ -202,6 +202,7 @@ class Exit { constructor(code) { this.code = code } }
 // The part of WASI that a server uses. Its files are the request, to read, and the response, to write.
 async function run(input, env) {
   let memory
+  let steady = 0
   let position = 0
   let answer
   const written = { 1: [], 2: [], 5: [] }
@@ -243,7 +244,9 @@ async function run(input, env) {
       return 0
     },
     clock_time_get(clock, precision, out) {
-      view().setBigUint64(out, BigInt(Date.now()) * 1000000n, true)
+      // Workers can freeze time between I/O events. Never step backwards within a request.
+      if (clock === 1) steady = Math.max(steady, Math.floor(performance.now()))
+      view().setBigUint64(out, BigInt(clock === 1 ? steady : Date.now()) * 1000000n, true)
       return 0
     },
     random_get(at, n) {

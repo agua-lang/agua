@@ -1,0 +1,122 @@
+// Seconds round down. Even one nanosecond before the epoch has a positive fraction.
+pub struct Duration { seconds: Int, nanos: Int } where nanos >= 0 && nanos < 1000000000
+pub struct Timestamp { seconds: Int, nanos: Int }
+  where seconds >= -62167305600 && seconds < 253402387200 && nanos >= 0 && nanos < 1000000000
+
+pub fn milliseconds(ms: Int) -> Duration
+  ensures result.nanos >= 0 && result.nanos < 1000000000
+{
+  let part = ms % 1000
+  if part < 0 { Duration { seconds: ms / 1000 - 1, nanos: (part + 1000) * 1000000 } }
+  else { Duration { seconds: ms / 1000, nanos: part * 1000000 } }
+}
+
+// Leave a day at each end so every four-digit local year fits at every RFC 3339 offset.
+pub fn from_unix_ms(ms: Int) -> Timestamp fails Str {
+  let d = milliseconds(ms)
+  if d.seconds < -62167305600 || d.seconds >= 253402387200 { fail "timestamp out of range" }
+  Timestamp { seconds: d.seconds, nanos: d.nanos }
+}
+
+pub fn unix_ms(t: Timestamp) -> Int { t.seconds * 1000 + t.nanos / 1000000 }
+
+pub fn add(t: Timestamp, d: Duration) -> Timestamp fails Str {
+  let part = t.nanos + d.nanos
+  let base = t.seconds + part / 1000000000
+  if d.seconds < -62167305600 - base || d.seconds >= 253402387200 - base { fail "timestamp out of range" }
+  Timestamp { seconds: base + d.seconds, nanos: part % 1000000000 }
+}
+
+pub fn between(start: Timestamp, end: Timestamp) -> Duration {
+  let seconds = end.seconds - start.seconds
+  let part = end.nanos - start.nanos
+  if part < 0 { Duration { seconds: seconds - 1, nanos: part + 1000000000 } }
+  else { Duration { seconds, nanos: part } }
+}
+
+pub struct Date { year: Int, month: Int, day: Int } where valid_date(year, month, day)
+
+pub fn leap(year: Int) -> Bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+fn valid_date(year: Int, month: Int, day: Int) -> Bool {
+  let last = match month {
+    2 => if leap(year) { 29 } else { 28 }
+    4 => 30
+    6 => 30
+    9 => 30
+    11 => 30
+    _ => 31
+  }
+  year >= 0 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= last
+}
+
+pub fn date(year: Int, month: Int, day: Int) -> Date fails Str {
+  if !valid_date(year, month, day) { fail "invalid calendar date" }
+  Date { year, month, day }
+}
+
+// Count from March, putting the leap day last. Shift one Gregorian cycle (146097 days)
+// so even January of year zero needs only positive divisions. Day zero is 1970-01-01.
+fn day_number(year: Int, month: Int, day: Int) -> Int {
+  let y = year + if month < 3 { 399 } else { 400 }
+  let m = if month < 3 { month + 9 } else { month - 3 }
+  y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 865565
+}
+
+fn days(d: Date) -> Int { day_number(d.year, d.month, d.day) }
+
+// Neri and Schneider: divide four times the day number into centuries, then years.
+fn calendar(n: Int) -> Date fails Str {
+  if n < -719528 || n >= 2932897 { fail "date outside years 0000 through 9999" }
+  let a = 4 * (n + 865565) + 3
+  let b = a % 146097 / 4 * 4 + 3
+  let y = a / 146097 * 100 + b / 1461 - 400
+  let c = b % 1461 / 4 * 5 + 461
+  let m = c / 153
+  let day = c % 153 / 5 + 1
+  if m > 12 { Date { year: y + 1, month: m - 12, day } } else { Date { year: y, month: m, day } }
+}
+
+pub fn add_days(d: Date, count: Int) -> Date fails Str {
+  if count < -3652424 || count > 3652424 { fail "date out of range" }
+  calendar(days(d) + count)?
+}
+
+pub fn days_between(start: Date, end: Date) -> Int { days(end) - days(start) }
+
+// Monday is 1, Sunday is 7.
+pub fn weekday(d: Date) -> Int ensures result >= 1 && result <= 7 { ((days(d) + 3) % 7 + 7) % 7 + 1 }
+
+pub struct Local { date: Date, hour: Int, minute: Int, second: Int, nanos: Int }
+  where valid_time(hour, minute, second, nanos)
+
+fn valid_time(hour: Int, minute: Int, second: Int, nanos: Int) -> Bool {
+  hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nanos >= 0 && nanos < 1000000000
+}
+
+pub fn local_time(date: Date, hour: Int, minute: Int, second: Int, nanos: Int) -> Local fails Str {
+  if !valid_time(hour, minute, second, nanos) { fail "invalid time or unsupported leap second" }
+  Local { date, hour, minute, second, nanos }
+}
+
+fn check_offset(minutes: Int) fails Str {
+  if minutes < -1439 || minutes > 1439 { fail "UTC offset exceeds 23:59" }
+}
+
+fn epoch_seconds(day: Int, hour: Int, minute: Int, second: Int, offset: Int) -> Int {
+  day * 86400 + (hour * 60 + minute - offset) * 60 + second
+}
+
+pub fn at(local: Local, offset_minutes: Int) -> Timestamp fails Str {
+  check_offset(offset_minutes)?
+  let seconds = epoch_seconds(days(local.date), local.hour, local.minute, local.second, offset_minutes)
+  Timestamp { seconds, nanos: local.nanos }
+}
+
+pub fn local(t: Timestamp, offset_minutes: Int) -> Local fails Str {
+  check_offset(offset_minutes)?
+  let seconds = t.seconds + offset_minutes * 60
+  let within = (seconds % 86400 + 86400) % 86400
+  let date = calendar((seconds - within) / 86400)?
+  Local { date, hour: within / 3600, minute: within / 60 % 60, second: within % 60, nanos: t.nanos }
+}

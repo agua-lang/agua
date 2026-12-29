@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   for path in paths with failed = 0 {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
@@ -310,7 +310,8 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let server = [
     "fn respond(request: Request) -> Response needs Clock {",
     "  if request.path == \"/trap\" { trap(\"asked to\") }",
-    "  let status = if Clock.now_ms() > 0 { 201 } else { 200 }",
+    "  let start = Clock.monotonic_ms()",
+    "  let status = if Clock.now_ms() > 0 && Clock.monotonic_ms() >= start { 201 } else { 200 }",
     "  Response { status, headers: [Header { name: \"x-query\", value: request.query }], body: \"got \${request.body}\" }",
     "}",
   ].join("\n")

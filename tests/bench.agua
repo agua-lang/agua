@@ -69,9 +69,9 @@ struct Times { ours: Option<Int>, theirs: Option<Int> }
 fn faster(least: Option<Int>, command: Str, program: Str, out: Str) -> Option<Int> needs Clock, Process {
   match least {
     Some(n) => {
-      let start = Clock.now_ms()
+      let start = Clock.monotonic_ms()
       let status = Process.run(["sh", "-c", command, program, out])
-      let time = Clock.now_ms() - start
+      let time = Clock.monotonic_ms() - start
       if status != 0 { None } else if time < n { Some(time) } else { least }
     }
     None => None

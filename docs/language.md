@@ -133,13 +133,18 @@ A function that touches the outside world says so with `needs`, and so do its ca
 |---|---|
 | `Console` | `print(line)`, `print_error(line)`, `read_line() -> Option<Str>` |
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
-| `Clock` | `now_ms() -> Int`, `pause(ms)` |
+| `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
 | `Subprocess` | `start(commands, input, folder) -> Int fails SubprocessError`, `collect(job, wait) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(job) -> Bool` |
 | `Edits` | `loaded() -> Int`, `next(seen) -> Option<Int>` |
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
 `Files.write_at` changes a part of a file that exists.
+
+`Clock.now_ms()` counts milliseconds since 1970-01-01 at midnight UTC. It can move backwards when the system adjusts
+its clock. To measure elapsed time, subtract two `Clock.monotonic_ms()` readings in the same program. They can be equal.
+The starting point is unspecified, and whether sleep of the machine counts depends on the system. For calendar dates
+and timestamps, see [the time gota](#dates-and-times).
 
 `Process.run` waits for a program and returns its exit status: 127 if it could not start, 128 + n if signal n ended it.
 `Process.start` returns the number of the new program at once. `Process.ended` gives its exit status, or `None` while it runs.
@@ -267,6 +272,34 @@ as `http://localhost:8787/gotas`.
 
 Agua uses curl to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
 
+## Dates and times
+
+The [time gota](../packages/time) needs no services. For a program in a folder next to `packages`, put
+`time ../packages/time` in `gotas.txt` and lock the program. The gota is not published yet.
+
+```rust
+fn main() needs Console fails Str {
+  let t = time::parse("2024-03-01T05:44:59.500+05:45")?
+  let later = time::add(t, time::milliseconds(500))?
+  Console.print(time::format(later, 0)?) // 2024-03-01T00:00:00Z
+}
+```
+
+- `date(year, month, day)?` checks a Gregorian date in years 0000 through 9999. `leap(year)` tests the leap-year rule.
+  `weekday(date)` counts Monday as 1 through Sunday as 7. `add_days(date, n)?` shifts a date by calendar days.
+  `days_between(start, end)` counts days from start to end, negative when end comes first.
+- `from_unix_ms(Clock.now_ms())?` makes a `Timestamp`. `unix_ms(t)` rounds down to milliseconds, even before 1970.
+  `between(start, end)` gives a signed `Duration`. Both types store whole `seconds` rounded down and `nanos` from
+  0 through 999999999. `add(t, duration)?` fails outside the timestamp range, which includes one extra UTC day at
+  each end so that every four-digit local year fits.
+- `local_time(date, hour, minute, second, nanos)?` checks a local date and time. `at(local, offset_minutes)?` turns it
+  into a timestamp. `local(t, offset_minutes)?` goes the other way. Offsets are fixed, in minutes east of UTC, from
+  −1439 to 1439. They do not identify a region or account for daylight saving changes.
+- `parse(text)?` reads RFC 3339 with `T` or `t` and a required `Z`, `z` or numeric offset. It keeps the instant only,
+  so `-00:00` and `Z` give the same result. It rejects leap seconds and fractions that cannot be represented exactly
+  in nanoseconds. `format(t, offset_minutes)?` writes `Z` for UTC and uses 0, 3, 6 or 9 fractional digits. Conversion
+  fails if the requested local year needs more than four digits. All these failures carry a `Str`.
+
 ## Tests
 
 A test has no access to the outside world, so it must `provide` every service it uses. A test with parameters runs with
@@ -299,7 +332,8 @@ and a `value` on one line each.
 
 `agua build FILE --worker -o FOLDER` writes a Cloudflare Worker, which `npx wrangler deploy` in that folder puts online. Each
 request runs on its own with fresh memory. What `respond` prints with `Console` goes to the Worker's log. A trap goes there
-too, and the visitor gets status 500. `Clock.now_ms` works, and `Process.variable` reads the settings and secrets of the
+too, and the visitor gets status 500. `Clock.now_ms()` and `Clock.monotonic_ms()` work, but time may stand still between
+I/O events. Compare monotonic readings only within one request. `Process.variable` reads the settings and secrets of the
 Worker that are texts, but there are no files and no other programs. [`site`](../site) is a small example, and
 [`registry`](../registry) one that uses everything below.
 

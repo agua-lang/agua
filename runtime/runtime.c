@@ -784,6 +784,11 @@ static I host_Clock_now_ms(Type *t, Type *e) {
   clock_gettime(CLOCK_REALTIME, &ts);
   return (I)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+static I host_Clock_monotonic_ms(Type *t, Type *e) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts)) trap("cannot read clock", "Clock.monotonic_ms");
+  return (I)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 static I host_Clock_pause(I ms, Type *t, Type *e) {
   struct timespec ts = {ms / 1000, ms % 1000 * 1000000};
   fflush(stdout);

@@ -1568,9 +1568,11 @@ fn rt_sink(items: Int, i: Int, gap: Int, x: Int) {
   }
 }
 
-fn host_Clock_now_ms() -> Int {
+fn host_Clock_now_ms() -> Int { rt_clock_ms(0) }
+fn host_Clock_monotonic_ms() -> Int { rt_clock_ms(1) }
+fn rt_clock_ms(clock: Int) -> Int {
   let time = rt_alloc(16)
-  let _ = rt_syscall(228, 0, time, 0, 0, 0, 0)
+  if rt_syscall(228, clock, time, 0, 0, 0, 0) != 0 { rt_die(rt_ptr("cannot read clock")) }
   let ms = rt_load(time) * 1000 + rt_load(time + 8) / 1000000
   rt_give_back(time, 16)
   ms

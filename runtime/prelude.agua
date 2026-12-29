@@ -32,6 +32,7 @@ service Files {
 
 service Clock {
   fn now_ms() -> Int
+  fn monotonic_ms() -> Int
   fn pause(ms: Int)
 }
 

@@ -1,0 +1,69 @@
+// Callers check the size before reading any field. Never slice untrusted text at a byte boundary.
+fn pair(s: Str, i: Int) -> Int fails Str {
+  let a = s.byte(i) - 48
+  let b = s.byte(i + 1) - 48
+  if a < 0 || a > 9 || b < 0 || b > 9 { fail "expected two digits at byte ${i}" }
+  a * 10 + b
+}
+
+// Return the instant. Even -00:00 specifies UTC time, though the local offset is unknown.
+pub fn parse(s: Str) -> Timestamp fails Str {
+  let n = s.size()
+  if n < 20 || s.byte(4) != 45 || s.byte(7) != 45 || (s.byte(10) != 84 && s.byte(10) != 116)
+    || s.byte(13) != 58 || s.byte(16) != 58 { fail "expected an RFC 3339 timestamp such as " ++ "2000-02-29T12:34:56Z" }
+  let z = s.byte(n - 1) == 90 || s.byte(n - 1) == 122
+  let end = if z { n - 1 } else { n - 6 }
+  if end < 19 { fail "missing UTC offset" }
+  let offset = if z { 0 } else {
+    let sign = s.byte(end)
+    if (sign != 43 && sign != 45) || s.byte(end + 3) != 58 { fail "expected Z or ±HH:MM" }
+    let h = pair(s, end + 1)?
+    let m = pair(s, end + 4)?
+    if h > 23 || m > 59 { fail "invalid UTC offset" }
+    if sign == 45 { -(h * 60 + m) } else { h * 60 + m }
+  }
+  let nanos = if end == 19 { 0 } else {
+    if s.byte(19) != 46 || end == 20 { fail "expected fractional seconds" }
+    for i in 20..end with fraction = 0 {
+      let digit = s.byte(i) - 48
+      if digit < 0 || digit > 9 { fail "expected digit at byte ${i}" }
+      if i >= 29 && digit != 0 { fail "fraction finer than one nanosecond" }
+      if i >= 29 { fraction } else { fraction * 10 + digit }
+    }
+  }
+  let scaled = if end == 19 { 0 } else { for _ in end..29 with v = nanos { v * 10 } }
+  let year = pair(s, 0)? * 100 + pair(s, 2)?
+  let month = pair(s, 5)?
+  let day = pair(s, 8)?
+  if !valid_date(year, month, day) { fail "invalid calendar date" }
+  let hour = pair(s, 11)?
+  let minute = pair(s, 14)?
+  let second = pair(s, 17)?
+  if !valid_time(hour, minute, second, scaled) { fail "invalid time or unsupported leap second" }
+  let seconds = epoch_seconds(day_number(year, month, day), hour, minute, second, offset)
+  Timestamp { seconds, nanos: scaled }
+}
+
+// push_bytes writes the low byte first.
+fn two(n: Int) -> Int { 12336 + n / 10 + n % 10 * 256 }
+fn three(n: Int) -> Int { 48 + n / 100 + two(n % 100) * 256 }
+
+pub fn format(t: Timestamp, offset_minutes: Int) -> Str fails Str
+  ensures result.size() >= 20 && result.size() <= 35
+{
+  let l = local(t, offset_minutes)?
+  let d = l.date
+  let out = empty_bytes().push_bytes(two(d.year / 100), 2).push_bytes(two(d.year % 100), 2)
+    .push_bytes(45 + two(d.month) * 256, 3).push_bytes(45 + two(d.day) * 256, 3)
+    .push_bytes(84 + two(l.hour) * 256, 3).push_bytes(58 + two(l.minute) * 256, 3).push_bytes(58 + two(l.second) * 256, 3)
+  let out = if l.nanos == 0 { out } else {
+    let ms = out.push_bytes(46 + three(l.nanos / 1000000) * 256, 4)
+    let us = if l.nanos % 1000000 == 0 { ms } else { ms.push_bytes(three(l.nanos / 1000 % 1000), 3) }
+    if l.nanos % 1000 == 0 { us } else { us.push_bytes(three(l.nanos % 1000), 3) }
+  }
+  let out = if offset_minutes == 0 { out.push_bytes(90, 1) } else {
+    let m = if offset_minutes < 0 { -offset_minutes } else { offset_minutes }
+    out.push_bytes(if offset_minutes < 0 { 45 } else { 43 }, 1).push_bytes(two(m / 60), 2).push_bytes(58 + two(m % 60) * 256, 3)
+  }
+  out.copy_text(0, out.byte_count())
+}

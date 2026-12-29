@@ -1,0 +1,62 @@
+test "the Gregorian century rule and ISO weekdays" {
+  assert add_days(date(1900, 2, 28)?, 1)? == date(1900, 3, 1)?
+  assert add_days(date(2000, 3, 1)?, -1)? == date(2000, 2, 29)?
+  assert days_between(date(2000, 1, 1)?, date(1600, 1, 1)?) == -146097
+  assert weekday(date(1970, 1, 1)?) == 4 && weekday(date(1, 1, 1)?) == 1
+  assert weekday(date(1969, 12, 28)?) == 7
+}
+
+test "offsets cross midnight and fractions round down before 1970" {
+  let t = parse("1970-01-01t05:44:59.999999999+05:45")?
+  let wall = local_time(date(1969, 12, 31)?, 20, 29, 59, 999999999)?
+  assert local(t, -210)? == wall && at(wall, -210)? == t
+  assert unix_ms(t) == -1
+  assert format(t, 0)? == "1969-12-31T23:59:59.999999999Z"
+  assert format(add(t, Duration { seconds: 0, nanos: 1 })?, -210)? == "1969-12-31T20:30:00-03:30"
+  assert between(from_unix_ms(0)?, t) == Duration { seconds: -1, nanos: 999999999 }
+  assert parse("1970-01-01T00:00:00-00:00")? == from_unix_ms(0)?
+  assert format(parse("2000-02-29T12:34:56.10z")?, 0)? == "2000-02-29T12:34:56.100Z"
+  assert format(parse("2000-02-29T12:34:56.0000010000Z")?, 0)? == "2000-02-29T12:34:56.000001Z"
+}
+
+test "the extreme local years fit even at the largest offsets" {
+  let first = "0000-01-01T00:00:00+23:59"
+  let last = "9999-12-31T23:59:59.999999999-23:59"
+  assert format(parse(first)?, 1439)? == first
+  assert format(parse(last)?, -1439)? == last
+  assert (format(parse(first)?, 0) catch { _ => "outside" }) == "outside"
+  assert (format(parse(last)?, 1440) catch { _ => "outside" }) == "outside"
+}
+
+test "reject invalid fields and loss of precision" {
+  for text in ["", "2020-01-01T00:00:00", "2020-01-01T00:00:00+0", "2020-01-01 00:00:00Z", "1900-02-29T00:00:00Z",
+    "2000-04-31T00:00:00Z", "2000-01-01T24:00:00Z", "2000-01-01T00:60:00Z", "2016-12-31T23:59:60Z",
+    "2000-01-01T00:00:00.Z", "2000-01-01T00:00:00.0000000001Z", "2000-01-01T00:00:00+00:60",
+    "2000-01-01T00:00:00+24:00", "2000-01-01T00:00:00Z ", "2000-01-01T00:00:00.ñZ", "200x-01-01T00:00:00Z"] {
+    assert (accepted(text) catch { _ => false }) == false
+  }
+}
+
+fn accepted(text: Str) -> Bool fails Str { let _ = parse(text)?; true }
+
+test "arbitrary input does not trap" (s: Str) {
+  let _ = accepted(s) catch { _ => false }
+}
+
+test "a signed duration reverses a difference" (ms: Int, offset: Int) {
+  let n = ms % 60000000000000
+  let t = from_unix_ms(n)?
+  assert unix_ms(t) == n
+  assert add(t, between(t, from_unix_ms(1)?))? == from_unix_ms(1)?
+  assert add(from_unix_ms(0)?, milliseconds(n))? == t
+  assert parse(format(t, offset % 1440)?)? == t
+}
+
+test "overflow fails before adding" {
+  let t = from_unix_ms(12345)?
+  let zero = from_unix_ms(0)?
+  for n in [9223372036854775807, -9223372036854775807 - 1] {
+    assert (add(t, Duration { seconds: n, nanos: 0 }) catch { _ => zero }) == zero
+    assert (from_unix_ms(n) catch { _ => zero }) == zero
+  }
+}

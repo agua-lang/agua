@@ -1,7 +1,10 @@
 // What a program may count on when it runs on a phone: files, a deep stack, `parallel for`, and a trap at the end.
 fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
 fn slow(n: Int) -> Int { for i in 0..3000000 with t = n { (t * 31 + i) % 1000003 } }
-fn main() needs Console, Files, Process fails FileError {
+fn main() needs Clock, Console, Files, Process fails FileError {
+  let start = Clock.monotonic_ms()
+  Clock.pause(5)
+  assert Clock.monotonic_ms() >= start
   Console.print(Process.platform())
   let folder = Process.temp_dir()
   Files.write("${folder}/a.txt", "kept")?
