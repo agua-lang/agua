@@ -15,6 +15,13 @@ fn texts() -> List<Str> {
 fn main() needs Console {
   for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)}") }
   let all = texts()
+  // Appending a slice must keep its source and the original buffer intact.
+  let prefix = empty_bytes().push_text("prefix:")
+  let copied = for s in all with ok = true {
+    let bytes = prefix.push_text("[${s}]".slice(1, 1 + s.size())).push_text("!é!".slice(1, 3))
+    ok && bytes.copy_text(0, bytes.byte_count()) == "prefix:${s}é"
+  }
+  Console.print("${copied} ${prefix}")
   let m = for i in 0..all.len() with m = map() { m.put(all[i], i) }
   let found = for i in 0..all.len() with ok = 0 { if m.lookup("${all[i]}") == Some(i) { ok + 1 } else { ok } }
   let equal = for a in all with n = 0 { for b in all with n = n { if a == b { n + 1 } else { n } } }

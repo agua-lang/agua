@@ -269,6 +269,15 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       put_place(1, place_of(e.span))
       Machine.call_piece(raw("rt_trap"))
     }
+    // Both builtins evaluate left to right. Copy the checked slice straight
+    // into the buffer instead of allocating a text just to copy it again.
+    KCall("push_text", _, args) => match args[1].kind {
+      KCall("slice", _, parts) => {
+        arguments([args[0], parts[0], parts[1], parts[2]], [0, 1, 2, 3], 0)
+        Machine.call_piece(raw("rt_push_slice"))
+      }
+      _ => { let _ = call(e, tail) }
+    }
     KCall("or", _, args) => match looked_up_in(args[0]) {
       Some(of) => found_or(of, args[1])
       None => match args[0].kind {

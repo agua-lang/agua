@@ -965,7 +965,11 @@ fn rt_parse(at: Int, n: Int, value: Int) -> Int {
   }
 }
 
-fn rt_slice(s: Int, from: Int, to: Int) -> Int {
+fn rt_slice(s: Int, from: Int, to: Int) -> Int { rt_push_slice(0, s, from, to) }
+
+// A zero destination returns a text. Otherwise append the same checked
+// range to a buffer without first allocating a temporary text.
+fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
   let n = rt_size(s)
   let at = if rt_is_short(s) { rt_at(s) } else { s + 32 }
   if from < 0 || to < from || to > n {
@@ -980,7 +984,15 @@ fn rt_slice(s: Int, from: Int, to: Int) -> Int {
   let len = to - from
   let out = if len > 0 && len < 8 && !rt_is_short(s) {
     let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
-    rt_shl(word, 8) + len * 2 + 1
+    if b == 0 { rt_shl(word, 8) + len * 2 + 1 } else {
+      let used = rt_load(b + 16)
+      let dest = if rt_load(b) == 1 && used + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
+      rt_store(dest + 32 + used, word)
+      rt_store(dest + 16, used + len)
+      dest
+    }
+  } else if b != 0 {
+    rt_add_long(b, at + from, len)
   } else { rt_text(at + from, len) }
   rt_rel(s)
   out
