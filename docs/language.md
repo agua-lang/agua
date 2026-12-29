@@ -378,11 +378,15 @@ open, and keeps the state.
 |---|---|
 | Lists | `len`, `push`, `set(index, x)`, `get(index) -> Option`, `contains`, `reverse`, `join(separator)` |
 | Text | `chars`, `split(separator)`, `trim`, `parse_int -> Option<Int>`, `starts_with`, `ends_with` |
-| Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)`, `find_text(part, from) -> Option<Int>` |
+| Text, by byte | `size`, `byte(index)`, `slice(from, to)`, `has_at(index, part)`, `find_text(part, from) -> Option<Int>`, `scan_ascii(stops, from) -> Int` |
 | Maps | `put(key, value)`, `lookup(key) -> Option`, `has(key)`, `keys` |
 | Options | `or(default)` |
 | Bytes | `push_bytes(value, width)`, `set_bytes(index, value, width)`, `push_text`, `push_all`, `byte_count`, `byte_at(index)`, `number_at(index, width)`, `copy_bytes(from, to)`, `copy_text(from, to)`, `digest(seed) -> Int` |
 | Bits of an `Int` | `bit_and`, `bit_or`, `bit_xor`, `shift_left`, `shift_right`, which fills with zeros |
+
+`text.scan_ascii(stops, from)` returns the first byte index at or after `from` where the byte is in `stops` or outside
+printable ASCII (32 through 126). If none matches, it returns `text.size()`. The starting byte can be anywhere from
+zero through `text.size()` inclusive. Other positions trap. The scan does not validate UTF-8.
 
 Numbers in `Bytes` are written lowest byte first, `width` bytes wide. `digest` tells different data apart, but does not
 resist someone who looks for two that match.

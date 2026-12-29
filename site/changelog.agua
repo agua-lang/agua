@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "scan-ascii", title: "Scan text up to a delimiter", date: "2026-12-29", version: "0.16.0",
+      summary: "Skip printable ASCII up to a byte you choose, a control byte or the start of a non-ASCII character.",
+      body: embed "changelog/scan-ascii.html",
+    },
+    Update {
       slug: "windows-host", title: "Run Agua on Windows", date: "2026-12-28", version: "0.13.0",
       summary: "The Windows x64 download builds programs for all ten targets without a separate compiler, linker or SDK.",
       body: embed "changelog/windows-host.html",

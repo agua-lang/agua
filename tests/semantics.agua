@@ -5,6 +5,32 @@ enum Chain { End, Link(Int, Chain) }
 struct Box<T> { value: T, items: List<Int> }
 enum E { Bad(Str), Worse }
 
+fn scanned(s: Str, stops: Str, from: Int) -> Int
+  requires from >= 0 && from <= s.size()
+  ensures result >= from && result <= s.size()
+{ s.scan_ascii(stops, from) }
+
+test "ASCII scan boundaries" {
+  assert "".scan_ascii("", 0) == 0
+  assert "a,b".scan_ascii(",", 2) == 3
+  assert "123456789abcdef!x".scan_ascii("x!", 0) == 15
+  assert "123456789abcdef!x".scan_ascii("x!", 1) == 15
+  assert "12345678💧".scan_ascii("", 0) == 8
+  assert "12345678💧".scan_ascii("", 9) == 9
+}
+
+test "ASCII scans stop at the first matching or non-printable byte" (text: Str, stops: Str) {
+  let s = "0123456789abcdef" ++ text ++ "~\n"
+  for from in 0..(s.size() + 1) {
+    let expected = for i in from..s.size() with at = s.size() {
+      let c = s.byte(i)
+      let found = for j in 0..stops.size() with hit = false { hit || stops.byte(j) == c }
+      if at == s.size() && (c < 32 || c > 126 || found) { i } else { at }
+    }
+    assert scanned(s, stops, from) == expected
+  }
+}
+
 fn swap_down(a: Int, b: Int, n: Int) -> Int { if n == 0 { a * 10 + b } else { swap_down(b, a, n - 1) } }
 fn count(n: Int, acc: Int) -> Int { if n == 0 { acc } else { count(n - 1, acc + 1) } }
 fn build(n: Int, c: Chain) -> Chain { if n == 0 { c } else { build(n - 1, Link(n, c)) } }

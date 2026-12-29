@@ -834,6 +834,74 @@ fn rt_seek_byte(at: Int, end: Int, byte: Int) -> Int {
   if at >= end || rt_load_byte(at) == byte { at } else { rt_seek_byte(at + 1, end, byte) }
 }
 
+fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
+  let n = rt_size(s)
+  if from < 0 || from > n {
+    let message = rt_out_of(rt_ptr("byte "), from, rt_ptr(" is outside a text of "), n)
+    rt_stop(message, rt_ptr("a call to `scan_ascii`"))
+  }
+  let start = rt_at(s)
+  let count = rt_size(stops)
+  let at = if count <= 2 {
+    // Missing bytes in a short text are zero, already a stop. A high byte
+    // cannot match printable ASCII, so use zero in its place too.
+    let a = bit_and(rt_shr(stops, 8), 255)
+    let b = bit_and(rt_shr(stops, 16), 255)
+    let ones = 72340172838076673
+    rt_scan_words(start + from, start + n, if a < 128 { a * ones } else { 0 }, if b < 128 { b * ones } else { 0 })
+  } else {
+    rt_scan_set(start + from, start + n, rt_at_too(stops), count, 0, 0)
+  }
+  rt_rel(s)
+  rt_rel(stops)
+  at - start
+}
+
+// A high bit marks a non-ASCII byte. Subtracting 32 marks controls, adding
+// one marks DEL, and subtracting one after XOR marks equal bytes. A borrow
+// may mark later bytes too, but never changes which one is first.
+fn rt_scan_words(at: Int, end: Int, a: Int, b: Int) -> Int {
+  if end - at < 8 {
+    rt_scan_tail(at, end, bit_and(a, 255), bit_and(b, 255))
+  } else {
+    let x = rt_load(at)
+    let ones = 72340172838076673
+    let outside = bit_or(x, bit_or(x - 2314885530818453536, x + ones))
+    let equal = bit_or(bit_xor(x, a) - ones, bit_xor(x, b) - ones)
+    let hit = bit_and(bit_or(outside, equal), -9187201950435737472)
+    if hit == 0 { rt_scan_words(at + 8, end, a, b) } else {
+      let half = if bit_and(hit, 4294967295) == 0 { 4 } else { 0 }
+      let pair = if bit_and(rt_shr(hit, half * 8), 65535) == 0 { half + 2 } else { half }
+      if bit_and(rt_shr(hit, pair * 8), 255) == 0 { at + pair + 1 } else { at + pair }
+    }
+  }
+}
+
+fn rt_scan_tail(at: Int, end: Int, a: Int, b: Int) -> Int {
+  if at == end { end } else {
+    let c = rt_load_byte(at)
+    if c < 32 || c > 126 || c == a || c == b { at } else { rt_scan_tail(at + 1, end, a, b) }
+  }
+}
+
+// Larger sets take one bit per ASCII byte, independent of the input length.
+fn rt_scan_set(at: Int, end: Int, stops: Int, n: Int, low: Int, high: Int) -> Int {
+  if n == 0 { rt_scan_bits(at, end, low, high) } else {
+    let c = rt_load_byte(stops)
+    let bit = rt_shl(1, bit_and(c, 63))
+    rt_scan_set(at, end, stops + 1, n - 1, if c < 64 { bit_or(low, bit) } else { low },
+      if c >= 64 && c < 128 { bit_or(high, bit) } else { high })
+  }
+}
+fn rt_scan_bits(at: Int, end: Int, low: Int, high: Int) -> Int {
+  if at == end { end } else {
+    let c = rt_load_byte(at)
+    let mask = if c < 64 { low } else { high }
+    if c < 32 || c > 126 || bit_and(mask, rt_shl(1, bit_and(c, 63))) != 0 { at }
+    else { rt_scan_bits(at + 1, end, low, high) }
+  }
+}
+
 fn rt_join(parts: Int, separator: Int) -> Int {
   let out = for i in 0..rt_load(parts + 16) with b = rt_ptr("") {
     rt_say(if i == 0 { b } else { rt_say(b, separator) }, rt_load(parts + i * 8 + 32))
@@ -897,19 +965,24 @@ fn rt_parse(at: Int, n: Int, value: Int) -> Int {
 
 fn rt_slice(s: Int, from: Int, to: Int) -> Int {
   let n = rt_size(s)
-  let at = rt_at(s)
+  let at = if rt_is_short(s) { rt_at(s) } else { s + 32 }
   if from < 0 || to < from || to > n {
     let start = rt_out_of(rt_ptr("bytes "), from, rt_ptr(" to "), to)
     rt_stop(rt_show_int(rt_say(start, rt_ptr(" are outside a text of ")), n), rt_ptr("a call to `slice`"))
   }
-  if rt_inside(at, from, n) || rt_inside(at, to, n) {
+  if from < n && bit_and(rt_load_byte(at + from), 192) == 128 || to < n && bit_and(rt_load_byte(at + to), 192) == 128 {
     rt_stop(rt_ptr("this cuts a character in two"), rt_ptr("a call to `slice`"))
   }
-  let out = rt_text(at + from, to - from)
+  // For a short slice of a long text, read the word ending at `to`.
+  // The header supplies any bytes before the start, which shift away.
+  let len = to - from
+  let out = if len > 0 && len < 8 && !rt_is_short(s) {
+    let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
+    rt_shl(word, 8) + len * 2 + 1
+  } else { rt_text(at + from, len) }
   rt_rel(s)
   out
 }
-fn rt_inside(at: Int, i: Int, n: Int) -> Bool { i < n && bit_and(rt_load_byte(at + i), 192) == 128 }
 
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }
 fn rt_push_bytes(b: Int, value: Int, width: Int) -> Int {
@@ -945,13 +1018,13 @@ fn rt_push_all(b: Int, more: Int) -> Int {
   s
 }
 fn rt_push_text(b: Int, more: Int) -> Int {
-  if rt_is_short(more) {
+  if bit_and(more, 1) == 1 {
     // A short text needs no release. Reserve the whole word even when only
     // a few bytes count toward the length.
     let n = rt_load(b + 16)
     let s = if rt_load(b) == 1 && n + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
     rt_store(s + n + 32, rt_shr(more, 8))
-    rt_store(s + 16, n + rt_size(more))
+    rt_store(s + 16, n + rt_shr(bit_and(more, 254), 1))
     s
   } else {
     let s = rt_add_long(b, more + 32, rt_load(more + 16))

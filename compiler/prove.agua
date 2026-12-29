@@ -999,6 +999,14 @@ fn run_builtin(name: Str, vals: List<Val>, ty: Ty, at: Span, p: Path) -> List<En
     }
     "byte" => bytes_at(args, p, outside, at)
     "byte_at" => bytes_at(args, p, outside, at)
+    "scan_ascii" => {
+      let from = lin_of(args[2])
+      let end = length(args[0])
+      let facts = [minus(lin_of(result), from), minus(end, lin_of(result))]
+      for q in within(from, plus_int(end, 1), p, outside, at) with out = [] {
+        for r in listed(all_given(Some(q), facts)) with out = out { out.push(gives(r, result)) }
+      }
+    }
     "slice" => {
       for x in part_of_text(args, result, p, outside, at) with out = [] {
         Proving.doubt(Doubt { text: "`${Proving.quote(at)}` could cut a character in two", at, promised: false, trail: p.trail })

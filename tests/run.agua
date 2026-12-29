@@ -130,6 +130,7 @@ fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result > n { if n == 4242 { n } else { n + 1 } }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { n % 5 }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { bit_and(n, -2) }" },
+    Claim { answer: "not proved", text: "fn f(s: Str) -> Int ensures result < s.size() { s.scan_ascii(s, 0) }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result * 2 == n { n / 2 }" },
     Claim { answer: "not proved", text: "fn f(a: Int, b: Int) -> Int requires a > -9 && a < 9 && b > -9 && b < 9 ensures result >= 0 { a * b }" },
     Claim { answer: "not proved", text: "fn f(a: Map<Int, Int>, b: Map<Int, Int>) -> Bool requires a == b ensures result { a.keys() == b.keys() }" },
@@ -205,6 +206,7 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
     Trap { body: "let n = 9223372036854775807; let m = n + 1", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = [1][3]", message: "index 3 is outside a list of 1" },
+    Trap { body: "let n = \"xy\".scan_ascii(\"x\", 3)", message: "byte 3 is outside a text of 2" },
     Trap { body: "let n = half(3)", message: "this call breaks `half`'s `requires n % 2 == 0`" },
     Trap { body: "let n = deep(100000000)", message: "the stack overflowed" },
     Trap { body: "trap(\"stop\")", message: "trap: stop" },

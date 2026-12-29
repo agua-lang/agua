@@ -66,26 +66,30 @@ fn scalar_end(text: Str, at: Int, c: Int) -> Int fails Str {
 
 // Different initial bytes guarantee different names. On any collision or
 // leading escape, compare all decoded names before returning the object.
-fn fields_at(text: Str, at: Int, depth: Int, initials: Int, offsets: List<Int>, root: Int, count: Int) -> Read fails Str {
-  if peek(text, at) != 34 { fail wrong(at, "expected a name in quotes") }
-  let colon = skip(text, string_end(text, at + 1)?)
+fn fields_at(text: Str, from: Int, depth: Int, initials: Int, offsets: List<Int>, root: Int, count: Int) -> Read fails Str {
+  let n = text.size()
+  let at = if from < n && text.byte(from) <= 32 { skip(text, from) } else { from }
+  if at >= n || text.byte(at) != 34 { fail wrong(at, "expected a name in quotes") }
+  let end = string_end(text, at + 1)?
+  let colon = if end < n && text.byte(end) <= 32 { skip(text, end) } else { end }
   let first = text.byte(at + 1)
   let bit = shift_left(1, bit_and(first, 63))
   let seen = if first == 92 || bit_and(initials, bit) != 0 { -1 } else { bit_or(initials, bit) }
-  if peek(text, colon) != 58 { fail wrong(colon, "expected `:`") }
-  let start = skip(text, colon + 1)
-  let c = peek(text, start)
+  if colon >= n || text.byte(colon) != 58 { fail wrong(colon, "expected `:`") }
+  let start = if colon + 1 < n && text.byte(colon + 1) <= 32 { skip(text, colon + 1) } else { colon + 1 }
+  let c = if start < n { text.byte(start) } else { -1 }
   let named = offsets.push(at)
   if c == 91 || c == 123 {
     let read = value_at(text, start, depth + 1, named)?
     let next = skip(text, read.at)
-    if peek(text, next) == 44 { fields_at(text, skip(text, next + 1), depth, seen, read.offsets, root, count + 1)? }
+    if peek(text, next) == 44 { fields_at(text, next + 1, depth, seen, read.offsets, root, count + 1)? }
     else { close_object(text, next, seen, read.offsets, root, count + 1)? }
   } else {
     // Scalars need just their start position, no intermediate Read.
-    let next = skip(text, scalar_end(text, start, c)?)
+    let past = scalar_end(text, start, c)?
+    let next = if past < n && text.byte(past) <= 32 { skip(text, past) } else { past }
     let all = named.push(start)
-    if peek(text, next) == 44 { fields_at(text, skip(text, next + 1), depth, seen, all, root, count + 1)? }
+    if next < n && text.byte(next) == 44 { fields_at(text, next + 1, depth, seen, all, root, count + 1)? }
     else { close_object(text, next, seen, all, root, count + 1)? }
   }
 }
@@ -125,7 +129,7 @@ fn items_at(text: Str, from: Int, depth: Int, offsets: List<Int>, root: Int, cou
   } else {
     // Whole numbers can end at the separator. A fraction, exponent or anything
     // else goes through the complete grammar before we accept it.
-    let whole = if c >= 49 && c <= 57 { digits_end(text, at + 1) } else { at }
+    let whole = if c >= 49 && c <= 57 { digits_end(text, at + 1, n) } else { at }
     let end = if whole > at && whole < n && (text.byte(whole) == 44 || text.byte(whole) == 93) { whole }
       else { scalar_end(text, at, c)? }
     let next = if end < n && text.byte(end) <= 32 { skip(text, end) } else { end }
@@ -141,22 +145,27 @@ fn items_at(text: Str, from: Int, depth: Int, offsets: List<Int>, root: Int, cou
 
 // ---- Texts ----
 
-// Read and write whole runs between escapes. Only slice at a checked character boundary.
-fn plain_end(text: Str, at: Int, end: Int) -> Int fails Str {
+// Scan short keys and runs between escapes in place. Switch to whole words
+// after eight ordinary bytes. DEL stops the scanner but is legal in JSON.
+fn plain_end(text: Str, at: Int, end: Int, bulk: Int) -> Int fails Str {
   let c = if at < end { text.byte(at) } else { -1 }
   if c < 32 || c == 34 || c == 92 { at }
-  else if c < 128 { plain_end(text, at + 1, end)? }
-  else {
+  else if c < 128 {
+    if at == bulk {
+      let next = text.scan_ascii("\"\\", at + 1)
+      plain_end(text, next, end, next + 7)?
+    } else { plain_end(text, at + 1, end, bulk)? }
+  } else {
     let size = character_size(text, at)
     if size == 0 { fail wrong(at, "invalid UTF-8") }
-    plain_end(text, at + size, end)?
+    plain_end(text, at + size, end, at + size + 7)?
   }
 }
 
 // Validation and decoding share the escape grammar. Skipping a string never
 // allocates space for its unescaped bytes.
 fn string_end(text: Str, start: Int) -> Int fails Str {
-  let at = plain_end(text, start, text.size())?
+  let at = plain_end(text, start, text.size(), start + 7)?
   let c = if at < text.size() { text.byte(at) } else { -1 }
   if c == 34 { at + 1 }
   else if c == 92 {
@@ -168,14 +177,18 @@ fn string_end(text: Str, start: Int) -> Int fails Str {
 
 // The indexer has checked every byte and found the closing quote. Neither
 // delimiter can occur inside a multibyte character, so don't decode it twice.
-fn next_quote_or_escape(text: Str, at: Int) -> Int {
+fn next_quote_or_escape(text: Str, at: Int, bulk: Int) -> Int {
   let c = text.byte(at)
-  if c == 34 || c == 92 { at } else { next_quote_or_escape(text, at + 1) }
+  if c == 34 || c == 92 { at }
+  else if at == bulk {
+    let next = text.scan_ascii("\"\\", at + 1)
+    next_quote_or_escape(text, next, next + 7)
+  } else { next_quote_or_escape(text, at + 1, bulk) }
 }
 
 // Most strings have no escapes. Allocate a buffer only at the first backslash.
 fn quoted_at(text: Str, start: Int) -> Str fails Str {
-  let at = next_quote_or_escape(text, start)
+  let at = next_quote_or_escape(text, start, start + 7)
   if text.byte(at) == 34 {
     text.slice(start, at)
   } else {
@@ -188,10 +201,11 @@ fn escaped_at(text: Str, start: Int, at: Int, before: Bytes) -> Str fails Str {
   if text.byte(at) == 34 {
     out.copy_text(0, out.byte_count())
   } else {
-    let escape = peek(text, at + 1)
+    let escape = text.byte(at + 1)
     let code = escape_code(text, at, escape)?
     let next = at + escape_size(escape, code)
-    escaped_at(text, next, next_quote_or_escape(text, next), out.push_character(code))?
+    let more = if code < 128 { out.push_bytes(code, 1) } else { out.push_character(code) }
+    escaped_at(text, next, next_quote_or_escape(text, next, next + 7), more)?
   }
 }
 
@@ -263,10 +277,8 @@ pub fn character_size(text: Str, at: Int) -> Int
   }
 }
 
-fn push_character(out: Bytes, c: Int) -> Bytes requires c >= 0 && c < 1114112 {
-  if c < 128 {
-    out.push_bytes(c, 1)
-  } else if c < 2048 {
+fn push_character(out: Bytes, c: Int) -> Bytes requires c >= 128 && c < 1114112 {
+  if c < 2048 {
     out.push_bytes(192 + c / 64, 1).push_bytes(128 + c % 64, 1)
   } else if c < 65536 {
     out.push_bytes(224 + c / 4096, 1).push_bytes(128 + c / 64 % 64, 1).push_bytes(128 + c % 64, 1)
@@ -281,21 +293,23 @@ fn push_character(out: Bytes, c: Int) -> Bytes requires c >= 0 && c < 1114112 {
 fn number_end(text: Str, at: Int) -> Int {
   let n = text.size()
   let start = if at < n && text.byte(at) == 45 { at + 1 } else { at }
-  let whole = if start < n && text.byte(start) == 48 { start + 1 } else { digits_end(text, start) }
-  let part = if whole < n && text.byte(whole) == 46 { digits_end(text, whole + 1) } else { whole }
+  let whole = if start < n && text.byte(start) == 48 { start + 1 } else { digits_end(text, start, n) }
+  let part = if whole < n && text.byte(whole) == 46 { digits_end(text, whole + 1, n) } else { whole }
   let e = if part < n { text.byte(part) } else { -1 }
   if whole == start || part == whole + 1 { at }
   else if e == 101 || e == 69 {
     let sign = peek(text, part + 1)
     let power = if sign == 43 || sign == 45 { part + 2 } else { part + 1 }
-    let end = digits_end(text, power)
+    let end = digits_end(text, power, n)
     if end == power { at } else { end }
   } else { part }
 }
 
-fn digits_end(text: Str, at: Int) -> Int {
-  let c = if at < text.size() { text.byte(at) } else { -1 }
-  if c >= 48 && c <= 57 { digits_end(text, at + 1) } else { at }
+fn digits_end(text: Str, at: Int, end: Int) -> Int {
+  if at >= end { at } else {
+    let c = text.byte(at)
+    if c >= 48 && c <= 57 { digits_end(text, at + 1, end) } else { at }
+  }
 }
 
 // ---- Using a value ----

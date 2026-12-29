@@ -489,6 +489,23 @@ static P rt_find_text(P s, P part, I from, Type *t) {
   rel(part);
   return at < 0 ? mkdata(t, 0) : some(t, at);
 }
+static I rt_scan_ascii(P s, P stops, I from, Type *t) {
+  I n = S(s)->len;
+  if (from < 0 || from > n) {
+    snprintf(trap_msg, sizeof trap_msg, "byte %lld is outside a text of %lld", (long long)from, (long long)n);
+    trap(trap_msg, "a call to `scan_ascii`");
+  }
+  unsigned char stop[256] = {0};
+  for (I i = 0; i < S(stops)->len; i++) stop[(unsigned char)S(stops)->b[i]] = 1;
+  while (from < n) {
+    unsigned char c = S(s)->b[from];
+    if (c < 32 || c > 126 || stop[c]) break;
+    from++;
+  }
+  rel(s);
+  rel(stops);
+  return from;
+}
 static P rt_empty_bytes(Type *t) { P b = mkstr("", 0); b->ty = &Ty_Bytes; return b; }
 static P bytes_room(P b, I extra) {
   I n = S(b)->len;

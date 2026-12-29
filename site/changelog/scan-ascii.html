@@ -1,0 +1,2 @@
+<p>When reading a line of comma-separated fields, <code>"one,two".scan_ascii(",", 0)</code> returns 3, the byte index of the comma. Start at 4 and it returns 7, the end of the text.</p>
+<p>Pass several delimiters in one text to stop at the first of them. The scan also stops at any byte outside printable ASCII, including tabs, newlines and the first byte of a character like <code>ñ</code>. Your parser decides how to handle that byte. The scan itself does not validate UTF-8.</p>
