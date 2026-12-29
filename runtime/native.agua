@@ -840,9 +840,10 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
     let message = rt_out_of(rt_ptr("byte "), from, rt_ptr(" is outside a text of "), n)
     rt_stop(message, rt_ptr("a call to `scan_ascii`"))
   }
-  let start = rt_at(s)
-  let count = rt_size(stops)
-  let at = if count <= 2 {
+  let start = if bit_and(s, 1) == 1 { rt_at(s) } else { s + 32 }
+  // Packed stop sets of zero, one or two bytes have tags 1, 3 or 5.
+  // They have no owner to release after the scan.
+  let at = if bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
     // Missing bytes in a short text are zero, already a stop. A high byte
     // cannot match printable ASCII, so use zero in its place too.
     let a = bit_and(rt_shr(stops, 8), 255)
@@ -850,10 +851,11 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
     let ones = 72340172838076673
     rt_scan_words(start + from, start + n, if a < 128 { a * ones } else { 0 }, if b < 128 { b * ones } else { 0 })
   } else {
-    rt_scan_set(start + from, start + n, rt_at_too(stops), count, 0, 0)
+    let found = rt_scan_set(start + from, start + n, rt_at_too(stops), rt_size(stops), 0, 0)
+    rt_rel(stops)
+    found
   }
   rt_rel(s)
-  rt_rel(stops)
   at - start
 }
 
@@ -1018,16 +1020,20 @@ fn rt_push_all(b: Int, more: Int) -> Int {
   s
 }
 fn rt_push_text(b: Int, more: Int) -> Int {
+  let n = rt_load(b + 16)
   if bit_and(more, 1) == 1 {
     // A short text needs no release. Reserve the whole word even when only
     // a few bytes count toward the length.
-    let n = rt_load(b + 16)
     let s = if rt_load(b) == 1 && n + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
     rt_store(s + n + 32, rt_shr(more, 8))
     rt_store(s + 16, n + rt_shr(bit_and(more, 254), 1))
     s
   } else {
-    let s = rt_add_long(b, more + 32, rt_load(more + 16))
+    // Bytes need no trailing zero until copy_text takes ownership of the buffer.
+    let size = rt_load(more + 16)
+    let s = if rt_load(b) == 1 && n + size <= rt_load(b + 24) { b } else { rt_bytes_room(b, size) }
+    rt_copy(s + n + 32, more + 32, size)
+    rt_store(s + 16, n + size)
     rt_rel(more)
     s
   }
@@ -1156,7 +1162,18 @@ fn rt_probe_word(m: Int, key: Int, h: Int) -> Int {
 }
 // The same for a key that is a text.
 fn rt_find_name(m: Int, key: Int) -> Int {
-  if rt_is_short(key) { rt_find_word(m, key) } else { rt_probe_name(m, key, rt_hash_bytes(key + 32, rt_load(key + 16), 7)) }
+  if bit_and(key, 1) == 1 {
+    // The initial four entries take just 64 bytes. Compare packed names
+    // directly instead of hashing and following a slot to the same entry.
+    if rt_load(m + 16) <= 4 { rt_small_name(rt_load(m + 32), rt_load(m + 16), key) }
+    else { rt_find_word(m, key) }
+  } else { rt_probe_name(m, key, rt_hash_bytes(key + 32, rt_load(key + 16), 7)) }
+}
+fn rt_small_name(entry: Int, left: Int, key: Int) -> Int {
+  if left == 0 { 0 } else if rt_load(entry) == key {
+    rt_store(rt_global(120), entry)
+    entry
+  } else { rt_small_name(entry + 16, left - 1, key) }
 }
 fn rt_probe_name(m: Int, key: Int, h: Int) -> Int {
   let i = bit_and(h, rt_load(m + 40) - 1)

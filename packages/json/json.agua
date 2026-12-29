@@ -315,20 +315,17 @@ fn digits_end(text: Str, at: Int, end: Int) -> Int {
 // ---- Using a value ----
 
 pub fn text_field(doc: Document, name: Str) -> Option<Str> {
-  match doc.field(name) {
-    Some(child) => if kind(child) == 34 { Some(string_at(child, child.root)) } else { None }
-    _ => None
-  }
+  let i = field_index(doc, name)
+  if i >= 0 && doc.source.byte(doc.offsets[i]) == 34 { Some(string_at(doc, i)) } else { None }
 }
 
 // `None` for fractions, powers and numbers that do not fit in 64 bits.
 pub fn int_field(doc: Document, name: Str) -> Option<Int> {
-  match doc.field(name) {
-    Some(child) => {
-      let c = kind(child)
-      if c == 45 || c >= 48 && c <= 57 { digits(child.source, child.offsets[child.root]).parse_int() } else { None }
-    }
-    _ => None
+  let i = field_index(doc, name)
+  if i < 0 { None } else {
+    let start = doc.offsets[i]
+    let c = doc.source.byte(start)
+    if c == 45 || c >= 48 && c <= 57 { digits(doc.source, start).parse_int() } else { None }
   }
 }
 

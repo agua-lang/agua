@@ -34,23 +34,50 @@ pub fn count(doc: Document) -> Option<Int> {
 }
 
 pub fn field(doc: Document, name: Str) -> Option<Document> {
-  if kind(doc) == 123 { find_field(doc, name, doc.root + 3, after(doc, doc.root)) } else { None }
+  let i = field_index(doc, name)
+  if i < 0 { None } else { Some(Document { ..doc, root: i }) }
 }
 
 pub fn bool_field(doc: Document, name: Str) -> Option<Bool> {
-  match doc.field(name) {
-    Some(child) => match kind(child) { 116 => Some(true), 102 => Some(false), _ => None }
-    None => None
+  let i = field_index(doc, name)
+  if i < 0 { None } else { match doc.source.byte(doc.offsets[i]) { 116 => Some(true), 102 => Some(false), _ => None } }
+}
+
+// Typed lookups need only the value's position, not a new document view.
+fn field_index(doc: Document, name: Str) -> Int {
+  if kind(doc) != 123 { -1 } else {
+    let first = if name.size() == 0 { 34 } else { name.byte(0) }
+    find_field(doc.source, doc.offsets, name, first, doc.root + 3, after(doc, doc.root))
   }
 }
 
-fn find_field(doc: Document, name: Str, i: Int, end: Int) -> Option<Document> {
-  if i >= end { None } else {
-    let first = doc.source.byte(doc.offsets[i] + 1)
-    let wanted = if name.size() == 0 { 34 } else { name.byte(0) }
-    if (first == 92 || first == wanted) && string_at(doc, i) == name { Some(Document { ..doc, root: i + 1 }) }
-    else { find_field(doc, name, after(doc, i + 1), end) }
+fn find_field(text: Str, offsets: List<Int>, name: Str, first: Int, i: Int, end: Int) -> Int {
+  if i >= end { -1 } else {
+    let start = offsets[i] + 1
+    let c = text.byte(start)
+    let at = offsets[i + 1]
+    // The closing quote and colon use two bytes. Escapes and whitespace
+    // can only add bytes, so an exact fit must end in the same byte.
+    let room = at - start - 2
+    let fits = (c == first || c == 92) && (room > name.size() ||
+      room == name.size() && (room == 0 || text.byte(at - 3) == name.byte(room - 1)))
+    if fits && matches_name(text, start, name, 0) { i + 1 } else {
+      let value = text.byte(at)
+      let next = if value == 91 || value == 123 { offsets[i + 2] } else { i + 2 }
+      if next <= i + 1 || next > end { trap("invalid JSON index") }
+      find_field(text, offsets, name, first, next, end)
+    }
   }
+}
+
+// Only decode when an escape can still change the result. Compare the closing
+// quote too, so a shared prefix never makes two names equal.
+fn matches_name(text: Str, start: Int, name: Str, i: Int) -> Bool {
+  let c = text.byte(start + i)
+  if c == 34 { i == name.size() }
+  else if c == 92 { (quoted_at(text, start) catch { why => trap(why) }) == name }
+  else if i >= name.size() || name.byte(i) != c { false }
+  else { matches_name(text, start, name, i + 1) }
 }
 
 pub fn items(doc: Document) -> Option<List<Document>> {
@@ -120,6 +147,10 @@ test "a view skips nested siblings and decodes escaped names" {
 test "names with a common initial are compared after decoding" {
   let doc = parse("{\"\":1,\"ab\":[{}],\"ac\":2,\"\\\"\":3}")?
   assert doc.int_field("") == Some(1) && doc.int_field("ac") == Some(2) && doc.int_field("\"") == Some(3)
+  let mixed = parse("{\"abc\" : false, \"ab\\u0064\":\"yes\", \"ab\":9, \"abx\":true}")?
+  assert mixed.bool_field("abc") == Some(false) && mixed.bool_field("abx") == Some(true)
+  assert mixed.text_field("abd") == Some("yes") && mixed.field("ab\\u0064") == None
+  assert mixed.int_field("ab") == Some(9) && mixed.int_field("abc") == None && mixed.field("a") == None
   assert read("{\"ab\":[{}],\"ac\":2,\"a\\u0062\":3}") == None
   assert read("{\"\\u00f1\":1,\"n\":2,\"ñ\":3}") == None
 }
