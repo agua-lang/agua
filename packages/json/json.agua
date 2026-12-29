@@ -50,7 +50,9 @@ fn value_at(text: Str, at: Int, depth: Int, offsets: List<Int>) -> Read fails St
 
 fn scalar_end(text: Str, at: Int, c: Int) -> Int fails Str {
   if c == 34 {
-    string_end(text, at + 1)?
+    // Values are often longer than names. Scan their first run in bulk.
+    let stop = text.scan_ascii("\"\\", at + 1)
+    if stop < text.size() && text.byte(stop) == 34 { stop + 1 } else { string_end(text, stop)? }
   } else if c == 116 && text.has_at(at, "true") {
     at + 4
   } else if c == 102 && text.has_at(at, "false") {
@@ -191,8 +193,8 @@ fn items_at(text: Str, from: Int, depth: Int, offsets: List<Int>, root: Int, cou
 
 // ---- Texts ----
 
-// Scan short keys and runs between escapes in place. Switch to whole words
-// after eight ordinary bytes. DEL stops the scanner but is legal in JSON.
+// Scan short keys and runs between escapes in place. DEL stops the scanner
+// but is legal in JSON.
 fn plain_end(text: Str, at: Int, end: Int, bulk: Int) -> Int fails Str {
   let c = if at < end { text.byte(at) } else { -1 }
   if c < 32 || c == 34 || c == 92 { at }
@@ -234,7 +236,8 @@ fn next_quote_or_escape(text: Str, at: Int, bulk: Int) -> Int {
 
 // Most strings have no escapes. Allocate a buffer only at the first backslash.
 fn quoted_at(text: Str, start: Int) -> Str fails Str {
-  let at = next_quote_or_escape(text, start, start + 7)
+  let stop = text.scan_ascii("\"\\", start)
+  let at = if text.byte(stop) < 127 { stop } else { next_quote_or_escape(text, stop, stop + 7) }
   if text.byte(at) == 34 {
     text.slice(start, at)
   } else {

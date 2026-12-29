@@ -24,7 +24,7 @@ fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
       if first < 0 || !whole && number_end(n, 0) != size { fail "invalid JSON number" }
       out.push_text(n)
     }
-    Text(s) => quoted(s, 0, out.push_bytes(34, 1))?
+    Text(s) => quoted(s, 0, out.push_bytes(34, 1), false)?
     Items(xs) => {
       let body = for i in 0..xs.len() with b = out.push_bytes(91, 1) {
         written(xs[i], depth + 1, if i == 0 { b } else { b.push_bytes(44, 1) })?
@@ -33,29 +33,31 @@ fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
     }
     Fields(fields) => {
       let names = fields.keys()
-      let body = for i in 0..names.len() with b = out.push_bytes(123, 1) {
-        let name = names[i]
-        let start = if i == 0 { b } else { b.push_bytes(44, 1) }
-        let key = quoted(name, 0, start.push_bytes(34, 1))?
-        written(fields.lookup(name).or(Nothing), depth + 1, key.push_bytes(58, 1))?
+      if names.len() == 0 { out.push_text("{}") } else {
+        let body = for i in 0..names.len() with b = out {
+          let name = names[i]
+          let start = b.push_text(if i == 0 { "{\"" } else { ",\"" })
+          let key = quoted(name, 0, start, true)?
+          written(fields.lookup(name).or(Nothing), depth + 1, key)?
+        }
+        body.push_bytes(125, 1)
       }
-      body.push_bytes(125, 1)
     }
   }
 }
 
-fn quoted(text: Str, start: Int, before: Bytes) -> Bytes fails Str {
+fn quoted(text: Str, start: Int, before: Bytes, key: Bool) -> Bytes fails Str {
   let size = text.size()
   // The writer knows the size up front. Start in bulk when at least two
   // words fit, then let plain_end handle any UTF-8 or DEL the scan found.
-  let at = if start == 0 && size >= 16 {
-    let next = text.scan_ascii("\"\\", 0)
+  let at = if size - start >= 16 {
+    let next = text.scan_ascii("\"\\", start)
     if next == size || text.byte(next) < 127 { next } else { plain_end(text, next, size, next + 7)? }
   } else { plain_end(text, start, size, start + 7)? }
   let out = if start == 0 && at == size { before.push_text(text) }
     else if start == at { before }
     else { before.push_text(text.slice(start, at)) }
-  if at == size { out.push_bytes(34, 1) } else {
+  if at == size { if key { out.push_text("\":") } else { out.push_bytes(34, 1) } } else {
     let c = text.byte(at)
     let escaped = match c {
       34 => out.push_text("\\\"")
@@ -68,7 +70,7 @@ fn quoted(text: Str, start: Int, before: Bytes) -> Bytes fails Str {
         out.push_text("\\u00").push_bytes(hex.byte(c / 16), 1).push_bytes(hex.byte(c % 16), 1)
       }
     }
-    quoted(text, at + 1, escaped)?
+    quoted(text, at + 1, escaped, key)?
   }
 }
 
