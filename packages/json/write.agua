@@ -38,7 +38,9 @@ fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
 
 fn quoted(text: Str, start: Int, before: Bytes) -> Bytes fails Str {
   let at = plain_end(text, start)?
-  let out = before.push_text(text.slice(start, at))
+  let out = if start == 0 && at == text.size() { before.push_text(text) }
+    else if start == at { before }
+    else { before.push_text(text.slice(start, at)) }
   if at == text.size() { out.push_bytes(34, 1) } else {
     let c = text.byte(at)
     let escaped = if c == 34 || c == 92 { out.push_bytes(92, 1).push_bytes(c, 1) } else {
