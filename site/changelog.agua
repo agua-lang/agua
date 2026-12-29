@@ -8,7 +8,7 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
-      slug: "windows-host", title: "Run Agua on Windows", date: "2026-12-28", version: "0.14.0",
+      slug: "windows-host", title: "Run Agua on Windows", date: "2026-12-28", version: "0.13.0",
       summary: "The Windows x64 download builds programs for all ten targets without a separate compiler, linker or SDK.",
       body: embed "changelog/windows-host.html",
     },

@@ -77,7 +77,8 @@ fn win_file(code: Bytes, skip: Int, data: Bytes, data_at: Int, own: Bytes, globa
   let directories = mac_words(imports, [if arm { end - base } else { 0 }, relocations.byte_count()]).push_bytes(0, 48)
   // Where the system fills in addresses.
   let tables = mac_words(directories, [data_at - base, data.byte_count()]).push_bytes(0, 24)
-  let one = win_section(tables, ".text", 4096, code_size, 512, code_room, 1610612768)
+  // Windows requires adjacent sections. Include the room left for live entries in memory, not in the file.
+  let one = win_section(tables, ".text", 4096, data_at - base - 4096, 512, code_room, 1610612768)
   let two = win_section(one, ".rdata", data_at - base, data_size, 512 + code_room, data_room, 1073741888)
   let three = win_section(two, ".bss", globals_at - base, globals_size, 0, 0, 3221225600)
   let head = three.push_bytes(0, 512 - three.byte_count())
