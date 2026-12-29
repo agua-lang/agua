@@ -9,7 +9,8 @@ fn check_browser(client: Bytes, kind: Str, challenge: Bytes, origin: Str) fails 
   let said = json::parse(client.copy_text(0, client.byte_count())) catch { _ => fail no_passkey("the browser's data is not JSON") }
   if json::text_field(said, "type") != Some(kind) { fail no_passkey("it was made for something else") }
   if json::text_field(said, "challenge") != Some(worker::to_base64url(challenge)) { fail no_passkey("it answers another question") }
-  if json::text_field(said, "origin") != Some(origin) || json::field(said, "crossOrigin").or(json::Truth(false)) != json::Truth(false) {
+  let same = json::field(said, "crossOrigin") == None || json::bool_field(said, "crossOrigin") == Some(false)
+  if json::text_field(said, "origin") != Some(origin) || !same {
     fail no_passkey("it was used on another page")
   }
 }

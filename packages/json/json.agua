@@ -6,15 +6,18 @@
 
 pub enum Json { Nothing, Truth(Bool), Number(Str), Text(Str), Items(List<Json>), Fields(Map<Str, Json>) }
 
-struct Read { value: Json, at: Int }
+// A view shares its source and the index with its parent. Each scalar takes one
+// position. Containers add the position past their subtree and their child count.
+pub struct Document { source: Str, offsets: List<Int>, root: Int }
+struct Read { offsets: List<Int>, at: Int }
 struct Quoted { text: Str, at: Int }
 
 fn deepest() -> Int { 64 }
 
-pub fn parse(text: Str) -> Json fails Str {
-  let read = value_at(text, skip(text, 0), 0)?
+pub fn parse(text: Str) -> Document fails Str {
+  let read = value_at(text, skip(text, 0), 0, [])?
   if skip(text, read.at) != text.size() { fail wrong(read.at, "there is more after the value") }
-  read.value
+  Document { source: text, offsets: read.offsets, root: 0 }
 }
 
 fn wrong(at: Int, why: Str) -> Str { "byte ${at}: ${why}" }
@@ -27,59 +30,101 @@ fn skip(text: Str, at: Int) -> Int {
   if c == 32 || c == 10 || c == 13 || c == 9 { skip(text, at + 1) } else { at }
 }
 
-fn value_at(text: Str, at: Int, depth: Int) -> Read fails Str {
+fn value_at(text: Str, at: Int, depth: Int, offsets: List<Int>) -> Read fails Str {
   let c = if at < text.size() { text.byte(at) } else { -1 }
   if depth > deepest() { fail wrong(at, "nested more than ${deepest()} deep") }
-  if c == 123 {
+  if c == 123 || c == 91 {
     let first = skip(text, at + 1)
-    if peek(text, first) == 125 { Read { value: Fields(map()), at: first + 1 } } else { fields_at(text, first, depth, map())? }
-  } else if c == 91 {
-    let first = skip(text, at + 1)
-    if peek(text, first) == 93 { Read { value: Items([]), at: first + 1 } } else { items_at(text, first, depth, [])? }
-  } else if c == 34 {
-    let quoted = quoted_at(text, at + 1)?
-    Read { value: Text(quoted.text), at: quoted.at }
+    let root = offsets.len()
+    let opened = offsets.push(at).push(root + 3).push(0)
+    if peek(text, first) == (if c == 123 { 125 } else { 93 }) { Read { offsets: opened, at: first + 1 } }
+    else if c == 123 { fields_at(text, first, depth, 0, opened, root, 0)? }
+    else {
+      if depth >= deepest() { fail wrong(first, "nested more than ${deepest()} deep") }
+      items_at(text, first, depth, opened, root, 0)?
+    }
+  } else {
+    Read { offsets: offsets.push(at), at: scalar_end(text, at, c)? }
+  }
+}
+
+fn scalar_end(text: Str, at: Int, c: Int) -> Int fails Str {
+  if c == 34 {
+    string_end(text, at + 1)?
   } else if c == 116 && text.has_at(at, "true") {
-    Read { value: Truth(true), at: at + 4 }
+    at + 4
   } else if c == 102 && text.has_at(at, "false") {
-    Read { value: Truth(false), at: at + 5 }
+    at + 5
   } else if c == 110 && text.has_at(at, "null") {
-    Read { value: Nothing, at: at + 4 }
+    at + 4
   } else {
     let end = number_end(text, at)
     if end == at { fail wrong(at, "expected a value") }
     if end < text.size() && bit_and(text.byte(end), 192) == 128 { fail wrong(end, "invalid UTF-8 after a number") }
-    Read { value: Number(text.slice(at, end)), at: end }
+    end
   }
 }
 
-fn fields_at(text: Str, at: Int, depth: Int, fields: Map<Str, Json>) -> Read fails Str {
+// Different initial bytes guarantee different names. On any collision or
+// leading escape, compare all decoded names before returning the object.
+fn fields_at(text: Str, at: Int, depth: Int, initials: Int, offsets: List<Int>, root: Int, count: Int) -> Read fails Str {
   if peek(text, at) != 34 { fail wrong(at, "expected a name in quotes") }
-  let quoted = quoted_at(text, at + 1)?
-  let name = quoted.text
-  if fields.has(name) { fail wrong(at, "a name is there twice") }
-  let colon = skip(text, quoted.at)
+  let colon = skip(text, string_end(text, at + 1)?)
+  let first = text.byte(at + 1)
+  let bit = shift_left(1, bit_and(first, 63))
+  let seen = if first == 92 || bit_and(initials, bit) != 0 { -1 } else { bit_or(initials, bit) }
   if peek(text, colon) != 58 { fail wrong(colon, "expected `:`") }
-  let read = value_at(text, skip(text, colon + 1), depth + 1)?
-  let all = fields.put(name, read.value)
+  let read = value_at(text, skip(text, colon + 1), depth + 1, offsets.push(at))?
   let next = skip(text, read.at)
   if peek(text, next) == 44 {
-    fields_at(text, skip(text, next + 1), depth, all)?
+    fields_at(text, skip(text, next + 1), depth, seen, read.offsets, root, count + 1)?
   } else {
     if peek(text, next) != 125 { fail wrong(next, "expected `,` or `}`") }
-    Read { value: Fields(all), at: next + 1 }
+    if seen == -1 && count > 0 {
+      check_names(Document { source: text, offsets: read.offsets, root }, root + 3, map())?
+    }
+    closed(read.offsets, next, root, count + 1)
   }
 }
 
-fn items_at(text: Str, at: Int, depth: Int, items: List<Json>) -> Read fails Str {
-  let read = value_at(text, at, depth + 1)?
-  let all = items.push(read.value)
-  let next = skip(text, read.at)
-  if peek(text, next) == 44 {
-    items_at(text, skip(text, next + 1), depth, all)?
+fn check_names(doc: Document, i: Int, names: Map<Str, Bool>) fails Str {
+  let name = string_at(doc, i)
+  if names.has(name) { fail wrong(doc.offsets[i], "a name is there twice") }
+  let next = after(doc, i + 1)
+  if next < doc.offsets.len() { check_names(doc, next, names.put(name, true))? }
+}
+
+fn closed(offsets: List<Int>, at: Int, root: Int, count: Int) -> Read {
+  let end = offsets.len()
+  Read { offsets: offsets.set(root + 1, end).set(root + 2, count), at: at + 1 }
+}
+
+fn items_at(text: Str, from: Int, depth: Int, offsets: List<Int>, root: Int, count: Int) -> Read fails Str {
+  let n = text.size()
+  let at = if from < n && text.byte(from) <= 32 { skip(text, from) } else { from }
+  let c = if at < n { text.byte(at) } else { -1 }
+  if c == 91 || c == 123 {
+    let read = value_at(text, at, depth + 1, offsets)?
+    let next = skip(text, read.at)
+    if peek(text, next) == 44 { items_at(text, next + 1, depth, read.offsets, root, count + 1)? }
+    else {
+      if peek(text, next) != 93 { fail wrong(next, "expected `,` or `]`") }
+      closed(read.offsets, next, root, count + 1)
+    }
   } else {
-    if peek(text, next) != 93 { fail wrong(next, "expected `,` or `]`") }
-    Read { value: Items(all), at: next + 1 }
+    // Whole numbers can end at the separator. A fraction, exponent or anything
+    // else goes through the complete grammar before we accept it.
+    let whole = if c >= 49 && c <= 57 { digits_end(text, at + 1) } else { at }
+    let end = if whole > at && whole < n && (text.byte(whole) == 44 || text.byte(whole) == 93) { whole }
+      else { scalar_end(text, at, c)? }
+    let next = if end < n && text.byte(end) <= 32 { skip(text, end) } else { end }
+    let all = offsets.push(at)
+    if next < n && text.byte(next) == 44 {
+      items_at(text, next + 1, depth, all, root, count + 1)?
+    } else {
+      if peek(text, next) != 93 { fail wrong(next, "expected `,` or `]`") }
+      closed(all, next, root, count + 1)
+    }
   }
 }
 
@@ -95,6 +140,19 @@ fn plain_end(text: Str, at: Int) -> Int fails Str {
     if size == 0 { fail wrong(at, "invalid UTF-8") }
     plain_end(text, at + size)?
   }
+}
+
+// Validation and decoding share the escape grammar. Skipping a string never
+// allocates space for its unescaped bytes.
+fn string_end(text: Str, start: Int) -> Int fails Str {
+  let at = plain_end(text, start)?
+  let c = if at < text.size() { text.byte(at) } else { -1 }
+  if c == 34 { at + 1 }
+  else if c == 92 {
+    let escape = peek(text, at + 1)
+    let code = escape_code(text, at, escape)?
+    string_end(text, at + escape_size(escape, code))?
+  } else { fail wrong(at, if c < 0 { "a text does not end" } else { "a byte that a text cannot have" }) }
 }
 
 // Most strings have no escapes. Allocate a buffer only at the first backslash.
@@ -114,28 +172,22 @@ fn escaped_at(text: Str, start: Int, at: Int, before: Bytes) -> Quoted fails Str
     Quoted { text: out.copy_text(0, out.byte_count()), at: at + 1 }
   } else if c == 92 {
     let escape = peek(text, at + 1)
-    if escape == 117 {
-      let first = hex_at(text, at + 2)
-      let second = if text.has_at(at + 6, "\\u") { hex_at(text, at + 8) } else { -1 }
-      if first < 0 { fail wrong(at, "`\\u` needs four digits") }
-      if first >= 55296 && first < 57344 {
-        // Two halves stand for one character, and a half alone for nothing.
-        if first >= 56320 || second < 56320 || second >= 57344 { fail wrong(at, "half of a character") }
-        escaped_at(text, at + 12, plain_end(text, at + 12)?, out.push_character(65536 + (first - 55296) * 1024 + second - 56320))?
-      } else {
-        escaped_at(text, at + 6, plain_end(text, at + 6)?, out.push_character(first))?
-      }
-    } else {
-      let meant = escaped_byte(escape)
-      if meant < 0 { fail wrong(at, "nothing is written like this") }
-      escaped_at(text, at + 2, plain_end(text, at + 2)?, out.push_bytes(meant, 1))?
-    }
+    let code = escape_code(text, at, escape)?
+    let next = at + escape_size(escape, code)
+    escaped_at(text, next, plain_end(text, next)?, out.push_character(code))?
   } else {
     fail wrong(at, if c < 0 { "a text does not end" } else { "a byte that a text cannot have" })
   }
 }
 
-fn escaped_byte(c: Int) -> Int {
+fn escape_size(escape: Int, code: Int) -> Int {
+  if escape != 117 { 2 } else if code < 65536 { 6 } else { 12 }
+}
+
+fn escape_code(text: Str, at: Int, c: Int) -> Int fails Str
+  requires at >= 0 && at < text.size()
+  ensures result >= 0 && result < 1114112
+{
   match c {
     34 => 34
     92 => 92
@@ -145,7 +197,16 @@ fn escaped_byte(c: Int) -> Int {
     110 => 10
     114 => 13
     116 => 9
-    _ => -1
+    117 => {
+      let first = hex_at(text, at + 2)
+      if first < 0 { fail wrong(at, "`\\u` needs four digits") }
+      if first >= 55296 && first < 57344 {
+        let second = if text.has_at(at + 6, "\\u") { hex_at(text, at + 8) } else { -1 }
+        if first >= 56320 || second < 56320 || second >= 57344 { fail wrong(at, "half of a character") }
+        65536 + (first - 55296) * 1024 + second - 56320
+      } else { first }
+    }
+    _ => fail wrong(at, "nothing is written like this")
   }
 }
 
@@ -224,24 +285,20 @@ fn digits_end(text: Str, at: Int) -> Int {
 
 // ---- Using a value ----
 
-pub fn field(value: Json, name: Str) -> Option<Json> {
-  match value {
-    Fields(all) => all.lookup(name)
-    _ => None
-  }
-}
-
-pub fn text_field(value: Json, name: Str) -> Option<Str> {
-  match value.field(name) {
-    Some(Text(text)) => Some(text)
+pub fn text_field(doc: Document, name: Str) -> Option<Str> {
+  match doc.field(name) {
+    Some(child) => if kind(child) == 34 { Some(string_at(child, child.root)) } else { None }
     _ => None
   }
 }
 
 // `None` for fractions, powers and numbers that do not fit in 64 bits.
-pub fn int_field(value: Json, name: Str) -> Option<Int> {
-  match value.field(name) {
-    Some(Number(digits)) => digits.parse_int()
+pub fn int_field(doc: Document, name: Str) -> Option<Int> {
+  match doc.field(name) {
+    Some(child) => {
+      let c = kind(child)
+      if c == 45 || c >= 48 && c <= 57 { digits(child, child.root).parse_int() } else { None }
+    }
     _ => None
   }
 }
@@ -253,7 +310,7 @@ fn read(text: Str) -> Option<Json> {
   value
 }
 
-fn known(text: Str) -> Option<Json> fails Str { Some(parse(text)?) }
+fn known(text: Str) -> Option<Json> fails Str { Some(parse(text)?.value()) }
 
 test "values" {
   assert read(" {\"a\" : [1, -2.5e+3, true, null], \"b\": {}} ")
@@ -282,7 +339,7 @@ test "nesting has a limit, and length has none" {
 }
 
 test "every text comes back" (text: Str) {
-  assert parse(write(Text(text))?)? == Text(text)
+  assert parse(write(Text(text))?)?.value() == Text(text)
 }
 
 test "every whole number comes back" (n: Int) {

@@ -55,7 +55,7 @@ test "keys and values escape controls and preserve number digits" {
   let value = Fields(map().put("\"\\\n", Items([Number("-2.30e+45"), Text("💧\t"), Truth(false), Nothing])))
   let text = write(value)?
   assert text == "{\"\\\"\\\\\\u000a\":[-2.30e+45,\"💧\\u0009\",false,null]}"
-  assert parse(text)? == value
+  assert parse(text)?.value() == value
 }
 
 test "a number cannot inject another value" {
@@ -67,7 +67,7 @@ test "a number cannot inject another value" {
 
 test "the writer stops at the reader's depth limit" {
   let value = for _ in 0..64 with v = Nothing { Items([v]) }
-  assert parse(write(value)?)? == value
+  assert parse(write(value)?)?.value() == value
   let text = write(Items([value])) catch { _ => "rejected" }
   assert text == "rejected"
 }

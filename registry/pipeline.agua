@@ -34,7 +34,7 @@ fn read_run(token: Str) -> Run needs worker::Http, worker::Crypto, Clock, Proces
   run_of(provider, claims)?
 }
 
-fn json_part(part: Str) -> json::Json fails Refusal {
+fn json_part(part: Str) -> json::Document fails Refusal {
   match worker::from_base64url(part) {
     Some(data) => json::parse(data.copy_text(0, data.byte_count())) catch { _ => fail no_token("a part of it is not JSON") }
     None => fail no_token("a part of it is not readable")
@@ -51,16 +51,16 @@ fn signing_key(provider: Str, id: Str) -> worker::Key needs worker::Http fails R
   }
 }
 
-fn key_part(key: json::Json, name: Str) -> Bytes { worker::from_base64url(json::text_field(key, name).or("")).or(empty_bytes()) }
+fn key_part(key: json::Document, name: Str) -> Bytes { worker::from_base64url(json::text_field(key, name).or("")).or(empty_bytes()) }
 
-fn keys_in(all: json::Json) -> List<json::Json> {
+fn keys_in(all: json::Document) -> List<json::Document> {
   match json::field(all, "keys") {
-    Some(json::Items(keys)) => keys
+    Some(keys) => json::items(keys).or([])
     _ => []
   }
 }
 
-fn get_json(url: Str, headers: List<Header>) -> json::Json needs worker::Http fails Refusal {
+fn get_json(url: Str, headers: List<Header>) -> json::Document needs worker::Http fails Refusal {
   let more = [Header { name: "accept", value: "application/json" }, Header { name: "user-agent", value: "agua-gotas" }]
   let answer = worker::Http.send(worker::Call { method: "GET", url, headers: headers ++ more, body: "" }) catch { p => fail Broken("${p}") }
   if answer.status != 200 { fail Broken("${url} answered ${answer.status}") }
@@ -68,7 +68,7 @@ fn get_json(url: Str, headers: List<Header>) -> json::Json needs worker::Http fa
 }
 
 // For whom a token is, and when. Clocks may differ by a minute.
-fn check_times(claims: json::Json, audience: Str, now: Int) fails Refusal {
+fn check_times(claims: json::Document, audience: Str, now: Int) fails Refusal {
   if json::text_field(claims, "aud") != Some(audience) { fail no_token("it is for another service; ask for the audience ${audience}") }
   match json::int_field(claims, "exp") {
     Some(end) => if end <= now { fail no_token("it has expired") }
@@ -82,7 +82,7 @@ fn check_times(claims: json::Json, audience: Str, now: Int) fails Refusal {
 }
 
 // Pipelines that a stranger can start, such as those for pull requests, cannot offer anything.
-fn run_of(provider: Str, claims: json::Json) -> Run fails Refusal {
+fn run_of(provider: Str, claims: json::Document) -> Run fails Refusal {
   let github = provider == "github"
   let event = json::text_field(claims, if github { "event_name" } else { "pipeline_source" }).or("")
   let trusted = if github { ["push", "release", "workflow_dispatch"] } else { ["push", "web"] }

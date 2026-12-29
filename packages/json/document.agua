@@ -1,0 +1,112 @@
+// Only parse constructs an index. Offsets are in source order. Skip a container
+// in one step rather than walking all its descendants to find the next child.
+fn kind(doc: Document) -> Int { doc.source.byte(doc.offsets[doc.root]) }
+
+fn after(doc: Document, i: Int) -> Int {
+  let c = doc.source.byte(doc.offsets[i])
+  if c == 91 || c == 123 {
+    let end = doc.offsets[i + 1]
+    if end <= i || end > doc.offsets.len() { trap("invalid JSON index") }
+    end
+  } else { i + 1 }
+}
+
+fn string_at(doc: Document, i: Int) -> Str {
+  let quoted = quoted_at(doc.source, doc.offsets[i] + 1) catch { why => trap(why) }
+  quoted.text
+}
+
+fn digits(doc: Document, i: Int) -> Str {
+  let start = doc.offsets[i]
+  doc.source.slice(start, number_end(doc.source, start))
+}
+
+// None for a scalar, Some(0) for an empty array or object.
+pub fn count(doc: Document) -> Option<Int> {
+  let c = kind(doc)
+  if c == 91 || c == 123 { Some(doc.offsets[doc.root + 2]) } else { None }
+}
+
+pub fn field(doc: Document, name: Str) -> Option<Document> {
+  if kind(doc) == 123 { find_field(doc, name, doc.root + 3, after(doc, doc.root)) } else { None }
+}
+
+pub fn bool_field(doc: Document, name: Str) -> Option<Bool> {
+  match doc.field(name) {
+    Some(child) => match kind(child) { 116 => Some(true), 102 => Some(false), _ => None }
+    None => None
+  }
+}
+
+fn find_field(doc: Document, name: Str, i: Int, end: Int) -> Option<Document> {
+  if i >= end { None } else {
+    let first = doc.source.byte(doc.offsets[i] + 1)
+    let wanted = if name.size() == 0 { 34 } else { name.byte(0) }
+    if (first == 92 || first == wanted) && string_at(doc, i) == name { Some(Document { ..doc, root: i + 1 }) }
+    else { find_field(doc, name, after(doc, i + 1), end) }
+  }
+}
+
+pub fn items(doc: Document) -> Option<List<Document>> {
+  if kind(doc) == 91 { Some(children(doc, doc.root + 3, after(doc, doc.root), [])) } else { None }
+}
+
+fn children(doc: Document, i: Int, end: Int, out: List<Document>) -> List<Document> {
+  if i >= end { out } else {
+    let child = Document { ..doc, root: i }
+    children(doc, after(doc, i), end, out.push(child))
+  }
+}
+
+// Materialize only the selected subtree. The writer takes a Json, never raw source.
+pub fn value(doc: Document) -> Json { decoded(doc, doc.root, 0) }
+
+fn decoded(doc: Document, i: Int, depth: Int) -> Json {
+  if depth > deepest() { trap("invalid JSON index") }
+  match doc.source.byte(doc.offsets[i]) {
+    123 => Fields(object_values(doc, i + 3, after(doc, i), depth, map()))
+    91 => Items(array_values(doc, i + 3, after(doc, i), depth, []))
+    34 => Text(string_at(doc, i))
+    116 => Truth(true)
+    102 => Truth(false)
+    110 => Nothing
+    _ => Number(digits(doc, i))
+  }
+}
+
+fn array_values(doc: Document, i: Int, end: Int, depth: Int, out: List<Json>) -> List<Json> {
+  if i >= end { out } else {
+    array_values(doc, after(doc, i), end, depth, out.push(decoded(doc, i, depth + 1)))
+  }
+}
+
+fn object_values(doc: Document, i: Int, end: Int, depth: Int, out: Map<Str, Json>) -> Map<Str, Json> {
+  if i >= end { out } else {
+    object_values(doc, after(doc, i + 1), end, depth, out.put(string_at(doc, i), decoded(doc, i + 1, depth + 1)))
+  }
+}
+
+test "a view skips nested siblings and decodes escaped names" {
+  let doc = parse("{\"ignore\":[{\"n\":42}],\"\\u0061\":[[],{\"n\":-7},true],\"n\":3}")?
+  assert doc.count() == Some(3) && doc.items() == None && doc.int_field("n") == Some(3)
+  let a = doc.field("a").or(doc)
+  let xs = a.items().or([])
+  assert a.count() == Some(3) && xs.len() == 3
+  assert xs[0].items() == Some([]) && xs[1].int_field("n") == Some(-7)
+  assert xs[2].count() == None && xs[2].value() == Truth(true)
+  assert a.value() == Items([Items([]), Fields(map().put("n", Number("-7"))), Truth(true)])
+}
+
+test "names with a common initial are compared after decoding" {
+  let doc = parse("{\"\":1,\"ab\":[{}],\"ac\":2,\"\\\"\":3}")?
+  assert doc.int_field("") == Some(1) && doc.int_field("ac") == Some(2) && doc.int_field("\"") == Some(3)
+  assert read("{\"ab\":[{}],\"ac\":2,\"a\\u0062\":3}") == None
+  assert read("{\"\\u00f1\":1,\"n\":2,\"ñ\":3}") == None
+}
+
+test "unread values are validated before any lookup" {
+  for text in ["[0,{\"x\":1,\"\\u0078\":2}]", "[true, [\"\\ud800\"]]", "{\"x\":0,\"y\":[1e+]}"] {
+    let rejected = parse(text) catch { _ => parse("null")? }
+    assert rejected.count() == None
+  }
+}

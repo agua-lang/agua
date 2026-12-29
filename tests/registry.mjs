@@ -154,7 +154,7 @@ export async function play(serve, mails, sql, agua) {
   is(await ada.ask('/confirm', { action: 'trust', gota: 'web', provider: 'github', repository: 'ada/web', workflow: 'release.yml' }), 403, 'add a passkey')
   is(await ada.ask('/confirm', { action: 'join' }, { origin: 'https://evil.test' }), 403, 'another page')
   is(await ada.ask('/confirm', { action: 'save-passkey' }), 400)
-  for (const lie of [{ client: { origin: 'https://evil.test' } }, { client: { type: 'webauthn.get' } }, { client: { crossOrigin: true } }, { client: { challenge: 'AAAA' } }, { host: 'evil.test' }, { flags: 0x41 }]) {
+  for (const lie of [{ client: { origin: 'https://evil.test' } }, { client: { type: 'webauthn.get' } }, { client: { crossOrigin: true } }, { client: { crossOrigin: 'false' } }, { client: { challenge: 'AAAA' } }, { host: 'evil.test' }, { flags: 0x41 }]) {
     is(await act(ada, phone, { action: 'join' }, lie), 403, 'not accepted')
   }
   const page = await ada.ask('/confirm', { action: 'join' })

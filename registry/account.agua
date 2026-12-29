@@ -70,12 +70,9 @@ fn signed_in(r: Request) -> Response needs worker::Database, worker::Http, worke
 }
 
 // The address that GitHub sends to, if its owner confirmed it.
-fn first_email(all: json::Json) -> Str {
-  match all {
-    json::Items(emails) => for e in emails with found = "" {
-      if json::field(e, "primary") == Some(json::Truth(true)) && json::field(e, "verified") == Some(json::Truth(true)) { json::text_field(e, "email").or("") } else { found }
-    }
-    _ => ""
+fn first_email(all: json::Document) -> Str {
+  for e in json::items(all).or([]) with found = "" {
+    if json::bool_field(e, "primary") == Some(true) && json::bool_field(e, "verified") == Some(true) { json::text_field(e, "email").or("") } else { found }
   }
 }
 
