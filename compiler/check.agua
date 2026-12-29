@@ -327,7 +327,7 @@ fn check_module_item(item: Item, names: Names) fails Diag {
 fn check_allowed(names: Names, f: Func) fails Diag {
   match names.gota {
     Some(g) => for s in must(names.sigs.lookup(f.name)).uses {
-      if (home_of(s) == "" || home_of(s) == worker_home()) && !g.allowed.contains(s) {
+      if (home_of(s) == "" || grantable_services().contains(s)) && !g.allowed.contains(s) {
         let help = "if you trust it with that, add `${s}` to what `${g.name}` needs in `gotas.txt`"
         fail oops_help("gota_needs", f.span, "the gota `${g.name}` needs `${s}`, which the program does not allow", help)
       }

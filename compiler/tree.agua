@@ -120,6 +120,8 @@ fn worker_services() -> List<Str> {
   for name in ["Database", "Bucket", "Http", "Email", "Crypto", "Limiter"] with all = [] { all.push(worker_home() ++ name) }
 }
 
+fn grantable_services() -> List<Str> { host_services() ++ worker_services() ++ ["net::Tcp", "net::Tls"] }
+
 fn must<T>(found: Option<T>) -> T {
   match found {
     Some(x) => x

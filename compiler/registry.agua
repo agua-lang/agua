@@ -1,6 +1,5 @@
 // The compiler's side of the registry of gotas, whose server is in registry/. docs/registry.md describes what they say to each
-// other. curl does the talking, since Agua has no TLS of its own. Nothing here has to trust the network: a gota counts only if
-// it has the hash in the lock file.
+// other. A downloaded gota still has to match the hash in the lock file.
 
 fn registry() -> Str needs Process fails Str {
   let address = without_slash(Process.variable("AGUA_REGISTRY").or("https://agua-lang.org/gotas"))
@@ -9,17 +8,13 @@ fn registry() -> Str needs Process fails Str {
 }
 
 // What the server answers. Its refusals are sentences for people, so they become the error.
-fn ask_server(url: Str, more: List<Str>) -> Bytes needs Files, Process fails Str {
-  let folder = Process.temp_dir()
-  let file = "${folder}/answer"
-  let kind = if url.starts_with("https:") { "=https" } else { "=http" }
-  let status = Process.run(["curl", "--silent", "--fail-with-body", "--globoff", "--max-time", "120", "--max-filesize", "4194304", "--proto", kind, "--output", file] ++ more ++ [url])
-  let data = Files.read_bytes(file) catch { _ => empty_bytes() }
-  clear(folder)
-  if status == 127 { fail "cannot run curl, which Agua needs to reach the registry" }
-  if status == 22 { fail "${host_in(url)}: ${for_terminal(data.copy_text(0, data.byte_count())).trim()}" }
-  if status != 0 { fail "cannot reach ${host_in(url)}; curl ended with ${status}" }
-  data
+fn ask_server(url: Str, headers: List<Header>, offer: Option<Bytes>) -> Bytes needs net::Tcp, net::Tls fails Str {
+  if !url.starts_with("https://") && !url.starts_with("http://localhost:") { fail "the registry needs HTTPS" }
+  let call = net::Call { method: if offer == None { "GET" } else { "POST" }, url, headers, body: offer.or(empty_bytes()) }
+  let host = for_terminal(host_in(url))
+  let answer = net::send(call, 120000, 4194304) catch { e => fail "cannot reach ${host}: ${e}" }
+  if answer.status >= 300 { fail "${host}: ${for_terminal(answer.body.copy_text(0, answer.body.byte_count())).trim()}" }
+  answer.body
 }
 
 fn host_in(url: Str) -> Str { url.split("/").get(2).or(url) }
@@ -85,8 +80,8 @@ fn read_listed(line: Str) -> Option<Version> {
   }
 }
 
-fn listed_versions(gota: Str) -> List<Version> needs Files, Process fails Str {
-  let text = ask_server("${registry()?}/versions/${gota}", [])?
+fn listed_versions(gota: Str) -> List<Version> needs Process, net::Tcp, net::Tls fails Str {
+  let text = ask_server("${registry()?}/versions/${gota}", [], None)?
   for line in text.copy_text(0, text.byte_count()).split("\n") with all = [] { all ++ listed(read_listed(line)) }
 }
 
@@ -130,7 +125,7 @@ fn locked_hash(lines: List<Str>, g: Grant) -> Str {
 }
 
 // Brings the gotas that the lock file knows but that are not there, as after a fresh checkout.
-fn fetch_missing(program: Str) needs Files, Process fails Str {
+fn fetch_missing(program: Str) needs Files, Process, net::Tcp, net::Tls fails Str {
   if !program.ends_with(".agua") {
     let names = Files.list(program) catch { _ => [] }
     for g in grants_of(program, names)? {
@@ -145,7 +140,7 @@ fn fetch_missing(program: Str) needs Files, Process fails Str {
 }
 
 // What `agua lock` does with a gota from the registry.
-fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, Process fails Str {
+fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
   let gota = g.release.split(" ")[0]
   let version = g.release.split(" ")[1]
   let locked = locked_hash(lock, g)
@@ -181,9 +176,9 @@ fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, P
 
 struct GotaFile { name: Str, text: Str }
 
-fn download(program: Str, g: Grant, hash: Str) needs Files, Process fails Str {
+fn download(program: Str, g: Grant, hash: Str) needs Files, Process, net::Tcp, net::Tls fails Str {
   let release = g.release.split(" ")
-  let data = ask_server("${registry()?}/files/${release[0]}/${release[1]}", [])?
+  let data = ask_server("${registry()?}/files/${release[0]}/${release[1]}", [], None)?
   if hash_text(data) != hash { fail "the registry sent something else than ${g.release} with the hash ${hash}; nothing was changed" }
   let folder = "${program}/${g.folder}"
   let parts = unpack(data, 0, [])?
@@ -234,7 +229,7 @@ test "no bytes break `unpack`" (all: List<Int>) {
 fn unpacked_count(data: Bytes) -> Int fails Str { unpack(data, 0, [])?.len() }
 
 // Writes a line for the gota into `gotas.txt` and fetches it.
-fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process fails Str {
+fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
   if !is_full_name(gota) { fail "name the gota with its organization, as in `agua-lang/web`" }
   let program = without_slash(path)
   let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
@@ -259,42 +254,35 @@ fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process fa
 // ---- Offering ----
 
 // Sends a gota to the registry, where a member of its organization decides whether it becomes public.
-fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process fails Str {
+fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process, net::Tcp, net::Tls fails Str {
   if !is_full_name(gota) || !is_version(version) { fail "name the gota and its version, as in `agua offer ${path} agua-lang/web 1.2.0`" }
   let folder = without_slash(path)
   // It gets every service here. What it needs is up to those who use it.
-  let g = Grant { name: gota.split("/")[1], folder, release: "", allowed: host_services() ++ worker_services() }
+  let g = Grant { name: gota.split("/")[1], folder, release: "", allowed: grantable_services() }
   let source = join_files(with_modules(folder, [], [], read_gota_in(folder, folder, g, [])?, 0)?, false)
   reject(mistakes_in(parse_all(source)?, source), source)?
   let own = must(gotas_in(source).get(0))
   if own.list.trim() != "" { fail "${folder} uses other gotas, which the registry cannot take yet" }
-  let temp = Process.temp_dir()
-  let sent = sent_offer(temp, pack(source, own), "${registry()?}/offer/${gota}/${version}") catch { why => {
-    clear(temp)
-    fail why
-  } }
-  clear(temp)
-  Console.print(for_terminal(sent).trim())
+  let headers = [Header { name: "Content-Type", value: "application/octet-stream" }, bearer(pipeline_token()?)?]
+  let sent = ask_server("${registry()?}/offer/${gota}/${version}", headers, Some(pack(source, own)))?
+  Console.print(for_terminal(sent.copy_text(0, sent.byte_count())).trim())
   0
 }
 
-// The token goes to curl in a file that only this user can read, since everyone can see the arguments of a program.
-fn sent_offer(temp: Str, data: Bytes, url: Str) -> Str needs Files, Process fails Str {
-  save("${temp}/gota", data)?
-  save("${temp}/header", empty_bytes().push_text("Authorization: Bearer ${pipeline_token(temp)?}\n"))?
-  let answer = ask_server(url, ["--data-binary", "@${temp}/gota", "--header", "Content-Type: application/octet-stream", "--header", "@${temp}/header"])?
-  answer.copy_text(0, answer.byte_count())
+fn bearer(token: Str) -> Header fails Str {
+  if token.find_text("\n", 0) != None { fail "invalid pipeline token" }
+  Header { name: "Authorization", value: "Bearer ${token}" }
 }
 
 // GitLab puts the token into a variable. GitHub gives it to whoever asks with the variables of the job.
-fn pipeline_token(temp: Str) -> Str needs Files, Process fails Str {
+fn pipeline_token() -> Str needs Process, net::Tcp, net::Tls fails Str {
   let given = Process.variable("AGUA_TOKEN").or("")
   let url = Process.variable("ACTIONS_ID_TOKEN_REQUEST_URL").or("")
   let token = if given != "" {
     given.trim()
   } else if url != "" {
-    save("${temp}/request", empty_bytes().push_text("Authorization: Bearer ${Process.variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN").or("")}\n"))?
-    let answer = ask_server("${url}&audience=${registry()?}", ["--header", "@${temp}/request"])?
+    let auth = bearer(Process.variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN").or(""))?
+    let answer = ask_server("${url}&audience=${registry()?}", [auth], None)?
     value_in(answer.copy_text(0, answer.byte_count()))
   } else {
     fail "only a pipeline can offer a gota. On GitHub its job needs `permissions: id-token: write`, and on GitLab an `id_tokens` entry named AGUA_TOKEN for ${registry()?}"

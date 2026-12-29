@@ -270,7 +270,59 @@ as `http://localhost:8787/gotas`.
 - `agua lock` also says when there is a newer version, and when one you use was withdrawn. A withdrawn version still builds
   where it is locked, but nobody can add it. One that does harm can be blocked, and then nobody can fetch it any more.
 
-Agua uses curl to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
+Agua uses its own HTTP client to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
+
+## Native networking
+
+On Linux, macOS and Windows, `net::send` makes one HTTP/1.1 request. A redirect or error status is a reply.
+Agua never follows a redirect. Bodies are bytes, including for non-text files.
+
+```rust
+fn main() needs Console fails net::Problem {
+  provide net::SystemTcp {
+    provide net::SystemTls {
+      let call = net::Call { method: "GET", url: "https://agua-lang.org/gotas", headers: [], body: empty_bytes() }
+      let reply = net::send(call, 5000, 1048576)?
+      Console.print("${reply.status}: ${reply.body.byte_count()} bytes")
+    }
+  }
+}
+```
+
+Only `main` can install the system layers. Other functions declare `needs net::Tcp, net::Tls`. Grant those names in
+`gotas.txt` for a gota that uses them. Tests can supply their own layers, as in [the networking tests](../tests/network.agua).
+`net::SystemTls` checks the certificate chain and host name through OpenSSL 3 on Linux, CFNetwork on macOS or Schannel
+on Windows. No fallback to plaintext. Linux programs using `net` need glibc 2.34 or newer. The C output of `agua emit`
+does not implement networking.
+
+Pass a positive timeout in milliseconds and a maximum reply body size in bytes. The deadline covers the connection,
+handshake and transfers. A blocking system lookup or certificate check can outlast it. The client connects directly,
+without proxy settings. Supply a percent-encoded ASCII URL and leave Host, Connection and framing headers to Agua.
+Headers are limited to 32 KiB. The reader accepts Content-Length and chunked bodies without extensions or trailers.
+It rejects conflicting lengths, informational responses and protocol upgrades. Each connection carries one request.
+
+To serve HTTP, provide a handler and call `net::serve_one` once for each connection:
+
+```rust
+layer Hello for net::Handler {
+  fn respond(request: net::Incoming) -> net::Reply {
+    net::Reply { status: 200, headers: [], body: empty_bytes().push_text(request.target) }
+  }
+}
+
+fn main() fails net::Problem {
+  provide net::SystemTcp {
+    let listener = net::Tcp.listen("127.0.0.1", 8080)?
+    provide Hello { net::serve_one(listener, 30000, 1048576)? }
+    net::Tcp.close(listener)
+  }
+}
+```
+
+The server accepts one HTTP/1.1 request, writes the reply and closes the connection. It does not terminate TLS.
+Pass port zero to let the system choose, then read `net::Tcp.port(listener)`. For raw streams, `connect` resolves
+the name and tries the returned addresses. `accept` gives the new stream a fresh deadline. `read` returns up to
+16 KiB, or empty bytes at EOF. `write` sends all the bytes or fails. Close each stream and listener when finished.
 
 ## Dates and times
 

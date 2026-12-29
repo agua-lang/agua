@@ -85,9 +85,7 @@ fn rt_net_setup(fd: Int) -> Bool {
     rt_library("SetHandleInformation", fd, 1, 0, 0, 0, 0) != 0 && rt_win(rt_sock(rt_ptr("ioctlsocket"), fd, 2147772030, one, 0, 0)) == 0
   } else if rt_on("macos") {
     rt_narrow(rt_library("fcntl", fd, 2, 1, 0, 0, 0)) == 0 && rt_narrow(rt_library("fcntl", fd, 4, 4, 0, 0, 0)) == 0 && rt_narrow(rt_library("setsockopt", fd, 65535, 4130, one, 4, 0)) == 0
-  } else {
-    rt_win(rt_sock(rt_ptr("fcntl"), fd, 2, 1, 0, 0)) == 0 && rt_win(rt_sock(rt_ptr("fcntl"), fd, 4, 2048, 0, 0)) == 0
-  }
+  } else { true }
   rt_give_back(one, 8)
   ok
 }
@@ -114,10 +112,18 @@ fn rt_net_try(info: Int, port: Int, listen: Bool, until: Int) -> Int {
     let size = rt_low(info + 16)
     rt_store_byte(addr + 2, port / 256)
     rt_store_byte(addr + 3, port % 256)
-    let raw = rt_sock(rt_ptr("socket"), rt_low(info + 4), 1, 6, 0, 0)
+    // Linux takes SOCK_NONBLOCK and SOCK_CLOEXEC at creation, including on accepted connections.
+    let raw = rt_sock(rt_ptr("socket"), rt_low(info + 4), if rt_on("linux") { 526337 } else { 1 }, 6, 0, 0)
     let fd = if rt_on("windows") { raw } else { rt_win(raw) }
     let valid = fd != -1 && fd != 4294967295
     let status = if !valid || !rt_net_setup(fd) { -1 } else if listen {
+      // Rebind after closing a connection in TIME_WAIT. Windows gives SO_REUSEADDR different semantics.
+      if rt_on("windows") {} else {
+        let one = rt_alloc(8)
+        rt_store(one, 1)
+        let _ = if rt_on("linux") { rt_sock(rt_ptr("setsockopt"), fd, 1, 2, one, 4) } else { rt_sock(rt_ptr("setsockopt"), fd, 65535, 4, one, 4) }
+        rt_give_back(one, 8)
+      }
       if rt_win(rt_sock(rt_ptr("bind"), fd, addr, size, 0, 0)) == 0 && rt_win(rt_sock(rt_ptr("listen"), fd, 128, 0, 0, 0)) == 0 { 0 } else { -1 }
     } else { rt_net_connected(fd, addr, size, until) }
     if status == 0 { fd } else {
@@ -143,7 +149,7 @@ fn rt_net_open(host: Int, port: Int, listen: Bool, until: Int) -> Int {
 fn rt_net_accept(fd: Int, until: Int) -> Int {
   let ready = rt_net_ready(fd, false, until)
   if ready != 0 { ready } else {
-    let raw = rt_sock(rt_ptr("accept"), fd, 0, 0, 0, 0)
+    let raw = if rt_on("linux") { rt_sock(rt_ptr("accept4"), fd, 0, 0, 526336, 0) } else { rt_sock(rt_ptr("accept"), fd, 0, 0, 0, 0) }
     let client = if rt_on("windows") { raw } else { rt_win(raw) }
     if client == -1 || client == 4294967295 { -1 } else if rt_net_setup(client) { client } else { rt_net_close(client); -1 }
   }
@@ -167,9 +173,12 @@ fn rt_ssl_step(p: Int, at: Int, n: Int, writing: Bool) -> Int {
   if rt_now() / 1000000 >= until { -2 } else {
     let _ = rt_ssl(rt_ptr("ERR_clear_error"), 0, 0, 0, 0)
     let name = if at == 0 { rt_ptr("SSL_connect") } else if writing { rt_ptr("SSL_write") } else { rt_ptr("SSL_read") }
+    // OpenSSL writes through libc, which can raise SIGPIPE even during a read or handshake.
+    let old = rt_sock(rt_ptr("signal"), 13, 1, 0, 0, 0)
     let result = rt_win(rt_ssl(name, ssl, at, n, 0))
+    let error = if result > 0 && result < 2147483648 { 0 } else { rt_win(rt_ssl(rt_ptr("SSL_get_error"), ssl, result, 0, 0)) }
+    let _ = rt_sock(rt_ptr("signal"), 13, old, 0, 0, 0)
     if result > 0 && result < 2147483648 { result } else {
-      let error = rt_win(rt_ssl(rt_ptr("SSL_get_error"), ssl, result, 0, 0))
       if error == 2 || error == 3 {
         let ready = rt_net_ready(rt_load(p + 16), error == 3, until)
         if ready == 0 { rt_ssl_step(p, at, n, writing) } else { ready }
@@ -246,7 +255,7 @@ fn rt_net_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
 }
 
 fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, out: Int) -> Int {
-  let until = rt_now() / 1000000 + limit
+  let until = if op <= 3 { rt_now() / 1000000 + limit } else { 0 }
   if op <= 2 {
     let apple = if rt_on("macos") { op == 1 } else { false }
     if !rt_net_start() { -1 } else { rt_net_register(if apple { id } else { rt_net_open(host, id, op == 2, until) }, op, host, until) }
@@ -257,6 +266,13 @@ fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, out: Int) -> In
       rt_store(slot, rt_load(p))
       rt_net_drop(p)
       0
+    } else if op == 7 && rt_load(p + 24) == 2 {
+      let addr = rt_alloc(136)
+      rt_store(addr + 128, 128)
+      let ok = rt_win(rt_sock(rt_ptr("getsockname"), rt_load(p + 16), addr, addr + 128, 0, 0)) == 0
+      let port = if ok { 256 * rt_load_byte(addr + 2) + rt_load_byte(addr + 3) } else { -1 }
+      rt_give_back(addr, 136)
+      port
     } else if rt_load(p + 24) == 2 {
       if op == 3 { rt_net_register(rt_net_accept(rt_load(p + 16), until), 0, 0, rt_now() / 1000000 + limit) } else { -6 }
     } else if op == 4 { rt_net_move(p, out + 40, 16384, false) } else if op == 5 {

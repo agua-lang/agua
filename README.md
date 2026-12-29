@@ -67,8 +67,8 @@ agua test examples/bank.agua
 
 Agua offers ten build targets without a separate C compiler, linker or SDK, and signs executables for macOS.
 The Windows x64 download builds for both x64 and ARM64 Windows. Only
-`--target wasm --optimize` needs another tool, `wasm-opt` from Binaryen. Registry commands use `curl`, included in
-current versions of Windows. On Windows, `parallel for` runs one iteration at a time.
+`--target wasm --optimize` needs another tool, `wasm-opt` from Binaryen. The compiler and [networked programs](docs/language.md#native-networking)
+on Linux need glibc 2.34 or newer, and OpenSSL 3 for HTTPS. On Windows, `parallel for` runs one iteration at a time.
 
 To build Agua itself, see [below](#work-on-the-compiler).
 

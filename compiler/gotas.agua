@@ -47,7 +47,7 @@ fn read_grant(line: Str) -> Grant fails Str {
   let rest = for i in end + 1..words.len() with rest = "" { rest ++ words[i] }
   let allowed = if rest == "" { [] } else { rest.split(",") }
   for n in allowed {
-    let known = host_services() ++ worker_services()
+    let known = grantable_services()
     if !known.contains(n) { fail "there is no service `${n}`; a gota can need ${known.join(", ")}" }
   }
   Grant { name, folder: if released { "gotas/${name}" } else { without_slash(words[1]) }, release: if released { "${words[1]} ${words[2]}" } else { "" }, allowed }
@@ -181,7 +181,7 @@ fn check_lock(program: Str, s: Source, every: Bool) needs Files fails Str {
 fn lines_have(lines: List<Str>, start: Str) -> Bool { for l in lines with found = false { found || l.starts_with(start) } }
 
 // Writes down the gotas as they are now, and brings those from the registry.
-fn lock(path: Str) -> Int needs Clock, Console, Files, Process fails Str {
+fn lock(path: Str) -> Int needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
   let program = without_slash(path)
   let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
   let grants = grants_of(program, names)?

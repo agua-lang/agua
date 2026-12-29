@@ -1,0 +1,3 @@
+<p>Use <code>net::send</code> to fetch a URL with a timeout and a limit on the number of bytes you accept. HTTPS checks the server’s certificate and name. A redirect comes back as a reply, so you decide whether to send another request.</p>
+<p>On Linux, macOS and Windows, <code>net::Tcp.listen</code> and <code>net::serve_one</code> let a program answer HTTP/1.1 requests. Each connection carries one request. Servers do not yet accept TLS connections.</p>
+<p>The registry client uses the same code. It no longer starts curl or writes pipeline tokens to temporary files. On Linux the compiler and programs using <code>net</code> need glibc 2.34 or newer, and HTTPS needs OpenSSL 3.</p>

@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "native-http", title: "Make HTTPS requests and serve HTTP", date: "2026-12-30", version: "0.18.0",
+      summary: "Native programs can send HTTP requests, listen on TCP sockets and serve HTTP/1.1. Registry commands no longer run curl.",
+      body: embed "changelog/native-http.html",
+    },
+    Update {
       slug: "time", title: "Measure elapsed time and read timestamps", date: "2026-12-30", version: "0.17.0",
       summary: "Measure elapsed time, read and write RFC 3339 timestamps, and check whether a local time occurs twice or not at all.",
       body: embed "changelog/time.html",

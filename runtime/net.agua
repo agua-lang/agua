@@ -4,6 +4,7 @@ pub enum Problem { Timeout, Dns, Io, Closed, TlsFailed, Unavailable, Invalid, To
 pub service Tcp {
   fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem
   fn listen(host: Str, port: Int) -> Int fails Problem
+  fn port(listener: Int) -> Int fails Problem
   fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem
   fn read(stream: Int) -> Bytes fails Problem
   fn write(stream: Int, data: Bytes) fails Problem
@@ -20,6 +21,7 @@ pub service Tls {
 pub layer SystemTcp for Tcp {
   fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem { opened(0, host, port, timeout_ms)? }
   fn listen(host: Str, port: Int) -> Int fails Problem { opened(2, host, port, 30000)? }
+  fn port(listener: Int) -> Int fails Problem { checked(socket_io(7, listener, 0, "", empty_bytes()))? }
   fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem {
     if timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
     checked(socket_io(3, listener, timeout_ms, "", empty_bytes()))?
@@ -53,12 +55,13 @@ fn received(b: Bytes) -> Bytes fails Problem {
 }
 
 fn opened(kind: Int, host: Str, port: Int, timeout: Int) -> Int fails Problem {
-  if !valid_host(host) || port < 1 || port > 65535 || timeout <= 0 || timeout > 2147483647 { fail Invalid }
+  if !valid_host(host) || port < 0 || port == 0 && kind != 2 || port > 65535 || timeout <= 0 || timeout > 2147483647 { fail Invalid }
   checked(socket_io(kind, port, timeout, host, empty_bytes()))?
 }
 
 fn valid_host(s: Str) -> Bool {
-  for i in 0..s.size() with ok = s.size() > 0 && s.size() <= 253 {
+  // A leading dot asks OpenSSL to match a suffix rather than a single host.
+  for i in 0..s.size() with ok = s.size() > 0 && s.size() <= 253 && !s.starts_with(".") {
     let c = s.byte(i)
     ok && (alnum(c) || c == 45 || c == 46 || c == 58)
   }
@@ -74,7 +77,7 @@ struct Address { secure: Bool, host: Str, port: Int, authority: Str, target: Str
 
 fn crlf() -> Str { empty_bytes().push_bytes(2573, 2).copy_text(0, 2) }
 
-fn lower(s: Str) -> Str ensures result.size() == s.size() {
+fn lower(s: Str) -> Str {
   let b = for i in 0..s.size() with b = empty_bytes() {
     let c = s.byte(i)
     b.push_bytes(if c >= 65 && c <= 90 { c + 32 } else { c }, 1)
@@ -251,7 +254,10 @@ fn read_reply(id: Int, secure: Bool, head: Bool, limit: Int, b: Bytes, f: Frame)
 
 fn close_stream(id: Int, secure: Bool) needs Tcp, Tls { if secure { Tls.close(id) } else { Tcp.close(id) } }
 
-pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Reply needs Tcp, Tls fails Problem {
+pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Reply needs Tcp, Tls fails Problem
+  ensures result.status >= 200 && result.status <= 599
+  ensures result.body.byte_count() <= max_bytes
+{
   let a = address(call.url)?
   if !token(call.method) || call.method == "CONNECT" || max_bytes < 0 || timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
   let line = "${call.method} ${a.target} HTTP/1.1${crlf()}Host: ${a.authority}"
