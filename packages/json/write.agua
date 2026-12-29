@@ -1,0 +1,71 @@
+// Compact JSON for a JSON document, not for embedding in HTML. A caller can construct
+// Number with any text, so check it with the reader's grammar before copying it.
+pub fn write(value: Json) -> Str fails Str
+  ensures result.size() > 0
+{
+  let out = written(value, 0, empty_bytes())?
+  out.copy_text(0, out.byte_count())
+}
+
+fn written(value: Json, depth: Int, out: Bytes) -> Bytes fails Str {
+  if depth > deepest() { fail "nested more than ${deepest()} deep" }
+  match value {
+    Nothing => out.push_text("null")
+    Truth(b) => out.push_text(if b { "true" } else { "false" })
+    Number(n) => {
+      if n == "" || number_end(n, 0) != n.size() { fail "invalid JSON number" }
+      out.push_text(n)
+    }
+    Text(s) => quoted(s, 0, out.push_bytes(34, 1))?
+    Items(xs) => {
+      let body = for i in 0..xs.len() with b = out.push_bytes(91, 1) {
+        written(xs[i], depth + 1, if i == 0 { b } else { b.push_bytes(44, 1) })?
+      }
+      body.push_bytes(93, 1)
+    }
+    Fields(fields) => {
+      let names = fields.keys()
+      let body = for i in 0..names.len() with b = out.push_bytes(123, 1) {
+        let name = names[i]
+        let start = if i == 0 { b } else { b.push_bytes(44, 1) }
+        let key = quoted(name, 0, start.push_bytes(34, 1))?
+        written(fields.lookup(name).or(Nothing), depth + 1, key.push_bytes(58, 1))?
+      }
+      body.push_bytes(125, 1)
+    }
+  }
+}
+
+fn quoted(text: Str, start: Int, before: Bytes) -> Bytes fails Str {
+  let at = plain_end(text, start)?
+  let out = before.push_text(text.slice(start, at))
+  if at == text.size() { out.push_bytes(34, 1) } else {
+    let c = text.byte(at)
+    let escaped = if c == 34 || c == 92 { out.push_bytes(92, 1).push_bytes(c, 1) } else {
+      let hex = "0123456789abcdef"
+      out.push_text("\\u00").push_bytes(hex.byte(c / 16), 1).push_bytes(hex.byte(c % 16), 1)
+    }
+    quoted(text, at + 1, escaped)?
+  }
+}
+
+test "keys and values escape controls and preserve number digits" {
+  let value = Fields(map().put("\"\\\n", Items([Number("-2.30e+45"), Text("💧\t"), Truth(false), Nothing])))
+  let text = write(value)?
+  assert text == "{\"\\\"\\\\\\u000a\":[-2.30e+45,\"💧\\u0009\",false,null]}"
+  assert parse(text)? == value
+}
+
+test "a number cannot inject another value" {
+  for n in ["", "01", "1e-", "NaN", "0,1", "0,\"admin\":true"] {
+    let text = write(Number(n)) catch { _ => "rejected" }
+    assert text == "rejected"
+  }
+}
+
+test "the writer stops at the reader's depth limit" {
+  let value = for _ in 0..64 with v = Nothing { Items([v]) }
+  assert parse(write(value)?)? == value
+  let text = write(Items([value])) catch { _ => "rejected" }
+  assert text == "rejected"
+}
