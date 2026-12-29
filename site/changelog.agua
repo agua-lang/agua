@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "subprocess", title: "Capture output and pipe commands together", date: "2026-12-29", version: "0.17.0",
+      summary: "Send bytes to a program, choose its working directory and collect stdout and stderr separately. Cancel a pipeline while it runs.",
+      body: embed "changelog/subprocess.html",
+    },
+    Update {
       slug: "scan-ascii", title: "Scan text up to a delimiter", date: "2026-12-29", version: "0.16.0",
       summary: "Skip printable ASCII up to a byte you choose, a control byte or the start of a non-ASCII character.",
       body: embed "changelog/scan-ascii.html",

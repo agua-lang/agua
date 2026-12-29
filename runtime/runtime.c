@@ -4,6 +4,8 @@
 // they cannot form cycles and reference counting frees all of them. An object with one owner may be edited in place.
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -812,29 +814,62 @@ static P host_Process_variable(P name, Type *t, Type *e) {
   return v ? some(t, (I)mkstr(v, strlen(v))) : mkdata(t, 0);
 }
 
+static bool command_ok(P command) {
+  if (!L(command)->len || !S(L(command)->v[0])->len) return false;
+  for (I i = 0; i < L(command)->len; i++) {
+    Str *arg = S(L(command)->v[i]);
+    if (memchr(arg->b, 0, arg->len)) return false;
+  }
+  return true;
+}
 // The number of the new process, or less than 0.
-static pid_t launch(P command) {
+static pid_t launch(P command, int *streams, const char *folder) {
   I n = L(command)->len;
-  char *argv[n + 1];
+  char **argv = alloc((n + 1) * sizeof *argv);
   for (I i = 0; i < n; i++) argv[i] = S(L(command)->v[i])->b;
   argv[n] = 0;
   fflush(stdout);
-  pid_t pid = n ? fork() : -1;
+  pid_t pid = fork();
   if (!pid) {
-    execvp(argv[0], argv);
+    if (folder && chdir(folder)) _exit(127);
+    if (streams) for (int i = 0; i < 3; i++) if (dup2(streams[i], i) < 0) _exit(127);
+    // execvp runs unrecognized files through sh. Search PATH with execv, like the native runtime.
+    if (strchr(argv[0], '/')) {
+      execv(argv[0], argv);
+    } else {
+      const char *path = getenv("PATH");
+      if (!path) path = "/usr/bin:/bin";
+      size_t name = strlen(argv[0]);
+      char *file = alloc(strlen(path) + name + 3);
+      for (;;) {
+        size_t len = strcspn(path, ":");
+        memcpy(file, len ? path : ".", len ? len : 1);
+        size_t end = len ? len : 1;
+        file[end] = '/';
+        memcpy(file + end + 1, argv[0], name + 1);
+        execv(file, argv);
+        if (!path[len]) break;
+        path += len + 1;
+      }
+    }
     _exit(127);
   }
-  rel(command);
+  free(argv);
   return pid;
 }
-static I host_Process_run(P command, Type *t, Type *e) {
+static I wait_child(pid_t pid) {
   int status = 127 << 8;
-  pid_t pid = launch(command);
   if (pid > 0) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
   return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }
+static I host_Process_run(P command, Type *t, Type *e) {
+  pid_t pid = command_ok(command) ? launch(command, NULL, NULL) : -1;
+  rel(command);
+  return wait_child(pid);
+}
 static I host_Process_start(P command, Type *t, Type *e) {
-  pid_t pid = launch(command);
+  pid_t pid = command_ok(command) ? launch(command, NULL, NULL) : -1;
+  rel(command);
   if (pid < 0) { fflush(stdout); fputs("cannot start another program\n", stderr); exit(102); }
   return pid;
 }
@@ -848,6 +883,135 @@ static P host_Process_ended(I id, Type *t, Type *e) {
   return some(t, info.si_code == CLD_EXITED ? info.si_status & 255 : 128 + (info.si_status & 255));
 }
 static I host_Process_is_running(I id, Type *t, Type *e) { return id > 0 && !kill((pid_t)id, 0); }
+
+typedef struct Job {
+  struct Job *next;
+  I id, n, sent;
+  P data[3];
+  struct pollfd streams[3];
+  pid_t children[];
+} Job;
+static Job *jobs;
+static I last_job;
+static Job **find_job(I id) {
+  Job **at = &jobs;
+  while (*at && (*at)->id != id) at = &(*at)->next;
+  return at;
+}
+static void free_job(Job **at) {
+  Job *j = *at;
+  *at = j->next;
+  for (int i = 0; i < 3; i++) {
+    if (j->streams[i].fd >= 0) close(j->streams[i].fd);
+    rel(j->data[i]);
+  }
+  free(j);
+}
+static I host_Subprocess_cancel(I id, Type *t, Type *e) {
+  Job **at = find_job(id), *j = *at;
+  if (!j) return 0;
+  for (I i = 0; i < j->n; i++) kill(j->children[i], SIGKILL);
+  for (I i = 0; i < j->n; i++) wait_child(j->children[i]);
+  free_job(at);
+  return 1;
+}
+static bool make_pipe(int *reader, int *writer) {
+  int fd[2];
+  if (pipe(fd)) return false;
+  if (fd[0] < 3 || fd[1] < 3 || fcntl(fd[0], F_SETFD, FD_CLOEXEC) || fcntl(fd[1], F_SETFD, FD_CLOEXEC)) {
+    close(fd[0]); close(fd[1]); return false;
+  }
+  *reader = fd[0]; *writer = fd[1];
+  return true;
+}
+static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
+  I n = L(commands)->len;
+  Str *folder = D(dir)->tag ? S(D(dir)->f[0]) : NULL;
+  bool valid = n && (!folder || (folder->len && !memchr(folder->b, 0, folder->len)));
+  for (I i = 0; i < n; i++) valid = valid && command_ok((P)L(commands)->v[i]);
+  if (!valid) {
+    rel(commands); rel(input); rel(dir);
+    return (R){1, (I)mkdata(e, 0)};
+  }
+  Job *j = alloc(sizeof *j + n * sizeof(pid_t));
+  *j = (Job){jobs, ++last_job, 0, 0, {input, rt_empty_bytes(NULL), rt_empty_bytes(NULL)},
+             {{-1, POLLOUT}, {-1, POLLIN}, {-1, POLLIN}}};
+  jobs = j;
+  int child[3] = {-1, -1, -1}, next = -1;
+  struct sigaction action;
+  bool ok = !sigaction(SIGCHLD, NULL, &action) && action.sa_handler != SIG_IGN && !(action.sa_flags & SA_NOCLDWAIT)
+    && make_pipe(&child[0], &j->streams[0].fd) && make_pipe(&j->streams[2].fd, &child[2]);
+  for (I i = 0; ok && i < n; i++) {
+    ok = make_pipe(i + 1 == n ? &j->streams[1].fd : &next, &child[1]);
+    if (!ok) break;
+    pid_t pid = launch((P)L(commands)->v[i], child, folder ? folder->b : NULL);
+    close(child[0]); close(child[1]);
+    child[0] = next; next = child[1] = -1;
+    if (pid > 0) j->children[j->n++] = pid; else ok = false;
+  }
+  for (int i = 0; i < 3; i++) {
+    if (child[i] >= 0) close(child[i]);
+    if (ok && fcntl(j->streams[i].fd, F_SETFL, O_NONBLOCK)) ok = false;
+  }
+  rel(commands); rel(dir);
+  if (!ok) {
+    host_Subprocess_cancel(j->id, NULL, NULL);
+    return (R){1, (I)mkdata(e, 1)};
+  }
+  if (!S(input)->len) { close(j->streams[0].fd); j->streams[0].fd = -1; }
+  return (R){0, j->id};
+}
+static bool transfer(Job *j, int i) {
+  int fd = j->streams[i].fd;
+  P b = j->data[i];
+  ssize_t n;
+  if (i == 0) {
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, old;
+    sigemptyset(&ignore.sa_mask);
+    if (sigaction(SIGPIPE, &ignore, &old)) return false;
+    I left = S(b)->len - j->sent;
+    n = write(fd, S(b)->b + j->sent, left > 65536 ? 65536 : left);
+    int error = errno;
+    sigaction(SIGPIPE, &old, NULL);
+    errno = error;
+    if (n < 0 && errno == EPIPE) n = 0;
+    if (n > 0 && (j->sent += n) == S(b)->len) n = 0;
+  } else {
+    b = j->data[i] = bytes_room(b, 4096);
+    I room = S(b)->cap - S(b)->len;
+    n = read(fd, S(b)->b + S(b)->len, room > 65536 ? 65536 : room);
+    if (n > 0) S(b)->len += n;
+  }
+  if (!n) { close(fd); j->streams[i].fd = -1; }
+  return n >= 0 || errno == EINTR || errno == EAGAIN;
+}
+static R host_Subprocess_collect(I id, I wait, Type *t, Type *e) {
+  Job **at = find_job(id), *j = *at;
+  if (!j) return (R){1, (I)mkdata(e, 3)};
+  while (j->streams[0].fd >= 0 || j->streams[1].fd >= 0 || j->streams[2].fd >= 0) {
+    int ready = poll(j->streams, 3, wait ? -1 : 0);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready < 0) goto failed;
+    for (int i = 0; i < 3; i++) if (j->streams[i].revents && !transfer(j, i)) goto failed;
+    if (!wait) return (R){0, (I)mkdata(t, 0)};
+  }
+  if (!wait) for (I i = 0; i < j->n; i++) {
+    siginfo_t info = {0};
+    if (waitid(P_PID, j->children[i], &info, WEXITED | WNOHANG | WNOWAIT) && errno != EINTR) goto failed;
+    if (!info.si_pid) return (R){0, (I)mkdata(t, 0)};
+  }
+  Type *output = t->vars[1].types[0];
+  P result = mkdata(output, 0), statuses = mklist(output->vars[0].types[0], j->n, j->n);
+  for (I i = 0; i < j->n; i++) L(statuses)->v[i] = wait_child(j->children[i]);
+  D(result)->f[0] = (I)statuses;
+  D(result)->f[1] = (I)keep(j->data[1]);
+  D(result)->f[2] = (I)keep(j->data[2]);
+  free_job(at);
+  return (R){0, (I)some(t, (I)result)};
+failed:
+  host_Subprocess_cancel(id, NULL, NULL);
+  return (R){1, (I)mkdata(e, 2)};
+}
 static P host_Process_platform(Type *t, Type *e) {
 #if defined(__APPLE__) && TARGET_OS_SIMULATOR
   const char *p = "ios-sim-arm64";

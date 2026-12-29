@@ -55,6 +55,18 @@ service Process {
   fn temp_dir() -> Str
 }
 
+struct SubprocessOutput { statuses: List<Int>, stdout: Bytes, stderr: Bytes }
+enum SubprocessError { InvalidCommand, CannotStart, PipeError, UnknownJob }
+
+service Subprocess {
+  // Connect consecutive commands with pipes. The number belongs to this service, not the operating system.
+  fn start(commands: List<List<Str>>, input: Bytes, folder: Option<Str>) -> Int fails SubprocessError
+  // Pump all three streams. With wait=false, return None when more work remains.
+  fn collect(job: Int, wait: Bool) -> Option<SubprocessOutput> fails SubprocessError
+  // Stop the stages, discard their output and release the job.
+  fn cancel(job: Int) -> Bool
+}
+
 // The edits that `agua dev` loads into this program while it runs.
 service Edits {
   // How many were loaded so far. Always 0 without `agua dev`.

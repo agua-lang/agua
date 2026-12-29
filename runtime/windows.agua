@@ -409,8 +409,42 @@ fn rt_child(at: Int, id: Int) -> Int {
   if child == 0 { 0 } else if rt_load(child) == id { at } else { rt_child(child + 16, id) }
 }
 
+fn rt_windows_pipe(reader: Int, writer: Int) -> Bool {
+  rt_win(rt_library("CreatePipe", reader, writer, 0, 65536, 0, 0)) != 0
+}
+fn rt_windows_nowait(f: Int) -> Bool {
+  let mode = rt_alloc(8)
+  rt_store(mode, 1)
+  let ok = rt_win(rt_library("SetNamedPipeHandleState", f, mode, 0, 0, 0, 0))
+  rt_give_back(mode, 8)
+  ok != 0
+}
+fn rt_windows_feed(f: Int, at: Int, n: Int) -> Int {
+  let sent = rt_windows_1(f, at, n)
+  if sent == -1109 || sent == -1232 || sent == -1233 { -32 } else { sent }
+}
+fn rt_windows_stop(id: Int) {
+  let at = rt_child(rt_children(), id)
+  if at != 0 {
+    let h = rt_load(rt_load(at) + 8)
+    if h != 0 { let _ = rt_library("TerminateProcess", h, 137, 0, 0, 0, 0) }
+  }
+}
+// CreateProcess may silently pass a batch file to cmd. Never let it interpret the arguments.
+fn rt_batch(at: Int, n: Int) -> Bool {
+  if n < 4 { false } else {
+    let end = at + n
+    let last = rt_load_byte(end - 1)
+    if last == 32 || last == 46 { rt_batch(at, n - 1) } else {
+      let a = bit_or(rt_load_byte(end - 3), 32)
+      let b = bit_or(rt_load_byte(end - 2), 32)
+      let c = bit_or(last, 32)
+      rt_load_byte(end - 4) == 46 && ((a == 98 && b == 97 && c == 116) || (a == 99 && b == 109 && c == 100))
+    }
+  }
+}
 // Starts a program, and returns its number.
-fn rt_windows_launch(command: Int) -> Int {
+fn rt_windows_launch(command: Int, streams: Int, folder: Int) -> Int {
   let name = rt_load(command + 32)
   let n = rt_size(name)
   let line = for i in 0..rt_load(command + 16) with line = rt_ptr("") {
@@ -418,26 +452,31 @@ fn rt_windows_launch(command: Int) -> Int {
     rt_quoted(spaced, rt_at(rt_load(command + 32 + i * 8)))
   }
   let wide = rt_wide_text(rt_at(line), rt_size(line))
-  let has_folder = rt_line_byte(rt_at(name), 0, n, 47) < n
+  let has_folder = rt_line_byte(rt_at(name), 0, n, 47) < n || rt_line_byte(rt_at(name), 0, n, 92) < n
   let path = if has_folder { rt_wide_path(rt_at(name)) } else { 0 }
+  let dir = if folder == 0 { 0 } else { rt_wide_path(rt_at(folder)) }
   // STARTUPINFOW with the standard input and outputs, then PROCESS_INFORMATION
   let info = rt_alloc(128)
   for i in 0..16 { rt_store(info + i * 8, 0) }
   rt_store(info, 104)
   rt_store(info + 56, rt_shl(256, 32))
-  for f in 0..3 {
-    let h = rt_handle(f)
-    let _ = rt_library("SetHandleInformation", h, 1, 1, 0, 0, 0)
+  let ready = for f in 0..3 with ok = true {
+    let h = if streams == 0 { rt_handle(f) } else { rt_load(streams + f * 8) }
+    let set = rt_win(rt_library("SetHandleInformation", h, 1, 1, 0, 0, 0))
     rt_store(info + 80 + f * 8, h)
+    ok && (streams == 0 || set != 0)
   }
   let args = rt_alloc(80)
   for i in 0..10 { rt_store(args + i * 8, 0) }
   rt_store(args, if path == 0 { 0 } else { path + 32 })
   rt_store(args + 8, wide + 32)
   rt_store(args + 32, 1)
+  if dir != 0 { rt_store(args + 56, dir + 32) }
   rt_store(args + 64, info)
   rt_store(args + 72, info + 104)
-  let ok = rt_win(rt_library_long("CreateProcessW", args))
+  let ok = if !ready || rt_batch(rt_at(name), n) || rt_line_byte(rt_at(name), 0, n, 34) < n { 0 } else { rt_win(rt_library_long("CreateProcessW", args)) }
+  if dir != 0 { rt_rel(dir) }
+  if path != 0 { rt_rel(path) }
   let child = rt_alloc(24)
   // Windows only gives out multiples of 4, so nothing else has the number of a program that did not start.
   let id = if ok == 0 { rt_win(child) + 1 } else { rt_win(rt_load(info + 120)) }

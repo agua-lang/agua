@@ -13,7 +13,8 @@
 // Globals, in words: 0 stack limit, 1 first stack pointer, 2 and 3 free memory, 4 dying objects, 5 busy freeing,
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
-// and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408.. two short texts for `rt_at`.
+// and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
+// 17409 jobs and 17411 last job number.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -1646,13 +1647,11 @@ fn host_Process_variable(name: Int, t: Int) -> Int {
 
 fn host_Process_run(command: Int) -> Int {
   let child = rt_launch(command)
-  if child < 0 {
-    127
-  } else {
-    let status = rt_wait(child)
-    let signal = bit_and(status, 127)
-    if signal == 0 { bit_and(rt_shr(status, 8), 255) } else { 128 + signal }
-  }
+  if child < 0 { 127 } else { rt_exit_status(rt_wait(child)) }
+}
+fn rt_exit_status(status: Int) -> Int {
+  let signal = bit_and(status, 127)
+  if signal == 0 { bit_and(rt_shr(status, 8), 255) } else { 128 + signal }
 }
 fn host_Process_start(command: Int) -> Int {
   let child = rt_launch(command)
@@ -1675,22 +1674,27 @@ fn host_Process_is_running(id: Int) -> Bool { id > 0 && rt_syscall(62, id, 0, 0,
 
 // The number of the new process, or less than 0.
 fn rt_launch(command: Int) -> Int {
-  let n = rt_load(command + 16)
   rt_flush()
-  if rt_on("wasm") {
-    rt_rel(command)
-    -1
-  } else if rt_on("windows") {
-    let child = if n == 0 { -1 } else { rt_windows_launch(command) }
-    rt_rel(command)
-    child
+  let child = if rt_command_ok(command) { rt_spawn(command, 0, 0) } else { -1 }
+  rt_rel(command)
+  child
+}
+fn rt_command_ok(command: Int) -> Bool {
+  let n = rt_load(command + 16)
+  n > 0 && rt_size(rt_load(command + 32)) > 0 && (for i in 0..n with ok = true {
+    let arg = rt_load(command + 32 + i * 8)
+    ok && rt_c_size(rt_at(arg), 0) == rt_size(arg)
+  })
+}
+fn rt_spawn(command: Int, streams: Int, folder: Int) -> Int {
+  if rt_on("wasm") { -1 } else if rt_on("windows") {
+    rt_windows_launch(command, streams, folder)
   } else {
-    let child = rt_copy_and_start(command, n)
-    rt_rel(command)
-    child
+    rt_copy_and_start(command, streams, folder)
   }
 }
-fn rt_copy_and_start(command: Int, n: Int) -> Int {
+fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
+  let n = rt_load(command + 16)
   // The arguments, 0, and then a word for each of them that is a short text.
   let argv = rt_alloc(n * 16 + 8)
   for i in 0..n {
@@ -1700,39 +1704,253 @@ fn rt_copy_and_start(command: Int, n: Int) -> Int {
     rt_store(argv + i * 8, if rt_is_short(arg) { own } else { arg + 32 })
   }
   rt_store(argv + n * 8, 0)
+  let name = rt_load(command + 32)
+  let size = rt_size(name)
+  let search = rt_line_byte(rt_load(argv), 0, size, 47) == size
+  let env = if search { rt_variable(rt_environment(), rt_ptr("PATH=")) } else { 0 }
+  let path = if env == 0 { rt_at(rt_ptr("/usr/bin:/bin")) } else { env }
+  let len = if search { rt_c_size(path, 0) } else { 0 }
+  let file = if search { rt_alloc(len + size + 3) } else { 0 }
   // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
-  let child = if n == 0 { -1 } else { rt_syscall(56, 16657, 0, 0, 0, 0, 0) }
-  if child == 0 { rt_start(rt_load(command + 32), argv) }
+  let child = rt_syscall(56, 16657, 0, 0, 0, 0, 0)
+  if child == 0 {
+    if streams != 0 {
+      for i in 0..3 {
+        if rt_syscall(292, rt_load(streams + i * 8), i, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
+      }
+    }
+    if folder != 0 && rt_syscall(80, rt_at(folder), 0, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
+    if search { rt_search(file, argv, size, path, len) } else {
+      let _ = rt_syscall(59, rt_load(argv), argv, rt_environment(), 0, 0, 0)
+    }
+    let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
+  }
+  if search { rt_give_back(file, len + size + 3) }
   rt_give_back(argv, n * 16 + 8)
   child
 }
 fn rt_wait(child: Int) -> Int {
   rt_store(rt_global(123), 0)
-  if rt_syscall(61, child, rt_global(123), 0, 0, 0, 0) == -4 { rt_wait(child) } else { rt_load(rt_global(123)) }
-}
-fn rt_start(name: Int, argv: Int) {
-  let n = rt_size(name)
-  if rt_line_byte(rt_at(name), 0, n, 47) < n {
-    let _ = rt_syscall(59, rt_at(name), argv, rt_environment(), 0, 0, 0)
-  } else {
-    let path = rt_variable(rt_environment(), rt_ptr("PATH="))
-    rt_search(name, argv, if path == 0 { rt_at(rt_ptr("/usr/bin:/bin")) } else { path })
-  }
-  let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
+  let waited = rt_syscall(61, child, rt_global(123), 0, 0, 0, 0)
+  if waited == -4 { rt_wait(child) } else if waited < 0 { 127 * 256 } else { rt_load(rt_global(123)) }
 }
 fn rt_line_byte(at: Int, i: Int, n: Int, c: Int) -> Int {
   if i == n || rt_load_byte(at + i) == c { i } else { rt_line_byte(at, i + 1, n, c) }
 }
-fn rt_search(name: Int, argv: Int, path: Int) {
-  let size = rt_c_size(path, 0)
+fn rt_search(file: Int, argv: Int, name_size: Int, path: Int, size: Int) {
   let n = rt_line_byte(path, 0, size, 58)
-  let file = rt_say(rt_say(rt_text(path, n), if n == 0 { rt_ptr(".") } else { rt_ptr("") }), rt_ptr("/"))
-  let _ = rt_syscall(59, rt_at(rt_say(file, name)), argv, rt_environment(), 0, 0, 0)
-  if n < size { rt_search(name, argv, path + n + 1) }
+  if n == 0 { rt_store_byte(file, 46) } else { rt_copy(file, path, n) }
+  let slash = file + (if n == 0 { 1 } else { n })
+  rt_store_byte(slash, 47)
+  rt_copy(slash + 1, rt_load(argv), name_size + 1)
+  let _ = rt_syscall(59, file, argv, rt_environment(), 0, 0, 0)
+  if n < size { rt_search(file, argv, name_size, path + n + 1, size - n - 1) }
 }
 
 fn host_Process_exit(code: Int) { rt_exit(code) }
 fn host_Process_platform() -> Int { rt_platform() }
+
+// A job owns its children until collection or cancellation. In bytes: next, number, stage count,
+// input, sent, stdout, stderr, three parent ends, three child ends, next reader, then the child numbers.
+fn rt_job(at: Int, id: Int) -> Int {
+  let j = rt_load(at)
+  if j == 0 { 0 } else if rt_load(j + 8) == id { at } else { rt_job(j, id) }
+}
+fn rt_shut(at: Int) {
+  if rt_load(at) != -1 { rt_close(rt_load(at)) }
+  rt_store(at, -1)
+}
+fn rt_pipe(reader: Int, writer: Int) -> Bool {
+  if rt_on("windows") { rt_windows_pipe(reader, writer) } else {
+    let pair = rt_alloc(8)
+    let ok = rt_syscall(293, pair, 524288, 0, 0, 0, 0) == 0
+    if ok {
+      rt_store(reader, bit_and(rt_load(pair), 4294967295))
+      rt_store(writer, rt_shr(rt_load(pair), 32))
+    }
+    rt_give_back(pair, 8)
+    ok && rt_load(reader) > 2 && rt_load(writer) > 2
+  }
+}
+fn rt_nonblocking(f: Int) -> Bool {
+  if rt_on("windows") { rt_windows_nowait(f) } else { rt_syscall(72, f, 4, 2048, 0, 0, 0) == 0 }
+}
+fn rt_pipeline(j: Int, commands: Int, folder: Int) -> Bool {
+  let n = rt_load(j + 16)
+  // An inherited SIG_IGN for SIGCHLD lets the OS recycle a child number before we collect or cancel it.
+  let owned = if rt_on("windows") { true } else {
+    let action = rt_alloc(32)
+    let ok = rt_syscall(13, 17, 0, action, 8, 0, 0) == 0 && rt_load(action) != 1
+    rt_give_back(action, 32)
+    ok
+  }
+  let ready = owned && rt_pipe(j + 80, j + 56) && rt_pipe(j + 72, j + 96) && rt_nonblocking(rt_load(j + 56)) && rt_nonblocking(rt_load(j + 72))
+  for i in 0..n with ok = ready {
+    let last = i + 1 == n
+    if ok && rt_pipe(if last { j + 64 } else { j + 104 }, j + 88) && (!last || rt_nonblocking(rt_load(j + 64))) {
+      let child = rt_spawn(rt_load(commands + 32 + i * 8), j + 80, folder)
+      rt_store(j + 112 + i * 8, child)
+      rt_shut(j + 80)
+      rt_shut(j + 88)
+      rt_store(j + 80, rt_load(j + 104))
+      rt_store(j + 104, -1)
+      child > 0
+    } else { false }
+  }
+}
+fn host_Subprocess_start(commands: Int, input: Int, dir: Int, _t: Int, e: Int) -> Int fails Int {
+  let n = rt_load(commands + 16)
+  let folder = if rt_load(dir + 16) == 0 { 0 } else { rt_load(dir + 24) }
+  let valid = n > 0 && (folder == 0 || (rt_size(folder) > 0 && rt_c_size(rt_at(folder), 0) == rt_size(folder))) &&
+    (for i in 0..n with ok = true { ok && rt_command_ok(rt_load(commands + 32 + i * 8)) })
+  if !valid {
+    rt_rel(commands)
+    rt_rel(dir)
+    rt_rel(input)
+    fail rt_load(e + 48)
+  }
+  let j = rt_alloc(112 + n * 8)
+  let id = rt_load(rt_global(17411)) + 1
+  rt_store(rt_global(17411), id)
+  rt_store(j, rt_load(rt_global(17409)))
+  rt_store(rt_global(17409), j)
+  rt_store(j + 8, id)
+  rt_store(j + 16, n)
+  rt_store(j + 24, input)
+  rt_store(j + 32, 0)
+  rt_store(j + 40, rt_empty_bytes(rt_load(input + 8)))
+  rt_store(j + 48, rt_empty_bytes(rt_load(input + 8)))
+  for i in 7..(14 + n) { rt_store(j + i * 8, -1) }
+  rt_flush()
+  let ok = if rt_on("wasm") { false } else { rt_pipeline(j, commands, folder) }
+  rt_rel(commands)
+  rt_rel(dir)
+  rt_shut(j + 96)
+  if !ok {
+    let _ = host_Subprocess_cancel(id)
+    fail rt_load(e + 80)
+  }
+  if rt_size(input) == 0 { rt_shut(j + 56) }
+  id
+}
+fn rt_free_job(at: Int) {
+  let j = rt_load(at)
+  rt_store(at, rt_load(j))
+  for i in 7..14 { rt_shut(j + i * 8) }
+  rt_rel(rt_load(j + 24))
+  rt_rel(rt_load(j + 40))
+  rt_rel(rt_load(j + 48))
+  rt_give_back(j, 112 + rt_load(j + 16) * 8)
+}
+fn host_Subprocess_cancel(id: Int) -> Bool {
+  let at = rt_job(rt_global(17409), id)
+  if at == 0 { false } else {
+    let j = rt_load(at)
+    let n = rt_load(j + 16)
+    for i in 0..n {
+      let child = rt_load(j + 112 + i * 8)
+      if child > 0 {
+        if rt_on("windows") { rt_windows_stop(child) } else { let _ = rt_syscall(62, child, 9, 0, 0, 0, 0) }
+      }
+    }
+    for i in 0..n {
+      let child = rt_load(j + 112 + i * 8)
+      if child > 0 { let _ = rt_wait(child) }
+    }
+    rt_free_job(at)
+    true
+  }
+}
+// Ignore SIGPIPE only during the write. A reader may finish before taking all the input.
+fn rt_feed(f: Int, at: Int, n: Int) -> Int {
+  if rt_on("windows") { rt_windows_feed(f, at, n) } else {
+    let action = rt_alloc(64)
+    rt_store(action, 1)
+    for i in 1..4 { rt_store(action + 8 * i, 0) }
+    let ok = rt_syscall(13, 13, action, action + 32, 8, 0, 0) == 0
+    let wrote = if ok { rt_syscall(1, f, at, n, 0, 0, 0) } else { -1 }
+    if ok { let _ = rt_syscall(13, 13, action + 32, 0, 8, 0, 0) }
+    rt_give_back(action, 64)
+    wrote
+  }
+}
+// One bounded turn per stream, even when a child never stops writing.
+fn rt_transfer(j: Int, i: Int) -> Int {
+  let slot = j + 56 + i * 8
+  let f = rt_load(slot)
+  if f == -1 { 0 } else if i == 0 {
+    let sent = rt_load(j + 32)
+    let b = rt_load(j + 24)
+    let n = rt_feed(f, b + 32 + sent, rt_least(65536, rt_size(b) - sent))
+    if n > 0 { rt_store(j + 32, sent + n) }
+    if n == -32 || sent + n == rt_size(b) { rt_shut(slot) }
+    if n == -32 { 1 } else { n }
+  } else {
+    let dest = j + 32 + i * 8
+    let b = rt_bytes_room(rt_load(dest), 4096)
+    rt_store(dest, b)
+    let len = rt_size(b)
+    let size = rt_least(65536, rt_load(b + 24) - len)
+    let n = rt_syscall(0, f, b + 32 + len, size, 0, 0, 0)
+    if n > 0 { rt_store(b + 16, len + n) }
+    if n == 0 { rt_shut(slot) }
+    if n == 0 { 1 } else { n }
+  }
+}
+fn rt_pump(j: Int, wait: Bool) -> Int {
+  if rt_load(j + 56) == -1 && rt_load(j + 64) == -1 && rt_load(j + 72) == -1 {
+    if wait { 1 } else {
+      let info = rt_alloc(128)
+      let done = for i in 0..rt_load(j + 16) with done = 1 {
+        rt_store(info + 16, 0)
+        let status = rt_syscall(247, 1, rt_load(j + 112 + i * 8), info, 16777221, 0, 0)
+        if done < 0 || (status < 0 && status != -4) { -1 } else if bit_and(rt_load(info + 16), 4294967295) == 0 { 0 } else { done }
+      }
+      rt_give_back(info, 128)
+      done
+    }
+  } else {
+    let polls = rt_alloc(24)
+    let ready = if rt_on("windows") { 0 } else if !wait { 0 } else {
+      for i in 0..3 {
+        rt_store(polls + i * 8, bit_or(bit_and(rt_load(j + 56 + i * 8), 4294967295), rt_shl(if i == 0 { 4 } else { 1 }, 32)))
+      }
+      rt_syscall(271, polls, 3, 0, 0, 8, 0)
+    }
+    let progress = for i in 0..3 with moved = if ready < 0 && ready != -4 { -1 } else { 0 } {
+      let n = if ready > 0 && rt_shr(rt_load(polls + i * 8), 48) == 0 { 0 } else { rt_transfer(j, i) }
+      if n == -4 || n == -11 || n == -35 || n == -1232 { moved } else if n < 0 { -1 } else { bit_or(moved, n) }
+    }
+    rt_give_back(polls, 24)
+    if progress < 0 { -1 } else if !wait { 0 } else {
+      if rt_on("windows") { if progress == 0 { host_Clock_pause(1) } } else {}
+      rt_pump(j, true)
+    }
+  }
+}
+fn host_Subprocess_collect(id: Int, wait: Bool, t: Int, e: Int) -> Int fails Int {
+  let at = rt_job(rt_global(17409), id)
+  if at == 0 { fail rt_load(e + 144) }
+  let j = rt_load(at)
+  let done = if rt_on("wasm") { -1 } else { rt_pump(j, wait) }
+  if done < 0 {
+    let _ = host_Subprocess_cancel(id)
+    fail rt_load(e + 112)
+  }
+  let answer = if done == 0 { rt_none(t) } else {
+    let output = rt_load(rt_load(t + 80))
+    let n = rt_load(j + 16)
+    let statuses = rt_list(rt_load(rt_load(output + 48)), n, n)
+    for i in 0..n { rt_store(statuses + 32 + i * 8, rt_exit_status(rt_wait(rt_load(j + 112 + i * 8)))) }
+    let result = rt_data(3, output, 0)
+    rt_store(result + 24, statuses)
+    rt_store(result + 32, rt_keep(rt_load(j + 40)))
+    rt_store(result + 40, rt_keep(rt_load(j + 48)))
+    rt_free_job(at)
+    rt_some(t, result)
+  }
+  answer
+}
 
 // A new, empty directory for scratch files. The caller removes it.
 fn host_Process_temp_dir() -> Int {

@@ -121,8 +121,11 @@ fn rt_system_228(clock: Int, time: Int) -> Int {
 }
 // getrandom
 fn rt_system_318(at: Int, n: Int) -> Int { rt_narrow(rt_library("getentropy", at, n, 0, 0, 0, 0)) }
-// ppoll, which only waits for the standard input. `poll` here never says that a named pipe has ended, but `select` does.
-fn rt_system_271(_waits: Int, _n: Int, time: Int) -> Int {
+// ppoll. For standard input `poll` here never says that a named pipe has ended, but `select` does.
+fn rt_system_271(waits: Int, n: Int, time: Int) -> Int {
+  if time == 0 { rt_narrow(rt_library("poll", waits, n, -1, 0, 0, 0)) } else { rt_select_input(time) }
+}
+fn rt_select_input(time: Int) -> Int {
   let wait = rt_alloc(24)
   rt_store(wait, 1)
   rt_store(wait + 8, rt_load(time))
@@ -134,6 +137,25 @@ fn rt_system_271(_waits: Int, _n: Int, time: Int) -> Int {
 }
 
 // ---- Processes ----
+
+fn rt_system_13(signal: Int, action: Int, old: Int) -> Int {
+  rt_narrow(rt_library("sigaction", if signal == 17 { 20 } else { signal }, action, old, 0, 0, 0))
+}
+fn rt_system_72(f: Int) -> Int { rt_narrow(rt_library("fcntl", f, 4, 4, 0, 0, 0)) }
+fn rt_system_80(folder: Int) -> Int { rt_narrow(rt_library("chdir", folder, 0, 0, 0, 0, 0)) }
+fn rt_system_292(f: Int, to: Int) -> Int { rt_narrow(rt_library("dup2", f, to, 0, 0, 0, 0)) }
+fn rt_system_293(pair: Int) -> Int {
+  let made = rt_narrow(rt_library("pipe", pair, 0, 0, 0, 0, 0))
+  if made != 0 { made } else {
+    let a = rt_low(pair)
+    let b = rt_shr(rt_load(pair), 32)
+    if rt_narrow(rt_library("fcntl", a, 2, 1, 0, 0, 0)) == 0 && rt_narrow(rt_library("fcntl", b, 2, 1, 0, 0, 0)) == 0 { 0 } else {
+      rt_close(a)
+      rt_close(b)
+      -1
+    }
+  }
+}
 
 // clone, execve, wait4, kill and exit_group
 fn rt_system_56() -> Int { rt_narrow(rt_library("fork", 0, 0, 0, 0, 0, 0)) }

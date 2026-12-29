@@ -808,6 +808,11 @@ fn a_system(n: Int) -> Int {
     267 => 78 // readlinkat
     35 => 101 // nanosleep
     62 => 129 // kill
+    13 => 134 // rt_sigaction
+    72 => 25 // fcntl
+    80 => 49 // chdir
+    292 => 24 // dup3
+    293 => 59 // pipe2
     247 => 95 // waitid
     271 => 73
     // None, so the kernel refuses it. See `rt_ask_host`.

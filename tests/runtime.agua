@@ -36,6 +36,11 @@ fn main() needs Console, Files, Process, Clock, Edits fails Bad {
   let quit = if windows { ["cmd", "/c", "exit", "3"] } else { ["sh", "-c", "exit 3"] }
   Console.print("${Files.list(d) catch { _ => [] }} ${remove_tree(d)} ${Process.run(["nope"])} ${Process.run(killed)} ${Process.run(quit)}")
   let folder = Process.temp_dir()
+  if !windows {
+    let text = "${folder}/plain"
+    Files.write_program(text, empty_bytes().push_text("exit 42\n")) catch { e => trap("${e}") }
+    if Process.run([text]) != 127 || Process.run(["sh", text]) != 42 { trap("only an explicit shell may run plain text") }
+  }
   let deep = "${folder}/one/two/file"
   Files.replace(deep, empty_bytes().push_text("kept é").push_bytes(0, 2)) catch { e => Console.print("${e}") }
   let data = Files.read_bytes(deep) catch { _ => empty_bytes() }

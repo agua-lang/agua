@@ -135,6 +135,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
 | `Clock` | `now_ms() -> Int`, `pause(ms)` |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
+| `Subprocess` | `start(commands, input, folder) -> Int fails SubprocessError`, `collect(job, wait) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(job) -> Bool` |
 | `Edits` | `loaded() -> Int`, `next(seen) -> Option<Int>` |
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
@@ -142,6 +143,37 @@ A function that touches the outside world says so with `needs`, and so do its ca
 
 `Process.run` waits for a program and returns its exit status: 127 if it could not start, 128 + n if signal n ended it.
 `Process.start` returns the number of the new program at once. `Process.ended` gives its exit status, or `None` while it runs.
+
+Use `Subprocess` to capture a command or to connect commands with pipes. For example, on Linux or macOS:
+
+```rust
+fn main() needs Subprocess, Console fails SubprocessError {
+  let input = empty_bytes().push_text("pear\napple\npear\n")
+  let job = Subprocess.start([["sort"], ["uniq", "-c"]], input, None)?
+  match Subprocess.collect(job, true)? {
+    Some(out) => Console.print(out.stdout.copy_text(0, out.stdout.byte_count()))
+    None => trap("a blocking collection always finishes or fails")
+  }
+}
+```
+
+Each command is a program followed by its arguments. Use one inner list for a single program. Neither service adds a
+shell. On Windows, pass an executable, not a `.bat` or `.cmd` file. To use shell syntax, name the shell explicitly and
+keep untrusted data out of its script. `Some(folder)` sets the working directory of every stage without changing the
+parent's. `None` inherits it. Use absolute executable paths when changing directories: search rules vary by system.
+
+`start` returns a job number local to `Subprocess`. Call `collect(job, true)` to wait, or repeat `collect(job, false)`
+while it returns `None`. **Collection drives the I/O.** It feeds `input` to the first stage, closes stdin at the end,
+and drains the last stage's `stdout` and all stages' shared `stderr` into separate `Bytes`. A stage can close stdin early.
+Use this for output that fits in memory. A descendant holding a pipe open can delay completion.
+
+`Some(out)` consumes the job. `out.statuses` lists exit statuses in command order, using `Process.run`'s conventions,
+including 127 for a missing executable or working directory. To abandon a job, `cancel(job)` stops and waits for the
+direct stages, discards their output and returns `true`. It does not stop grandchildren. An unknown or consumed job
+returns `false` from `cancel` and fails with `UnknownJob` from `collect`.
+
+`InvalidCommand` rejects empty pipelines, empty stages, empty program or folder names and embedded NULs before launch.
+`CannotStart` means the system could not set up the pipeline. `PipeError` means a transfer failed and the job was cancelled.
 
 `Edits` tells a program about the edits that `agua dev` loads into it. `loaded` counts them, and `next` waits until the count is
 no longer `seen`. In a released program the count stays 0, and `next(0)` is `None` at once.
