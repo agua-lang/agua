@@ -910,9 +910,9 @@ fn rt_inside(at: Int, i: Int, n: Int) -> Bool { i < n && bit_and(rt_load_byte(at
 
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }
 fn rt_push_bytes(b: Int, value: Int, width: Int) -> Int {
-  let s = rt_bytes_room(b, width)
-  let n = rt_load(s + 16)
-  rt_put_bytes(s + n + 32, value, width)
+  let n = rt_load(b + 16)
+  let s = if rt_load(b) == 1 && n + width <= rt_load(b + 24) { b } else { rt_bytes_room(b, width) }
+  if width == 1 { rt_store_byte(s + n + 32, value) } else { rt_put_bytes(s + n + 32, value, width) }
   rt_store(s + 16, n + width)
   s
 }
@@ -962,9 +962,16 @@ fn rt_get_bytes(at: Int, width: Int) -> Int {
 }
 fn rt_copy_text(b: Int, from: Int, to: Int) -> Int {
   rt_in_bytes(b, from, to, rt_ptr("a call to `copy_text`"))
-  let s = rt_text(b + from + 32, to - from)
-  rt_rel(b)
-  s
+  // A finished buffer has the layout of a long text, including room for the final zero.
+  if from == 0 && to >= 8 && to == rt_load(b + 16) && rt_load(b) == 1 {
+    rt_store(b + 8, rt_text_type())
+    rt_store_byte(b + 32 + to, 0)
+    b
+  } else {
+    let s = rt_text(b + from + 32, to - from)
+    rt_rel(b)
+    s
+  }
 }
 fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
   rt_in_bytes(b, from, to, rt_ptr("a call to `copy_bytes`"))
