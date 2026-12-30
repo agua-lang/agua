@@ -132,27 +132,27 @@ fn rt_grow(p: Int, old: Int, n: Int) -> Int {
   }
 }
 
+// Copy disjoint ranges or slide left. Leave a whole word
+// for the tail and read it before a preceding store can overwrite it.
 fn rt_copy(to: Int, from: Int, n: Int) {
-  if n >= 8 {
-    rt_copy_words(to, from, n)
-  } else if n > 0 {
-    rt_store_byte(to, rt_load_byte(from))
-    rt_copy(to + 1, from + 1, n - 1)
-  }
-}
-// The last word may overlap the one before it, so this needs at least 8 bytes to start with.
-fn rt_copy_words(to: Int, from: Int, n: Int) {
-  if n >= 32 {
+  if n >= 40 {
     rt_store(to, rt_load(from))
     rt_store(to + 8, rt_load(from + 8))
     rt_store(to + 16, rt_load(from + 16))
     rt_store(to + 24, rt_load(from + 24))
-    rt_copy_words(to + 32, from + 32, n - 32)
+    rt_copy(to + 32, from + 32, n - 32)
   } else if n >= 8 {
+    let last = rt_load(from + n - 8)
     rt_store(to, rt_load(from))
-    rt_copy_words(to + 8, from + 8, n - 8)
+    if n > 16 {
+      rt_store(to + 8, rt_load(from + 8))
+      if n > 24 { rt_store(to + 16, rt_load(from + 16)) }
+      if n > 32 { rt_store(to + 24, rt_load(from + 24)) }
+    }
+    rt_store(to + n - 8, last)
   } else if n > 0 {
-    rt_store(to + n - 8, rt_load(from + n - 8))
+    rt_store_byte(to, rt_load_byte(from))
+    rt_copy(to + 1, from + 1, n - 1)
   }
 }
 
@@ -406,8 +406,16 @@ fn rt_say(b: Int, s: Int) -> Int {
 fn rt_cat_text(a: Int, b: Int) -> Int {
   if a == 1 {
     b
+  } else if rt_is_short(b) {
+    rt_add_word(a, rt_shr(b, 8), rt_size(b))
   } else {
-    let s = rt_say(a, b)
+    let n = rt_load(b + 16)
+    let s = if !rt_is_short(a) && rt_load(a) == 1 && rt_load(a + 16) + n <= rt_load(a + 24) {
+      let used = rt_load(a + 16)
+      rt_copy(a + 32 + used, b + 32, n + 1)
+      rt_store(a + 16, used + n)
+      a
+    } else { rt_add_long(a, b + 32, n) }
     rt_rel(b)
     s
   }
@@ -1070,8 +1078,17 @@ fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
       }
     } else if b != 0 {
       rt_add_long(b, at + from, len)
+    } else if len == n { s }
+    else if len >= 8 {
+      // Reuse a unique buffer unless a small slice would keep a large allocation alive.
+      let dest = if rt_load(s) == 1 && rt_load(s + 24) <= len * 4 + 63 { s }
+      else { rt_sized(rt_text_type(), len, len, 33 + len) }
+      if dest != s || from != 0 { rt_copy(dest + 32, at + from, len) }
+      rt_store_byte(dest + 32 + len, 0)
+      rt_store(dest + 16, len)
+      dest
     } else { rt_text(at + from, len) }
-    rt_rel(s)
+    if out != s { rt_rel(s) }
     out
   }
 }

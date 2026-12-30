@@ -252,6 +252,18 @@ test "bytes" {
   assert "agua.agua".ends_with(".agua") && "agua".starts_with("ag") && !"a".starts_with("ag")
 }
 
+test "slicing overlapping words preserves the slice and any other owner" {
+  let letters = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  for n in 7..43 {
+    let text = letters.slice(0, n)
+    let shared = "x${text}水"
+    let part = shared.slice(1, n + 1)
+    assert part == text
+    assert shared == "x" ++ text ++ "水"
+    assert "x${text}水".slice(1, n + 1) ++ "!" == text ++ "!"
+  }
+}
+
 test "binary data" {
   let b = empty_bytes().push_bytes(-2, 8).push_text("hé").set_bytes(0, 513, 2)
   assert [b.byte_at(0), b.byte_at(1), b.byte_at(2), b.byte_at(9), b.byte_count()] == [1, 2, 255, 195, 11]
