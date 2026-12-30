@@ -87,10 +87,27 @@ fn rt_entries(at: Int, count: Int) -> Int {
   }
 }
 // openat, mkdirat, unlinkat, renameat and fchmodat, always from the current folder
-fn rt_system_257(_folder: Int, path: Int, flags: Int, access: Int) -> Int {
+fn rt_system_257(folder: Int, path: Int, flags: Int, access: Int) -> Int {
   let create = bit_and(flags, 64) * 8
   let empty = bit_and(flags, 512) * 2
-  rt_narrow(rt_library("open", path, bit_and(flags, 3) + create + empty, access, 0, 0, 0))
+  let close = if bit_and(flags, 524288) != 0 { 16777216 } else { 0 }
+  let directory = if bit_and(flags, 65536) != 0 { 1048832 } else { 0 }
+  let how = bit_and(flags, 3) + create + empty + close + directory
+  if folder == -100 { rt_narrow(rt_library("open", path, how, access, 0, 0, 0)) }
+  else { rt_narrow(rt_library("openat", folder, path, how, access, 0, 0)) }
+}
+// Return the fields the file worker reads at Linux statx offsets.
+fn rt_system_332(folder: Int, path: Int, _flags: Int, _mask: Int, out: Int) -> Int {
+  let dir = if folder == -100 { -2 } else { folder }
+  let done = if rt_on("macos-x64") { rt_narrow(rt_library("fstatat$INODE64", dir, path, out, 32, 0, 0)) }
+    else { rt_narrow(rt_library("fstatat", dir, path, out, 32, 0, 0)) }
+  if done == 0 {
+    rt_store(out + 28, bit_and(rt_load(out + 4), 65535))
+    rt_store(out + 40, rt_load(out + 96))
+    rt_store(out + 112, rt_load(out + 48))
+    rt_store(out + 120, rt_load(out + 56))
+  }
+  done
 }
 fn rt_system_258(_folder: Int, path: Int, access: Int) -> Int { rt_narrow(rt_library("mkdir", path, access, 0, 0, 0, 0)) }
 fn rt_system_263(_folder: Int, path: Int, flags: Int) -> Int {

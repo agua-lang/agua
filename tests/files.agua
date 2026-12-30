@@ -1,0 +1,88 @@
+fn finish(ticket: Ticket) -> FileResult needs Async, FileSystem fails AsyncError {
+  if Async.ready([ticket], true)? != Some(ticket) { trap("lost ticket") }
+  match FileSystem.collect(ticket)? { Some(result) => result, None => trap("lost completion") }
+}
+fn run_file(request: FileRequest) -> FileResult needs Async, FileSystem fails AsyncError {
+  finish(FileSystem.start(request)?)?
+}
+fn opened(result: FileResult) -> FileHandle {
+  match result { FileOpened(handle) => handle, _ => trap("expected an open file") }
+}
+// An open for reading cannot finish until a writer arrives. This tests progress without racing a clock.
+fn stalled(root: Str) needs Async, FileSystem, Files, Process fails AsyncError {
+  let pipes = for i in 0..4 with names = [] { names.push("${root}/pipe${i}") }
+  if Process.run(["mkfifo"] ++ pipes) != 0 { trap("mkfifo") }
+  let first = FileSystem.start(OpenReader(pipes[0]))?
+  let fast = FileSystem.start(FileStat(root))?
+  if Async.ready([first, fast], true)? != Some(fast) || FileSystem.collect(first)? != None { trap("blocked caller") }
+  if Async.ready([first], false)? != None { trap("premature completion") }
+  let late = FileSystem.cancel(fast) catch { TooLate => (), e => fail e }
+  let _ = finish(fast)?
+  let jobs = for i in 1..4 with jobs = [first] { jobs.push(FileSystem.start(OpenReader(pipes[i]))?) }
+  let queued = FileSystem.start(MakeDirectory("${root}/cancelled"))?
+  FileSystem.cancel(queued)?
+  for i in 0..4 { Files.write(pipes[i], "x") catch { e => fail FileFailure(e) } }
+  for job in jobs { let _ = run_file(CloseFile(opened(finish(job)?)))? }
+  let stopped = finish(queued) catch { Cancelled => FileEnd, e => fail e }
+  if stopped != FileEnd { trap("cancelled directory was created") }
+  for p in pipes { Files.remove(p) catch { e => fail FileFailure(e) } }
+  if Process.run(["ln", "-s", root, "${root}/loop"]) != 0 { trap("ln") }
+  match run_file(FileStat("${root}/loop"))? {
+    FileMetadata(info) => { if !info.is_link || info.is_directory { trap("stat followed a link") } }
+    _ => trap("expected link metadata")
+  }
+  if run_file(WalkTree(root))? != FileEntries(["${root}/loop"]) { trap("followed a link") }
+  Files.remove("${root}/loop") catch { e => fail FileFailure(e) }
+}
+fn main() needs Async, FileSystem, Files, Process, Console fails AsyncError {
+  let root = Process.temp_dir()
+  if !Process.platform().starts_with("windows-") { stalled(root)? }
+  let dir = paths::join_path(paths::Unix, root, "水")
+  let path = "${dir}/one"
+  let moved = "${dir}/two"
+  if run_file(MakeDirectory(dir))? != FileChanged { trap("mkdir") }
+  let writer = opened(run_file(OpenWriter(path))?)
+  let a = empty_bytes().push_bytes(255, 1).push_bytes(0, 1)
+  let b = empty_bytes().push_text("xyz")
+  let first = FileSystem.start(WriteChunk(writer, a))?
+  let busy = FileSystem.start(CloseFile(writer)) catch { StreamBusy => first, e => fail e }
+  if busy != first || finish(first)? != FileChanged { trap("overlapping writes") }
+  let _ = run_file(WriteChunk(writer, b))?
+  let _ = run_file(CloseFile(writer))?
+  let _ = run_file(RenameFile(path, moved))?
+  let stat = FileSystem.start(FileStat(moved))?
+  let tree = FileSystem.start(WalkTree(root))?
+  if Async.ready([tree, stat], true)? == None { trap("wait for either") }
+  match finish(stat)? {
+    FileMetadata(info) => { if info.is_directory || info.is_link || info.size != 5 || info.modified_ms <= 0 { trap("metadata") } }
+    _ => trap("expected metadata")
+  }
+  if finish(tree)? != FileEntries([dir, moved]) { trap("walk") }
+  let reader = opened(run_file(OpenReader(moved))?)
+  let nul = empty_bytes().push_bytes(0, 1).copy_text(0, 1)
+  if Process.platform().starts_with("windows-") {
+    let invalid = moved ++ empty_bytes().push_bytes(255, 1).copy_text(0, 1)
+    let rejected = FileSystem.start(OpenWriter(invalid)) catch { InvalidRequest => stat, e => fail e }
+    if rejected != stat { trap("lossy path conversion") }
+  }
+  for request in [FileStat(moved ++ nul), RenameFile(moved, path ++ nul), ReadChunk(reader, 0), ReadChunk(reader, 1048577), WriteChunk(reader, a)] {
+    let rejected = FileSystem.start(request) catch { InvalidRequest => stat, e => fail e }
+    if rejected != stat { trap("invalid request accepted") }
+  }
+  if run_file(ReadChunk(reader, 2))? != FileChunk(a) { trap("binary data") }
+  if run_file(ReadChunk(reader, 65536))? != FileChunk(b) { trap("short read") }
+  if run_file(ReadChunk(reader, 1))? != FileEnd { trap("end of file") }
+  let _ = run_file(CloseFile(reader))?
+  let old = FileSystem.start(ReadChunk(reader, 1)) catch { InvalidRequest => stat, e => fail e }
+  if old != stat { trap("stale stream") }
+  let missing = run_file(FileStat(path)) catch { FileFailure(NotFound(p)) => { if p != path { trap("wrong path") }; FileEnd }, e => fail e }
+  if missing != FileEnd { trap("missing file") }
+  let all = for i in 0..16 with all = [] { all.push(FileSystem.start(FileStat(dir))?) }
+  let extra = FileSystem.start(MakeDirectory(path)) catch { QueueFull => first, e => fail e }
+  if extra != first { trap("unbounded queue") }
+  let stale = FileSystem.collect(first) catch { InvalidTicket => Some(FileEnd), e => fail e }
+  if stale != Some(FileEnd) { trap("stale ticket") }
+  for job in all { let _ = finish(job)? }
+  for item in [moved, dir, root] { Files.remove(item) catch { e => fail FileFailure(e) } }
+  Console.print("files ok")
+}

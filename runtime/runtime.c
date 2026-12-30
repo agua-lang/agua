@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -779,6 +780,257 @@ static R host_Files_write_at(P path, I at, P data, Type *t, Type *e) {
   if (!ok) return (R){1, (I)file_error(e, path)};
   rel(path);
   return (R){0, 0};
+}
+// The owner alone touches Agua reference counts. Workers borrow immutable inputs until publication.
+typedef struct { I id, kind; bool done; } Completion;
+static Completion completions[64];
+static I generation;
+static pthread_mutex_t completion_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t completed = PTHREAD_COND_INITIALIZER;
+static Completion *reserve_completion(I kind) {
+  if (generation > INT64_MAX - 127) return NULL;
+  for (int i = 0; i < 64; i++) if (!completions[i].id) {
+    generation += 64;
+    completions[i] = (Completion){generation + i, kind};
+    return &completions[i];
+  }
+  return NULL;
+}
+static Completion *find_completion(P ticket, I kind) {
+  I id = D(ticket)->f[0];
+  Completion *c = &completions[id & 63];
+  return id > 0 && id == c->id && (!kind || kind == c->kind) ? c : NULL;
+}
+static P wrap_data(Type *t, I tag, I value) {
+  P p = mkdata(t, tag);
+  D(p)->f[0] = value;
+  return p;
+}
+static R async_error(Type *e, I tag) { return (R){1, (I)mkdata(e, tag)}; }
+static R host_Async_ready(P tickets, I wait, Type *t, Type *e) {
+  P ready = NULL;
+  bool valid = L(tickets)->len > 0;
+  pthread_mutex_lock(&completion_lock);
+  for (;;) {
+    for (I i = 0; i < L(tickets)->len; i++) {
+      P ticket = (P)L(tickets)->v[i];
+      Completion *c = find_completion(ticket, 0);
+      if (!c) { valid = false; break; }
+      if (!ready && c->done) ready = ticket;
+    }
+    if (!valid || ready || !wait) break;
+    pthread_cond_wait(&completed, &completion_lock);
+  }
+  pthread_mutex_unlock(&completion_lock);
+  if (valid && ready) keep(ready);
+  rel(tickets);
+  if (!valid) return async_error(e, 1);
+  return (R){0, (I)(ready ? some(t, (I)ready) : mkdata(t, 0))};
+}
+
+typedef struct { I id; bool busy; int fd; P opened; } Stream;
+typedef struct {
+  Completion *completion;
+  P request;
+  Stream *stream;
+  bool claimed, cancelled;
+  int error;
+  struct stat info;
+  char *data;
+  ssize_t count;
+} FileJob;
+static Stream streams[64];
+static FileJob file_jobs[64];
+static FileJob *queue[16];
+static unsigned head, tail, workers, outstanding;
+static pthread_cond_t work_available = PTHREAD_COND_INITIALIZER;
+
+static int walk_files(int parent, const char *name, const char *path, FileJob *job, int depth) {
+  if (depth >= 64) return ELOOP;
+  int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return errno;
+  DIR *dir = fdopendir(fd);
+  if (!dir) { int error = errno; close(fd); return error; }
+  int error = 0;
+  size_t len = strlen(path);
+  while (!error) {
+    errno = 0;
+    struct dirent *entry = readdir(dir);
+    if (!entry) { error = errno; break; }
+    const char *leaf = entry->d_name;
+    if (!strcmp(leaf, ".") || !strcmp(leaf, "..")) continue;
+    char *child = job->data + job->count;
+    size_t n = len + (path[len-1] != '/') + strlen(leaf) + 1;
+    if (job->count + n > 1048576) { error = E2BIG; break; }
+    snprintf(child, n, "%s%s%s", path, path[len-1] == '/' ? "" : "/", leaf);
+    job->count += n;
+    struct stat st;
+    if (fstatat(fd, leaf, &st, AT_SYMLINK_NOFOLLOW)) error = errno;
+    else if (S_ISDIR(st.st_mode)) error = walk_files(fd, leaf, child, job, depth + 1);
+  }
+  closedir(dir);
+  return error;
+}
+static int run_file_job(FileJob *job) {
+  Data *r = D(job->request);
+  const char *path = r->tag < 6 ? S(r->f[0])->b : NULL;
+  int fd = job->stream ? job->stream->fd : -1;
+  switch (r->tag) {
+    case 0: return lstat(path, &job->info) ? errno : 0;
+    case 1: return mkdir(path, 0777) ? errno : 0;
+    case 2: return rename(path, S(r->f[1])->b) ? errno : 0;
+    case 3: return walk_files(AT_FDCWD, path, path, job, 0);
+    case 4: case 5:
+      job->stream->fd = open(path, O_CLOEXEC | (r->tag == 4 ? O_RDONLY : O_WRONLY | O_TRUNC | O_CREAT), 0666);
+      return job->stream->fd < 0 ? errno : 0;
+    case 6:
+      do job->count = read(fd, job->data, r->f[1]); while (job->count < 0 && errno == EINTR);
+      return job->count < 0 ? errno : 0;
+    case 7: {
+      Str *s = S(r->f[1]);
+      for (I i = 0; i < s->len;) {
+        ssize_t n = write(fd, s->b + i, s->len - i);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return n ? errno : EIO;
+        i += n;
+      }
+      return 0;
+    }
+    default: return close(fd) ? errno : 0;
+  }
+}
+static void *file_worker(void *unused) {
+  pthread_mutex_lock(&completion_lock);
+  for (;;) {
+    while (head == tail) pthread_cond_wait(&work_available, &completion_lock);
+    FileJob *job = queue[head++ % 16];
+    job->claimed = true;
+    pthread_mutex_unlock(&completion_lock);
+    if (!job->cancelled) job->error = run_file_job(job);
+    pthread_mutex_lock(&completion_lock);
+    job->completion->done = true;
+    pthread_cond_signal(&completed);
+  }
+}
+static bool valid_path(P path) {
+  return S(path)->len > 0 && S(path)->len <= 65535 && !memchr(S(path)->b, 0, S(path)->len);
+}
+static R host_FileSystem_start(P request, Type *t, Type *e) {
+  Data *r = D(request);
+  P arg = (P)r->f[0];
+  Stream *s = NULL;
+  int error = 4;
+  if (r->tag < 6 && (!valid_path(arg) || (r->tag == 2 && !valid_path((P)r->f[1])))) goto bad;
+  if (r->tag == 4 || r->tag == 5) {
+    for (int i = 0; i < 64; i++) if (!streams[i].id) { s = &streams[i]; break; }
+    if (!s) { error = 0; goto bad; }
+  } else if (r->tag >= 6) {
+    I id = D(arg)->f[0];
+    s = &streams[id & 63];
+    if (id <= 0 || s->id != id) goto bad;
+    if (s->busy) { error = 5; goto bad; }
+    if (r->tag == 6 && (r->f[1] <= 0 || r->f[1] > 1048576 || D(s->opened)->tag != 4)) goto bad;
+    if (r->tag == 7 && (S(r->f[1])->len > 1048576 || D(s->opened)->tag != 5)) goto bad;
+  }
+  if (outstanding >= 16) { error = 0; goto bad; }
+  if (workers < 4 && workers <= outstanding) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, file_worker, NULL)) { error = 6; goto bad; }
+    pthread_detach(thread);
+    workers++;
+  }
+  Completion *c = reserve_completion(1);
+  if (!c) { error = 0; goto bad; }
+  if (s) {
+    if (r->tag < 6) s->id = generation + (s - streams);
+    s->busy = true;
+  }
+  FileJob *job = &file_jobs[c - completions];
+  *job = (FileJob){c, request, s};
+  if (r->tag == 6 || r->tag == 3) job->data = alloc(r->tag == 6 ? r->f[1] : 1048576);
+  outstanding++;
+  pthread_mutex_lock(&completion_lock);
+  queue[tail++ % 16] = job;
+  pthread_cond_signal(&work_available);
+  pthread_mutex_unlock(&completion_lock);
+  return (R){0, (I)wrap_data(t, 0, c->id)};
+bad:
+  rel(request);
+  return async_error(e, error);
+}
+static R host_FileSystem_cancel(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 1);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  FileJob *job = &file_jobs[c - completions];
+  pthread_mutex_lock(&completion_lock);
+  bool late = job->claimed || job->cancelled;
+  if (!late) job->cancelled = true;
+  pthread_mutex_unlock(&completion_lock);
+  return late ? async_error(e, 3) : (R){0, 0};
+}
+static P file_result(FileJob *job, Type *t) {
+  switch (D(job->request)->tag) {
+    case 0: {
+      struct stat st = job->info;
+      P info = mkdata(t->vars[1].types[0], 0);
+      D(info)->f[0] = S_ISDIR(st.st_mode);
+      D(info)->f[1] = S_ISLNK(st.st_mode);
+      D(info)->f[2] = st.st_size;
+#ifdef __APPLE__
+      struct timespec mtime = st.st_mtimespec;
+#else
+      struct timespec mtime = st.st_mtim;
+#endif
+      D(info)->f[3] = (I)mtime.tv_sec * 1000 + mtime.tv_nsec / 1000000;
+      return wrap_data(t, 1, (I)info);
+    }
+    case 3: {
+      Type *list = t->vars[2].types[0];
+      P names = mklist(list, 0, 8);
+      for (char *p = job->data; p < job->data + job->count; p += strlen(p) + 1)
+        names = rt_push(names, (I)mkstr(p, strlen(p)), list);
+      qsort(L(names)->v, L(names)->len, sizeof(I), by_name);
+      return wrap_data(t, 2, (I)names);
+    }
+    case 4: case 5: return wrap_data(t, 3, (I)wrap_data(t->vars[3].types[0], 0, job->stream->id));
+    case 6: {
+      if (!job->count) return mkdata(t, 5);
+      P bytes = mkstr(job->data, job->count);
+      bytes->ty = &Ty_Bytes;
+      return wrap_data(t, 4, (I)bytes);
+    }
+    default: return mkdata(t, 0);
+  }
+}
+static R host_FileSystem_collect(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 1);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  pthread_mutex_lock(&completion_lock);
+  bool ready = c->done;
+  pthread_mutex_unlock(&completion_lock);
+  if (!ready) return (R){0, (I)mkdata(t, 0)};
+  FileJob *job = &file_jobs[c - completions];
+  Stream *s = job->stream;
+  I op = D(job->request)->tag;
+  R answer;
+  if (job->cancelled) answer = async_error(e, 2);
+  else if (job->error) {
+    P path = keep((P)D(op >= 6 ? s->opened : job->request)->f[0]);
+    errno = job->error;
+    answer = (R){1, (I)wrap_data(e, 7, (I)file_error(e->vars[7].types[0], path))};
+  } else answer = (R){0, (I)some(t, (I)file_result(job, t->vars[1].types[0]))};
+  if (s) s->busy = false;
+  if (op == 4 || op == 5) {
+    if (answer.err) s->id = 0; else s->opened = keep(job->request);
+  }
+  if (op == 8 && !job->cancelled) { rel(s->opened); s->id = 0; }
+  rel(job->request);
+  free(job->data);
+  c->id = 0;
+  outstanding--;
+  return answer;
 }
 static I host_Clock_now_ms(Type *t, Type *e) {
   struct timespec ts;

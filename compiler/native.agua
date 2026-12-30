@@ -345,6 +345,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let body_form = if f.post == [] { form } else { AsValue }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map()) {
     let top = Machine.new_label()
+    if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target)) }
     let body = if split { f.body } else { answer_early(f.body, inputs) }
     // Only expand after a base case returned before the frame. This excludes tail loops, live code and tests.
     if body.span != f.body.span && !g.raw && !g.fallible && f.pre == [] && targs == [] && inputs.len() == 1 &&
@@ -1060,7 +1061,7 @@ fn link(all: List<Placed>, targets: Bytes, target: Str, networking: Bool) -> Byt
   }
 }
 fn processor_of(target: Str) -> Int { if target.ends_with("arm64") { 183 } else { 62 } }
-fn globals_size() -> Int { 139328 }
+fn globals_size() -> Int { 139344 }
 
 // Constants first, since only they need to be aligned.
 fn places_from(all: List<Placed>, start: Int) -> List<Int> {

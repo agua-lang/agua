@@ -14,7 +14,7 @@
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
-// 17409 jobs and 17411 last job number.
+// 17409 jobs, 17411 last job number, 17412..17415 networking and 17416 async completions.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -62,16 +62,16 @@ fn rt_alloc(n: Int) -> Int {
       rt_carve(bit_and(n + 15, -16))
     }
   } else {
-    rt_alloc_large(n, rt_big_class(n, 1))
+    rt_alloc_large(n, rt_big_class(n, 1), false)
   }
 }
-fn rt_alloc_large(n: Int, c: Int) -> Int {
+fn rt_alloc_large(n: Int, c: Int, reuse: Bool) -> Int {
   let head = rt_global(8) + c * 8
   let p = rt_load(head)
   if p != 0 {
     rt_store(head, rt_load(p))
     p
-  } else if n > 65536 && rt_load(rt_global(125)) == 0 {
+  } else if !reuse && n > 65536 && rt_load(rt_global(125)) == 0 {
     // Memory never goes back to the host of WebAssembly, so there every block is used again.
     if rt_on("wasm") { rt_carve(rt_shl(1024, c - 64)) } else { rt_pages(n) }
   } else {
@@ -690,7 +690,8 @@ fn rt_write(to: Int, at: Int, n: Int) -> Int {
     0
   } else {
     let done = rt_syscall(1, to, at, n, 0, 0, 0)
-    if done == -4 { rt_write(to, at, n) } else if done < 0 { done } else { rt_write(to, at + done, n - done) }
+    if done == -4 { rt_write(to, at, n) } else if done == 0 { -5 }
+    else if done < 0 { done } else { rt_write(to, at + done, n - done) }
   }
 }
 

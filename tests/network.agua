@@ -12,9 +12,14 @@ fn drain(id: Int, out: Bytes) -> Bytes needs net::Tcp fails net::Problem {
   if part.byte_count() == 0 { out } else { drain(id, out.push_all(part))? }
 }
 
-fn main() needs Console fails net::Problem {
+fn main() needs Console, Async, FileSystem fails net::Problem {
   provide net::SystemTcp {
     let listener = net::Tcp.listen("127.0.0.1", 0)?
+    // Keep the listener live while the runtime initializes its completion queue.
+    let ticket = FileSystem.start(FileStat(".")) catch { _ => fail net::Io }
+    let ready = Async.ready([ticket], true) catch { _ => fail net::Io }
+    let result = FileSystem.collect(ticket) catch { _ => fail net::Io }
+    if ready != Some(ticket) || result == None { fail net::Io }
     let port = net::Tcp.port(listener)?
     // Rust library/std/src/net/tcp/tests.rs (b0e6c142): double_bind, multiple_connect_serial,
     // partial_read, read_eof, test_read_timeout and test_timeout_zero_duration.

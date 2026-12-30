@@ -1,0 +1,375 @@
+// Native completion slots. Only the owner allocates, looks up or retires tickets. A producer publishes
+// once, after its last write. rt_claim is an acquire/release fetch-add, including when adding zero.
+fn rt_worker_address(name: Str) -> Int
+fn rt_linux_thread(stack: Int) -> Int
+
+// Each worker has its own globals, allocator and short-string scratch. No reference counts cross threads.
+fn rt_async_entry(block: Int) {
+  let _ = rt_call_at(rt_load(block + 139344), rt_load(block + 139352))
+  rt_die(rt_ptr("a worker returned"))
+}
+fn rt_async_spawn(entry: Int, context: Int) -> Bool {
+  let memory = rt_syscall(9, 0, 1196032, 3, 34, -1, 0)
+  if memory < 0 { false } else {
+    let block = memory + 1048576
+    rt_store(block + 139344, entry)
+    rt_store(block + 139352, context)
+    let ok = if rt_on("windows") {
+      let h = rt_library("CreateThread", 0, 1048576, rt_worker_address("rt_async_entry"), block, 0, 0)
+      if h != 0 { rt_close(h) }
+      h != 0
+    } else if rt_on("linux") { rt_linux_thread(block) > 0 }
+    else if rt_on("android") { rt_linux_thread(block) > 0 }
+    else {
+      let made = rt_low_result(rt_library("pthread_create", memory, 0, rt_worker_address("rt_async_entry"), block, 0, 0)) == 0
+      if made { let _ = rt_library("pthread_detach", rt_load(memory), 0, 0, 0, 0, 0) }
+      made
+    }
+    if !ok { let _ = rt_syscall(11, memory, 1196032, 0, 0, 0, 0) }
+    ok
+  }
+}
+fn rt_low_result(n: Int) -> Int { bit_and(n, 4294967295) }
+
+// A single sleeper per bell. On Linux the futex checks the sequence again as it sleeps. Elsewhere the
+// kernel keeps a signal until the waiter takes it. Apple coalesces notifications with a pending count.
+fn rt_bell_init(b: Int) -> Bool {
+  let h = if rt_on("windows") { rt_library("CreateEventW", 0, 0, 0, 0, 0, 0) }
+    else if rt_on("linux") { 1 } else if rt_on("android") { 1 }
+    else { rt_library("dispatch_semaphore_create", 0, 0, 0, 0, 0, 0) }
+  rt_store(b, 0)
+  rt_store(b + 8, h)
+  h != 0
+}
+fn rt_ring(b: Int) {
+  // The low bit marks a sleeper. A producer that arrives before registration changes the
+  // sequence instead, so the waiter will skip the syscall.
+  let old = rt_claim(b, 2)
+  if rt_on("windows") { let _ = rt_library("SetEvent", rt_load(b + 8), 0, 0, 0, 0, 0) }
+  else if rt_on("linux") { rt_wake(b, old) }
+  else if rt_on("android") { rt_wake(b, old) }
+  else if old == 0 { let _ = rt_library("dispatch_semaphore_signal", rt_load(b + 8), 0, 0, 0, 0, 0) }
+}
+fn rt_wake(b: Int, old: Int) {
+  if bit_and(old, 1) != 0 { let _ = rt_syscall(202, b, 129, 1, 0, 0, 0) }
+}
+fn rt_sleep_on(b: Int, before: Int) {
+  if rt_claim(b, 1) == before { let _ = rt_syscall(202, b, 128, before + 1, 0, 0, 0) }
+  let _ = rt_claim(b, -1)
+}
+fn rt_listen(b: Int, before: Int) {
+  if rt_on("windows") { let _ = rt_library("WaitForSingleObject", rt_load(b + 8), 4294967295, 0, 0, 0, 0) }
+  else if rt_on("linux") { rt_sleep_on(b, before) }
+  else if rt_on("android") { rt_sleep_on(b, before) }
+  else {
+    let _ = rt_library("dispatch_semaphore_wait", rt_load(b + 8), -1, 0, 0, 0, 0)
+    let _ = rt_claim(b, 0 - rt_claim(b, 0))
+  }
+}
+
+fn rt_free_index(base: Int, stride: Int, i: Int) -> Int {
+  if i == 64 { -1 } else if rt_load(base + i * stride) == 0 { i } else { rt_free_index(base, stride, i + 1) }
+}
+// Bell, next generation, then 64 slots of 128 bytes. First four words: ticket, service, done, owner bell.
+fn rt_async_reserve(kind: Int) -> Int {
+  if rt_load(rt_global(17416)) == 0 {
+    let page = rt_syscall(9, 0, 16384, 3, 34, -1, 0)
+    if page < 0 { 0 } else if !rt_bell_init(page) {
+      let _ = rt_syscall(11, page, 16384, 0, 0, 0, 0)
+      0
+    } else {
+      rt_store(rt_global(17416), page)
+      rt_async_reserve(kind)
+    }
+  } else {
+    let page = rt_load(rt_global(17416))
+    let free = rt_free_index(page + 64, 128, 0)
+    let generation = rt_load(page + 16) + 64
+    if free < 0 || generation <= 0 { 0 } else {
+      rt_store(page + 16, generation)
+      let slot = page + 64 + free * 128
+      rt_store(slot, generation + free)
+      rt_store(slot + 8, kind)
+      rt_store(slot + 16, 0)
+      rt_store(slot + 24, page)
+      slot
+    }
+  }
+}
+fn rt_async_ticket(slot: Int, t: Int) -> Int { rt_wrapped(t, 0, rt_load(slot)) }
+fn rt_wrapped(t: Int, tag: Int, x: Int) -> Int {
+  let p = rt_data(1, t, tag)
+  rt_store(p + 24, x)
+  p
+}
+fn rt_async_find(ticket: Int, kind: Int) -> Int {
+  let id = rt_load(ticket + 24)
+  let page = rt_load(rt_global(17416))
+  let slot = page + 64 + bit_and(id, 63) * 128
+  if page != 0 && id > 0 && rt_load(slot) == id && (kind == 0 || rt_load(slot + 8) == kind) { slot } else { 0 }
+}
+fn rt_async_publish(slot: Int) {
+  let bell = rt_load(slot + 24)
+  let _ = rt_claim(slot + 16, 1)
+  rt_ring(bell)
+}
+fn rt_async_done(slot: Int) -> Bool { rt_claim(slot + 16, 0) != 0 }
+fn rt_async_release(slot: Int) { rt_store(slot, 0) }
+fn rt_case(t: Int, tag: Int) -> Int { rt_load(t + 48 + tag * 32) }
+fn rt_field_type(t: Int, tag: Int) -> Int { rt_load(rt_load(t + 48 + tag * 32)) }
+fn host_Async_ready(tickets: Int, wait: Bool, t: Int, e: Int) -> Int fails Int {
+  let page = rt_load(rt_global(17416))
+  if page == 0 || rt_load(tickets + 16) == 0 { rt_rel(tickets); fail rt_case(e, 1) }
+  let found = if rt_on("wasm") { -1 } else { rt_ready(page, tickets, wait) }
+  rt_rel(tickets)
+  if found < 0 { fail rt_case(e, 1) }
+  if found == 0 { rt_none(t) } else { rt_some(t, found) }
+}
+fn rt_ready(page: Int, tickets: Int, wait: Bool) -> Int {
+  let before = rt_claim(page, 0)
+  let chosen = for i in 0..rt_load(tickets + 16) with found = 0 {
+    let ticket = rt_load(tickets + 32 + i * 8)
+    let slot = rt_async_find(ticket, 0)
+    if slot == 0 { -1 } else if found == 0 && rt_async_done(slot) { ticket } else { found }
+  }
+  if chosen == 0 && wait { rt_listen(page, before); rt_ready(page, tickets, wait) }
+  else if chosen > 0 { rt_keep(chosen) } else { chosen }
+}
+
+// File slots: claim word, retained request, stream, result code, output buffer, capacity and lane.
+// Each lane has one owner and one consumer. Publish the pointer before advancing the tail. Outstanding
+// includes finished but uncollected work, so even a caller that never collects cannot grow the queue.
+fn rt_file_lane(page: Int) -> Int {
+  let first = page + 12288
+  let lane = for i in 1..4 with best = first {
+    let candidate = first + i * 256
+    if rt_load(candidate + 16) < rt_load(best + 16) { candidate } else { best }
+  }
+  if rt_load(lane + 16) >= 4 { 0 }
+  else if rt_load(lane + 24) != 0 { lane }
+  else if rt_load(lane + 8) == 0 && !rt_bell_init(lane) { -1 }
+  else if !rt_async_spawn(rt_worker_address("rt_file_worker"), lane) { -1 }
+  else { rt_store(lane + 24, 1); lane }
+}
+fn rt_file_worker(lane: Int) -> Int { rt_file_loop(lane, 0) }
+fn rt_file_loop(lane: Int, head: Int) -> Int {
+  let before = rt_claim(lane, 0)
+  if rt_claim(lane + 32, 0) == head {
+    rt_listen(lane, before)
+    rt_file_loop(lane, head)
+  } else {
+    let slot = rt_load(lane + 64 + bit_and(head, 3) * 8)
+    let code = if rt_claim(slot + 32, 1) != 0 { -1000000 } else { rt_file_run(slot, rt_load(slot + 40)) }
+    rt_store(slot + 56, code)
+    rt_async_publish(slot)
+    rt_file_loop(lane, head + 1)
+  }
+}
+fn rt_good_path(path: Int) -> Bool {
+  let n = rt_size(path)
+  if n == 0 || n > 65535 || rt_line_byte(rt_at(path), 0, n, 0) != n { false }
+  else if rt_on("windows") {
+    // MB_ERR_INVALID_CHARS: replacing a malformed sequence could truncate a different file.
+    rt_low_result(rt_library("MultiByteToWideChar", 65001, 8, rt_at(path), n, 0, 0)) != 0
+  } else { true }
+}
+fn host_FileSystem_start(request: Int, t: Int, e: Int) -> Int fails Int {
+  if rt_on("wasm") { rt_rel(request); fail rt_case(e, 6) } else {
+    let slot = rt_async_reserve(1)
+    if slot == 0 { rt_rel(request); fail rt_case(e, 0) }
+    let bad = rt_queue_file(slot, request)
+    if bad >= 0 { rt_async_release(slot); rt_rel(request); fail rt_case(e, bad) }
+    rt_async_ticket(slot, t)
+  }
+}
+fn rt_queue_file(slot: Int, request: Int) -> Int {
+  let page = rt_load(slot + 24)
+  let op = rt_load(request + 16)
+  let arg = rt_load(request + 24)
+  let opening = op == 4 || op == 5
+  let id = if op >= 6 { rt_load(arg + 24) } else { 0 }
+  let handles = page + 9216
+  let index = if opening { rt_free_index(handles, 32, 0) } else { bit_and(id, 63) }
+  let stream = handles + index * 32
+  let cap = if op == 6 { rt_load(request + 32) } else if op == 3 { 1048576 } else if op == 0 { 256 } else { 0 }
+  if index < 0 { 0 }
+  else if op < 6 && (!rt_good_path(arg) || op == 2 && !rt_good_path(rt_load(request + 32))) { 4 }
+  else if op >= 6 && (id <= 0 || rt_load(stream) != id) { 4 }
+  else if op >= 6 && rt_load(stream + 8) != 0 { 5 }
+  else if op == 6 && (cap <= 0 || cap > 1048576 || rt_load(rt_load(stream + 24) + 16) != 4) { 4 }
+  else if op == 7 && (rt_load(rt_load(request + 32) + 16) > 1048576 || rt_load(rt_load(stream + 24) + 16) != 5) { 4 }
+  else {
+    let lane = rt_file_lane(page)
+    if lane <= 0 { if lane == 0 { 0 } else { 6 } } else {
+      if opening { rt_store(stream, rt_load(page + 16) + index) }
+      if op >= 4 { rt_store(stream + 8, 1) }
+      rt_store(slot + 32, 0)
+      rt_store(slot + 40, request)
+      rt_store(slot + 48, stream)
+      // Read directly into the eventual Bytes. Keep the 64 KiB chunk class in the owner's
+      // free list rather than mapping and unmapping pages for every read.
+      let size = if op == 6 { cap + 33 } else { cap }
+      let buffer = if size == 0 { 0 } else if op == 6 && size > 65536 && size <= 131072 {
+        rt_alloc_large(size, rt_big_class(size, 1), true)
+      } else { rt_alloc(size) }
+      if op == 6 { rt_store(buffer + 24, cap) }
+      rt_store(slot + 64, buffer)
+      rt_store(slot + 72, cap)
+      rt_store(slot + 80, lane)
+      rt_store(lane + 16, rt_load(lane + 16) + 1)
+      let tail = rt_claim(lane + 32, 0)
+      rt_store(lane + 64 + bit_and(tail, 3) * 8, slot)
+      let _ = rt_claim(lane + 32, 1)
+      rt_ring(lane)
+      -1
+    }
+  }
+}
+fn host_FileSystem_cancel(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 1)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  if rt_claim(slot + 32, 1) != 0 { fail rt_case(e, 3) }
+  0
+}
+fn rt_file_run(slot: Int, request: Int) -> Int {
+  let op = rt_load(request + 16)
+  let arg = rt_load(request + 24)
+  let buffer = rt_load(slot + 64)
+  if op == 0 { rt_syscall(332, -100, rt_at(arg), 256, 579, buffer, 0) }
+  else if op == 1 { rt_syscall(258, -100, rt_at(arg), 511, 0, 0, 0) }
+  else if op == 2 { rt_syscall(264, -100, rt_at(arg), -100, rt_at_too(rt_load(request + 32)), 0, 0) }
+  else if op == 3 { rt_walk(-100, rt_at(arg), buffer, 0, 0, 0) }
+  else if op == 4 || op == 5 { rt_open(arg, if op == 4 { 524288 } else { 524865 }, 438) }
+  else {
+    let f = rt_load(rt_load(slot + 48) + 16)
+    if op == 6 { rt_chunk(f, buffer + 32, rt_load(slot + 72)) }
+    else if op == 7 {
+      let bytes = rt_load(request + 32)
+      rt_write(f, bytes + 32, rt_load(bytes + 16))
+    } else { rt_syscall(3, f, 0, 0, 0, 0, 0) }
+  }
+}
+fn rt_chunk(f: Int, address: Int, n: Int) -> Int {
+  let got = rt_syscall(0, f, address, n, 0, 0, 0)
+  if got == -4 { rt_chunk(f, address, n) } else { got }
+}
+fn host_FileSystem_collect(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 1)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  if !rt_async_done(slot) { rt_none(t) } else {
+    let request = rt_load(slot + 40)
+    let op = rt_load(request + 16)
+    let stream = rt_load(slot + 48)
+    let code = rt_load(slot + 56)
+    let buffer = rt_load(slot + 64)
+    let lane = rt_load(slot + 80)
+    let result = if code == -1000000 { rt_case(e, 2) } else if code < 0 {
+      let path = rt_load((if op >= 6 { rt_load(stream + 24) } else { request }) + 24)
+      rt_wrapped(e, 7, rt_file_error(rt_keep(path), code, rt_field_type(e, 7)))
+    } else { rt_some(t, rt_file_result(rt_field_type(t, 1), op, stream, code, buffer)) }
+    if op >= 4 { rt_store(stream + 8, 0) }
+    if op == 4 || op == 5 {
+      if code < 0 { rt_store(stream, 0) } else { rt_store(stream + 16, code); rt_store(stream + 24, rt_keep(request)) }
+    }
+    if op == 8 && code != -1000000 { rt_rel(rt_load(stream + 24)); rt_store(stream, 0) }
+    if op == 6 {
+      if code <= 0 { rt_give_back(buffer, rt_load(slot + 72) + 33) }
+    } else if buffer != 0 { rt_give_back(buffer, rt_load(slot + 72)) }
+    rt_rel(request)
+    rt_store(lane + 16, rt_load(lane + 16) - 1)
+    rt_async_release(slot)
+    if code < 0 { fail result }
+    result
+  }
+}
+fn rt_file_result(t: Int, op: Int, stream: Int, code: Int, b: Int) -> Int {
+  if op == 0 {
+    let info = rt_data(4, rt_field_type(t, 1), 0)
+    let mode = bit_and(rt_load(b + 28), 61440)
+    rt_store(info + 24, if mode == 16384 { 1 } else { 0 })
+    rt_store(info + 32, if mode == 40960 { 1 } else { 0 })
+    rt_store(info + 40, rt_load(b + 40))
+    rt_store(info + 48, rt_load(b + 112) * 1000 + rt_low_result(rt_load(b + 120)) / 1000000)
+    rt_wrapped(t, 1, info)
+  } else if op == 3 {
+    let names = rt_walk_names(b, b + code, rt_list(rt_field_type(t, 2), 0, 8))
+    rt_sort(names, rt_load(names + 16) / 2)
+    rt_wrapped(t, 2, names)
+  } else if op == 4 || op == 5 { rt_wrapped(t, 3, rt_wrapped(rt_field_type(t, 3), 0, rt_load(stream))) }
+  else if op == 6 && code == 0 { rt_case(t, 5) }
+  else if op == 6 {
+    rt_store(b, 1)
+    rt_store(b + 8, rt_field_type(t, 4))
+    rt_store(b + 16, code)
+    rt_store_byte(b + 32 + code, 0)
+    rt_wrapped(t, 4, b)
+  }
+  else { rt_case(t, 0) }
+}
+fn rt_walk_names(at: Int, end: Int, names: Int) -> Int {
+  if at >= end { names } else {
+    let n = rt_c_size(at, 0)
+    rt_walk_names(at + n + 1, end, rt_push(names, rt_text(at, n)))
+  }
+}
+
+// Pack NUL-terminated paths in the owner's buffer. Reopen children relative to the directory we
+// examined, never through a symlink. Windows pins the ancestors and opens reparse points themselves.
+fn rt_walk(folder: Int, path: Int, out: Int, used: Int, offset: Int, depth: Int) -> Int {
+  if depth >= 64 { -40 } else {
+    let name = if rt_on("windows") { path } else { path + offset }
+    // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. Linux ARM64 uses different bits for the latter two.
+    let flags = if rt_on("linux-arm64") { 573440 } else if rt_on("android-arm64") { 573440 } else { 720896 }
+    let f = rt_syscall(257, folder, name, flags, 0, 0, 0)
+    if f < 0 { f } else {
+      let entries = rt_alloc(32768)
+      let end = rt_walk_blocks(f, path, out, used, depth, entries)
+      rt_give_back(entries, 32768)
+      rt_close(f)
+      end
+    }
+  }
+}
+fn rt_walk_blocks(f: Int, path: Int, out: Int, used: Int, depth: Int, entries: Int) -> Int {
+  let n = rt_syscall(217, f, entries, 32768, 0, 0, 0)
+  if n < 0 { n } else if n == 0 { used } else {
+    let next = rt_walk_entries(f, path, out, used, depth, entries, entries + n)
+    if next < 0 { next } else { rt_walk_blocks(f, path, out, next, depth, entries) }
+  }
+}
+fn rt_walk_entries(f: Int, path: Int, out: Int, used: Int, depth: Int, at: Int, end: Int) -> Int {
+  if at >= end { used } else {
+    let name = at + 19
+    let n = rt_c_size(name, 0)
+    let next = at + rt_load_byte(at + 16) + rt_load_byte(at + 17) * 256
+    let skip = rt_load_byte(name) == 46 && (n == 1 || n == 2 && rt_load_byte(name + 1) == 46)
+    let after = if skip { used } else { rt_walk_child(f, path, out, used, depth, name, n) }
+    if after < 0 { after } else { rt_walk_entries(f, path, out, after, depth, next, end) }
+  }
+}
+fn rt_walk_child(f: Int, path: Int, out: Int, used: Int, depth: Int, name: Int, n: Int) -> Int {
+  let len = rt_c_size(path, 0)
+  let last = rt_load_byte(path + len - 1)
+  // C: means the current folder on that drive, whereas C:/ means its root.
+  let slash = if rt_on("windows") { last != 47 && last != 92 && !(len == 2 && last == 58) } else { last != 47 }
+  let offset = if slash { len + 1 } else { len }
+  let after = used + offset + n + 1
+  if after > 1048576 { -7 } else {
+    let child = out + used
+    rt_copy(child, path, len)
+    if slash {
+      // Extended Windows paths do not translate forward slashes.
+      let sep = if rt_on("windows") { if len >= 4 && rt_load_byte(path) == 92 && rt_load_byte(path + 1) == 92 { 92 } else { 47 } } else { 47 }
+      rt_store_byte(child + len, sep)
+    }
+    rt_copy(child + offset, name, n + 1)
+    let info = rt_alloc(256)
+    let part = if rt_on("windows") { child } else { name }
+    let code = rt_syscall(332, f, part, 256, 579, info, 0)
+    let directory = code == 0 && bit_and(rt_load(info + 28), 61440) == 16384
+    rt_give_back(info, 256)
+    if code < 0 { code } else if directory { rt_walk(f, child, out, after, offset, depth + 1) } else { after }
+  }
+}

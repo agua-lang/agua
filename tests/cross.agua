@@ -11,6 +11,7 @@ struct Case { name: Str, path: Str, runs: Bool }
 fn cases() -> List<Case> {
   [
     Case { name: "hello", path: "examples/hello.agua", runs: true },
+    Case { name: "files", path: "tests/files.agua", runs: true },
     Case { name: "phone", path: "tests/phone.agua", runs: true },
     Case { name: "memory", path: "tests/memory.agua", runs: true },
     Case { name: "parallel", path: "tests/parallel.agua", runs: true },

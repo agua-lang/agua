@@ -1,0 +1,205 @@
+// The same spelling can name different files on different systems. Never guess from the text.
+pub enum Style { Unix, Windows }
+
+fn slashes(style: Style, path: Str) -> Str {
+  if style == Windows && path.find_text("\\", 0) != None { path.split("\\").join("/") } else { path }
+}
+
+fn drive(s: Str, at: Int) -> Bool {
+  if s.size() < at + 2 || s.byte(at + 1) != 58 { false } else {
+    let c = s.byte(at)
+    c >= 65 && c <= 90 || c >= 97 && c <= 122
+  }
+}
+
+fn separator(c: Int) -> Bool { c == 47 || c == 92 }
+
+fn next_sep(s: Str, i: Int, verbatim: Bool) -> Int {
+  if i == s.size() || s.byte(i) == 92 || !verbatim && s.byte(i) == 47 { i }
+  else { next_sep(s, i + 1, verbatim) }
+}
+
+// A regular UNC volume needs both server and share. In a verbatim prefix only backslashes separate names.
+fn volume(s: Str) -> Int ensures result >= 0 && result <= s.size() {
+  if drive(s, 0) { 2 }
+  else if s.size() < 2 || !separator(s.byte(0)) || !separator(s.byte(1)) { 0 }
+  else if s.starts_with("\\\\?\\") && !s.starts_with("\\\\?\\UNC\\") {
+    if drive(s, 4) && (s.size() == 6 || separator(s.byte(6))) { 6 }
+    else { next_sep(s, 4, true) }
+  } else if s.size() >= 4 && s.byte(2) == 46 && separator(s.byte(3)) { next_sep(s, 4, false) }
+  else {
+    let verbatim = s.starts_with("\\\\?\\UNC\\")
+    let start = if verbatim { 8 } else { 2 }
+    let server = next_sep(s, start, verbatim)
+    let share = if server == s.size() { server } else { next_sep(s, server + 1, verbatim) }
+    if !verbatim && (server == start || share <= server + 1) { 0 } else { share }
+  }
+}
+
+fn device(s: Str) -> Bool { s.starts_with("//?/") || s.starts_with("//./") }
+
+// A rooted name keeps the drive or share. A name with its own volume replaces both.
+pub fn join_path(style: Style, folder: Str, name: Str) -> Str {
+  let n = folder.size()
+  let win = match style { Unix => false, Windows => true }
+  if n == 0 { name } else if !win {
+    if name.size() > 0 && name.byte(0) == 47 { name }
+    else if folder.byte(n - 1) == 47 { folder ++ name }
+    else { folder ++ "/" ++ name }
+  } else if volume(name) > 0 { name }
+  else if name.size() > 0 && folder.starts_with("\\\\?\\") {
+    // Windows does not resolve . or .. after a verbatim prefix. Resolve the appended components here.
+    let v = volume(folder)
+    let base = if separator(name.byte(0)) { [] } else { folder.slice(v, n).split("\\") }
+    let kept = base.len()
+    let parts = base ++ slashes(Windows, name).split("/")
+    folder.slice(0, v) ++ "\\" ++ remaining(parts, parts.len(), kept, 0, true, []).reverse().join("\\")
+  } else if name.size() > 0 && separator(name.byte(0)) { folder.slice(0, volume(folder)) ++ name }
+  else if separator(folder.byte(n - 1)) || n == 2 && drive(folder, 0) { folder ++ name }
+  else { folder ++ "\\" ++ name }
+}
+
+// Inspect the original bytes. Only a verbatim Windows path treats / as part of a name.
+fn divides(c: Int, win: Bool, verbatim: Bool) -> Bool { c == 47 && !verbatim || c == 92 && win }
+
+// Keep a leading relative dot, but skip separators and trailing current-directory components.
+fn trim_end(s: Str, end: Int, root: Int, win: Bool, verbatim: Bool) -> Int {
+  if end <= root { root } else {
+    let c = s.byte(end - 1)
+    if divides(c, win, verbatim) { trim_end(s, end - 1, root, win, verbatim) }
+    else if c == 46 && !verbatim && end > 1 && divides(s.byte(end - 2), win, false) {
+      trim_end(s, end - 2, root, win, false)
+    } else { end }
+  }
+}
+
+// Scan back to the separator. Only a dot or another separator can require further trimming.
+fn before_name(s: Str, i: Int, root: Int, win: Bool, verbatim: Bool) -> Option<Str> {
+  if i <= root { Some(s.slice(0, root)) } else {
+    let c = s.byte(i)
+    if c == 47 && !verbatim || c == 92 && win {
+      let prev = s.byte(i - 1)
+      let cut = if prev == 46 || prev == 47 || win && prev == 92 { trim_end(s, i, root, win, verbatim) } else { i }
+      Some(s.slice(0, cut))
+    } else { before_name(s, i - 1, root, win, verbatim) }
+  }
+}
+
+pub fn parent(style: Style, path: Str) -> Option<Str> {
+  let win = match style { Unix => false, Windows => true }
+  let v = if win { volume(path) } else { 0 }
+  let verbatim = v >= 4 && path.starts_with("\\\\?\\")
+  let n = path.size()
+  let root = if v < n && (path.byte(v) == 47 || win && path.byte(v) == 92) { v + 1 } else { v }
+  if n <= root { None } else {
+    let last = path.byte(n - 1)
+    let end = if last == 46 || last == 47 || win && last == 92 { trim_end(path, n, root, win, verbatim) } else { n }
+    // The last byte of a nonempty component cannot be its preceding separator.
+    if end == root { None } else { before_name(path, end - 2, root, win, verbatim) }
+  }
+}
+
+fn suffix(s: Str, v: Int, i: Int, end: Int, win: Bool, verbatim: Bool) -> Option<Str> {
+  if i <= v { None } else {
+    let c = s.byte(i)
+    if c == 47 && !verbatim || c == 92 && win { None }
+    else if c != 46 { suffix(s, v, i - 1, end, win, verbatim) }
+    else {
+      let prev = s.byte(i - 1)
+      if prev == 47 && !verbatim || prev == 92 && win { None }
+      else if i == end - 1 && prev == 46 && (i == v + 1 || divides(s.byte(i - 2), win, verbatim)) { None }
+      else { Some(s.slice(i + 1, end)) }
+    }
+  }
+}
+
+pub fn extension(style: Style, path: Str) -> Option<Str> {
+  let win = match style { Unix => false, Windows => true }
+  let v = if win { volume(path) } else { 0 }
+  let verbatim = v >= 4 && path.starts_with("\\\\?\\")
+  let n = path.size()
+  if n <= v { None } else {
+    let last = path.byte(n - 1)
+    if last == 46 || last == 47 || win && last == 92 {
+      let end = trim_end(path, n, v, win, verbatim)
+      suffix(path, v, end - 1, end, win, verbatim)
+    } else { suffix(path, v, n - 2, n, win, verbatim) }
+  }
+}
+
+// Scan backwards so that .. cancels one ordinary component without copying a stack.
+// In a verbatim base, . and .. are literal names, not instructions for cleaning the base.
+fn remaining(parts: List<Str>, n: Int, base: Int, up: Int, rooted: Bool, names: List<Str>) -> List<Str> {
+  if n == 0 {
+    for _ in 0..(if rooted { 0 } else { up }) with out = names { out.push("..") }
+  } else {
+    let part = parts[n - 1]
+    if part == "" || n > base && part == "." { remaining(parts, n - 1, base, up, rooted, names) }
+    else if n > base && part == ".." { remaining(parts, n - 1, base, up + 1, rooted, names) }
+    else if n <= base && (part == "." || part == "..") { remaining(parts, n - 1, base, 0, rooted, names.push(part)) }
+    else if up > 0 { remaining(parts, n - 1, base, up - 1, rooted, names) }
+    else { remaining(parts, n - 1, base, up, rooted, names.push(part)) }
+  }
+}
+
+pub fn normalize(style: Style, path: Str) -> Str ensures result.size() > 0 {
+  let s = slashes(style, path)
+  if style == Windows && device(s) { path } else {
+    // Cleaning an incomplete network path must not turn it into a local path.
+    let prefix_size = if style == Unix { 0 } else { volume(s) }
+    let v = if prefix_size == 0 && style == Windows && s.size() > 2 && s.starts_with("//") && s.byte(2) != 47 {
+      next_sep(s, 2, false)
+    } else { prefix_size }
+    let rooted = s.has_at(v, "/") || v > 2
+    let parts = s.slice(v, s.size()).split("/")
+    let names = remaining(parts, parts.len(), 0, 0, rooted, [])
+    let tail = names.reverse().join("/")
+    let prefix = s.slice(0, v)
+    if rooted && v > 2 && tail == "" { prefix }
+    else if rooted && v == 0 && style == Windows && tail.starts_with("??") { "/./" ++ tail }
+    else if rooted { prefix ++ "/" ++ tail }
+    else if tail == "" { prefix ++ "." }
+    // Removing a component must never turn a relative path into a drive path.
+    else if style == Windows && v == 0 && drive(tail, 0) { "./" ++ tail }
+    else { prefix ++ tail }
+  }
+}
+
+test "volumes, rooted names and relative drives" {
+  assert join_path(Windows, "C:", "a") == "C:a"
+  assert join_path(Windows, "C:/a", "\\b") == "C:\\b"
+  assert join_path(Windows, "C:/a", "D:b") == "D:b"
+  assert join_path(Windows, "\\\\host\\share\\a", "/b") == "\\\\host\\share/b"
+  assert join_path(Windows, "\\\\?\\C:\\dir\\..", "child") == "\\\\?\\C:\\dir\\..\\child"
+  assert join_path(Unix, "a", "/b") == "/b"
+  assert parent(Windows, "C:\\a\\") == Some("C:\\")
+  assert parent(Windows, "C:a") == Some("C:")
+  assert parent(Windows, "//host/share") == None
+  assert parent(Unix, "/") == None
+  assert parent(Unix, "a\\b") == Some("")
+  assert extension(Unix, "x.y/.env") == None
+  assert extension(Windows, "x.y\\.env.💧") == Some("💧")
+  assert extension(Unix, "a.") == Some("")
+  assert extension(Unix, "..") == None
+}
+
+test "lexical cleanup keeps roots and leading parents" {
+  assert normalize(Unix, "a/./b//../../..//c") == "../c"
+  assert normalize(Unix, "/../../é/") == "/é"
+  assert normalize(Unix, "a/..") == "."
+  assert normalize(Windows, "C:..\\x") == "C:../x"
+  assert normalize(Windows, "C:\\..\\x") == "C:/x"
+  assert normalize(Windows, "\\\\host\\share\\..\\x") == "//host/share/x"
+  assert normalize(Windows, "\\\\host") == "//host"
+  assert normalize(Windows, "a/../C:/x") == "./C:/x"
+  assert normalize(Windows, "\\a\\..\\??\\C:\\x") == "/./??/C:/x"
+  assert normalize(Windows, "///a/../x") == "/x"
+  assert normalize(Windows, "\\\\?\\C:\\a\\..") == "\\\\?\\C:\\a\\.."
+}
+
+test "cleaning twice has no further effect" (s: Str) {
+  for style in [Unix, Windows] {
+    let clean = normalize(style, s)
+    assert normalize(style, clean) == clean
+  }
+}

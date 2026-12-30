@@ -1379,7 +1379,8 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         } else {
           arguments(args, turns(e), 0)
           // A function of the runtime that ends with a call needs its frame no more. Its values have no owners to release.
-          let leaves = tail && Gen.is_raw() && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
+          // A plain callee does not clear the caller's failure register on success.
+          let leaves = tail && Gen.is_raw() && (!Gen.can_fail() || sig.failure != None) && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
           if leaves { Machine.leave_to(key) } else { Machine.call_piece(key) }
         }
         again
@@ -1602,6 +1603,29 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "rt_give_up" => {
       value(args[0], false)
       Machine.give_up()
+      true
+    }
+    "rt_worker_address" => {
+      match args[0].kind {
+        KStr(name) => Machine.address(0, raw(name), 0)
+        _ => trap("a worker needs a function name")
+      }
+      true
+    }
+    "rt_linux_thread" => {
+      // clone returns on a fresh stack in the child. Enter the worker before touching any parent slots.
+      value(args[0], false)
+      Machine.copy(2, 0)
+      Machine.number(0, 56)
+      Machine.number(1, 331520) // VM, FS, FILES, SIGHAND, THREAD, SYSVSEM
+      for i in 3..7 { Machine.number(i, 0) }
+      Machine.call_system(56)
+      let parent = Machine.new_label()
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_unequal(), parent)
+      Machine.copy(0, if Gen.whole().target.ends_with("x64") { 3 } else { 1 })
+      Machine.call_piece(raw("rt_async_entry"))
+      Machine.place_label(parent)
       true
     }
     "rt_syscall" => {

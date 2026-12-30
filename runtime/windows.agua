@@ -36,11 +36,12 @@ fn rt_wide_text(at: Int, n: Int) -> Int {
 }
 fn rt_wide_path(path: Int) -> Int { rt_wide_text(path, rt_c_size(path, 0)) }
 // The text that `n` units of UTF-16 stand for, as an object, however short.
-fn rt_from_wide(at: Int, n: Int) -> Int {
+fn rt_from_wide(at: Int, n: Int) -> Int { rt_convert_wide(at, n, 0) }
+fn rt_convert_wide(at: Int, n: Int, flags: Int) -> Int {
   let s = rt_sized(rt_text_type(), 0, n * 3, 33 + n * 3)
   let args = rt_alloc(80)
   rt_store(args, 65001)
-  rt_store(args + 8, 0)
+  rt_store(args + 8, flags)
   rt_store(args + 16, at)
   rt_store(args + 24, n)
   rt_store(args + 32, s + 32)
@@ -262,7 +263,8 @@ fn rt_windows_217(f: Int, buffer: Int, _n: Int) -> Int {
   let entries = rt_alloc(16384)
   let ok = rt_win(rt_library("GetFileInformationByHandleEx", f, 10, entries, 16384, 0, 0))
   let n = if ok != 0 {
-    rt_win_entries(entries, buffer) - buffer
+    let end = rt_win_entries(entries, buffer)
+    if end < 0 { end } else { end - buffer }
   } else if rt_win(rt_library("GetLastError", 0, 0, 0, 0, 0, 0)) == 18 {
     0
   } else {
@@ -272,7 +274,8 @@ fn rt_windows_217(f: Int, buffer: Int, _n: Int) -> Int {
   n
 }
 fn rt_win_entries(from: Int, to: Int) -> Int {
-  let name = rt_from_wide(from + 104, rt_win(rt_load(from + 60)) / 2)
+  // WC_ERR_INVALID_CHARS: a replacement character could point the walk at a sibling.
+  let name = rt_convert_wide(from + 104, rt_win(rt_load(from + 60)) / 2, 128)
   let n = rt_load(name + 16)
   let size = n + 20
   rt_store_byte(to + 16, size)
@@ -280,7 +283,7 @@ fn rt_win_entries(from: Int, to: Int) -> Int {
   rt_copy(to + 19, name + 32, n + 1)
   rt_rel(name)
   let more = rt_win(rt_load(from))
-  if more == 0 { to + size } else { rt_win_entries(from + more, to + size) }
+  if n == 0 { -84 } else if more == 0 { to + size } else { rt_win_entries(from + more, to + size) }
 }
 // openat, mkdirat, unlinkat, renameat, fchmodat and readlinkat
 fn rt_windows_257(_folder: Int, path: Int, flags: Int, _mode: Int) -> Int {
@@ -289,17 +292,39 @@ fn rt_windows_257(_folder: Int, path: Int, flags: Int, _mode: Int) -> Int {
   let kind = bit_and(flags, 3)
   rt_store(args, wide + 32)
   rt_store(args + 8, if kind == 0 { 2147483648 } else if kind == 1 { 1073741824 } else { 3221225472 })
-  // Others may read, write and remove it meanwhile.
-  rt_store(args + 16, 7)
+  // Pin a directory while walking its children. Never follow a junction on the way down.
+  let walking = bit_and(flags, 65536) != 0
+  rt_store(args + 16, if walking { 1 } else { 7 })
   rt_store(args + 24, 0)
   rt_store(args + 32, if bit_and(flags, 64) != 0 { 2 } else { 3 })
   // Folders can be opened too.
-  rt_store(args + 40, if kind == 0 { 33554560 } else { 128 })
+  rt_store(args + 40, if walking { 35651584 } else if kind == 0 { 33554560 } else { 128 })
   rt_store(args + 48, 0)
   let f = rt_library_long("CreateFileW", args)
   rt_give_back(args, 80)
   let done = if f == -1 { rt_win_mistake() } else { f }
   rt_rel(wide)
+  if walking && done >= 0 {
+    let info = rt_alloc(64)
+    let ok = rt_win_done(rt_library("GetFileInformationByHandle", f, info, 0, 0, 0, 0))
+    let safe = ok == 0 && bit_and(rt_load(info), 1040) == 16
+    rt_give_back(info, 64)
+    if safe { done } else { rt_close(f); if ok < 0 { ok } else { -20 } }
+  } else { done }
+}
+fn rt_windows_332(_folder: Int, path: Int, _flags: Int, _mask: Int, out: Int) -> Int {
+  let wide = rt_wide_path(path)
+  let done = rt_win_done(rt_library("GetFileAttributesExW", wide + 32, 0, out, 0, 0, 0))
+  rt_rel(wide)
+  if done == 0 {
+    let flags = rt_win(rt_load(out))
+    let ticks = rt_load(out + 20)
+    let size = rt_shl(rt_win(rt_load(out + 28)), 32) + rt_win(rt_load(out + 32))
+    rt_store(out + 28, if bit_and(flags, 1024) != 0 { 40960 } else if bit_and(flags, 16) != 0 { 16384 } else { 32768 })
+    rt_store(out + 40, size)
+    rt_store(out + 112, ticks / 10000000 - 11644473600)
+    rt_store(out + 120, ticks % 10000000 * 100)
+  }
   done
 }
 fn rt_windows_258(_folder: Int, path: Int, _mode: Int) -> Int {

@@ -173,6 +173,7 @@ layer Wasm(
   }
   // Memory starts out as zeros, and the host sets up the stack.
   fn enter_program(_globals: Int, _limit: Int) {}
+  fn enter_worker(_linux: Bool) { trap("WebAssembly has no native threads") }
   // The host notices when the stack is used up.
   fn compare_argument(_reg: Int, _n: Int) { trap("WebAssembly returns only at the end") }
   fn return_early() { trap("WebAssembly returns only at the end") }

@@ -133,6 +133,8 @@ A function that touches the outside world says so with `needs`, and so do its ca
 |---|---|
 | `Console` | `print(line)`, `print_error(line)`, `read_line() -> Option<Str>` |
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
+| `FileSystem` | `start(request: FileRequest) -> Ticket`, `collect(ticket: Ticket) -> Option<FileResult>`, `cancel(ticket: Ticket)`; all `fails AsyncError` |
+| `Async` | `ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError` |
 | `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
 | `Subprocess` | `start(commands, input, folder) -> Int fails SubprocessError`, `collect(job, wait) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(job) -> Bool` |
@@ -140,6 +142,9 @@ A function that touches the outside world says so with `needs`, and so do its ca
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
 `Files.write_at` changes a part of a file that exists.
+
+`Files` waits for each operation. With [`FileSystem` and `Async`](files.md), you can start several operations and
+collect whichever finishes first. The built-in `paths` module joins and cleans Unix and Windows paths without any service.
 
 `Clock.now_ms()` counts milliseconds since 1970-01-01 at midnight UTC. It can move backwards when the system adjusts
 its clock. To measure elapsed time, subtract two `Clock.monotonic_ms()` readings in the same program. They can be equal.

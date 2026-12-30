@@ -1,0 +1,324 @@
+// Adapted from rust-lang/rust 1.75.0, library/std/src/path/tests.rs (MIT).
+// Copyright The Rust Project Contributors.
+// Permission is hereby granted, free of charge, to any
+// person obtaining a copy of this software and associated
+// documentation files (the "Software"), to deal in the
+// Software without restriction, including without
+// limitation the rights to use, copy, modify, merge,
+// publish, distribute, sublicense, and/or sell copies of
+// the Software, and to permit persons to whom the Software
+// is furnished to do so, subject to the following
+// conditions:
+//
+// The above copyright notice and this permission notice
+// shall be included in all copies or substantial portions
+// of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+// ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+// TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+// PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+// SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+// CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+// OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+// IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+test "Rust Unix decomposition" {
+  let style = paths::Unix
+  assert paths::parent(style, "") == None
+  assert paths::extension(style, "") == None
+  assert paths::parent(style, "foo") == Some("")
+  assert paths::extension(style, "foo") == None
+  assert paths::parent(style, "/") == None
+  assert paths::extension(style, "/") == None
+  assert paths::parent(style, "/foo") == Some("/")
+  assert paths::extension(style, "/foo") == None
+  assert paths::parent(style, "foo/") == Some("")
+  assert paths::extension(style, "foo/") == None
+  assert paths::parent(style, "/foo/") == Some("/")
+  assert paths::extension(style, "/foo/") == None
+  assert paths::parent(style, "foo/bar") == Some("foo")
+  assert paths::extension(style, "foo/bar") == None
+  assert paths::parent(style, "/foo/bar") == Some("/foo")
+  assert paths::extension(style, "/foo/bar") == None
+  assert paths::parent(style, "///foo///") == Some("/")
+  assert paths::extension(style, "///foo///") == None
+  assert paths::parent(style, "///foo///bar") == Some("///foo")
+  assert paths::extension(style, "///foo///bar") == None
+  assert paths::parent(style, "./.") == Some("")
+  assert paths::extension(style, "./.") == None
+  assert paths::parent(style, "/..") == Some("/")
+  assert paths::extension(style, "/..") == None
+  assert paths::parent(style, "../") == Some("")
+  assert paths::extension(style, "../") == None
+  assert paths::parent(style, "foo/.") == Some("")
+  assert paths::extension(style, "foo/.") == None
+  assert paths::parent(style, "foo/..") == Some("foo")
+  assert paths::extension(style, "foo/..") == None
+  assert paths::parent(style, "foo/./") == Some("")
+  assert paths::extension(style, "foo/./") == None
+  assert paths::parent(style, "foo/./bar") == Some("foo")
+  assert paths::extension(style, "foo/./bar") == None
+  assert paths::parent(style, "foo/../") == Some("foo")
+  assert paths::extension(style, "foo/../") == None
+  assert paths::parent(style, "foo/../bar") == Some("foo/..")
+  assert paths::extension(style, "foo/../bar") == None
+  assert paths::parent(style, "./a") == Some(".")
+  assert paths::extension(style, "./a") == None
+  assert paths::parent(style, ".") == Some("")
+  assert paths::extension(style, ".") == None
+  assert paths::parent(style, "./") == Some("")
+  assert paths::extension(style, "./") == None
+  assert paths::parent(style, "a/b") == Some("a")
+  assert paths::extension(style, "a/b") == None
+  assert paths::parent(style, "a//b") == Some("a")
+  assert paths::extension(style, "a//b") == None
+  assert paths::parent(style, "a/./b") == Some("a")
+  assert paths::extension(style, "a/./b") == None
+  assert paths::parent(style, "a/b/c") == Some("a/b")
+  assert paths::extension(style, "a/b/c") == None
+  assert paths::parent(style, ".foo") == Some("")
+  assert paths::extension(style, ".foo") == None
+  assert paths::parent(style, "a/.foo") == Some("a")
+  assert paths::extension(style, "a/.foo") == None
+  assert paths::parent(style, "a/.rustfmt.toml") == Some("a")
+  assert paths::extension(style, "a/.rustfmt.toml") == Some("toml")
+  assert paths::parent(style, "a/.x.y.z") == Some("a")
+  assert paths::extension(style, "a/.x.y.z") == Some("z")
+  assert paths::parent(style, "foo//bar") == Some("foo")
+  assert paths::extension(style, "foo.") == Some("")
+  assert paths::extension(style, "foo.txt") == Some("txt")
+  assert paths::extension(style, "foo.bar.txt") == Some("txt")
+  assert paths::extension(style, "foo.bar.") == Some("")
+  assert paths::extension(style, "..") == None
+  assert paths::extension(style, ".x.y.z") == Some("z")
+  assert paths::extension(style, "..x.y.z") == Some("z")
+}
+
+test "Rust Unix push" {
+  let style = paths::Unix
+  assert paths::join_path(style, "", "foo") == "foo"
+  assert paths::join_path(style, "foo", "bar") == "foo/bar"
+  assert paths::join_path(style, "foo/", "bar") == "foo/bar"
+  assert paths::join_path(style, "foo//", "bar") == "foo//bar"
+  assert paths::join_path(style, "foo/.", "bar") == "foo/./bar"
+  assert paths::join_path(style, "foo./.", "bar") == "foo././bar"
+  assert paths::join_path(style, "foo", "") == "foo/"
+  assert paths::join_path(style, "foo", ".") == "foo/."
+  assert paths::join_path(style, "foo", "..") == "foo/.."
+  assert paths::join_path(style, "foo", "/") == "/"
+  assert paths::join_path(style, "/foo/bar", "/") == "/"
+  assert paths::join_path(style, "/foo/bar", "/baz") == "/baz"
+  assert paths::join_path(style, "/foo/bar", "./baz") == "/foo/bar/./baz"
+}
+
+test "Rust Windows decomposition" {
+  let style = paths::Windows
+  assert paths::parent(style, "") == None
+  assert paths::extension(style, "") == None
+  assert paths::parent(style, "foo") == Some("")
+  assert paths::extension(style, "foo") == None
+  assert paths::parent(style, "/") == None
+  assert paths::extension(style, "/") == None
+  assert paths::parent(style, "\\") == None
+  assert paths::extension(style, "\\") == None
+  assert paths::parent(style, "c:") == None
+  assert paths::extension(style, "c:") == None
+  assert paths::parent(style, "c:\\") == None
+  assert paths::extension(style, "c:\\") == None
+  assert paths::parent(style, "c:/") == None
+  assert paths::extension(style, "c:/") == None
+  assert paths::parent(style, "/foo") == Some("/")
+  assert paths::extension(style, "/foo") == None
+  assert paths::parent(style, "foo/") == Some("")
+  assert paths::extension(style, "foo/") == None
+  assert paths::parent(style, "/foo/") == Some("/")
+  assert paths::extension(style, "/foo/") == None
+  assert paths::parent(style, "foo/bar") == Some("foo")
+  assert paths::extension(style, "foo/bar") == None
+  assert paths::parent(style, "/foo/bar") == Some("/foo")
+  assert paths::extension(style, "/foo/bar") == None
+  assert paths::parent(style, "///foo///") == Some("/")
+  assert paths::extension(style, "///foo///") == None
+  assert paths::parent(style, "///foo///bar") == Some("///foo")
+  assert paths::extension(style, "///foo///bar") == None
+  assert paths::parent(style, "./.") == Some("")
+  assert paths::extension(style, "./.") == None
+  assert paths::parent(style, "/..") == Some("/")
+  assert paths::extension(style, "/..") == None
+  assert paths::parent(style, "../") == Some("")
+  assert paths::extension(style, "../") == None
+  assert paths::parent(style, "foo/.") == Some("")
+  assert paths::extension(style, "foo/.") == None
+  assert paths::parent(style, "foo/..") == Some("foo")
+  assert paths::extension(style, "foo/..") == None
+  assert paths::parent(style, "foo/./") == Some("")
+  assert paths::extension(style, "foo/./") == None
+  assert paths::parent(style, "foo/./bar") == Some("foo")
+  assert paths::extension(style, "foo/./bar") == None
+  assert paths::parent(style, "foo/../") == Some("foo")
+  assert paths::extension(style, "foo/../") == None
+  assert paths::parent(style, "foo/../bar") == Some("foo/..")
+  assert paths::extension(style, "foo/../bar") == None
+  assert paths::parent(style, "./a") == Some(".")
+  assert paths::extension(style, "./a") == None
+  assert paths::parent(style, ".") == Some("")
+  assert paths::extension(style, ".") == None
+  assert paths::parent(style, "./") == Some("")
+  assert paths::extension(style, "./") == None
+  assert paths::parent(style, "a/b") == Some("a")
+  assert paths::extension(style, "a/b") == None
+  assert paths::parent(style, "a//b") == Some("a")
+  assert paths::extension(style, "a//b") == None
+  assert paths::parent(style, "a/./b") == Some("a")
+  assert paths::extension(style, "a/./b") == None
+  assert paths::parent(style, "a/b/c") == Some("a/b")
+  assert paths::extension(style, "a/b/c") == None
+  assert paths::parent(style, "a\\b\\c") == Some("a\\b")
+  assert paths::extension(style, "a\\b\\c") == None
+  assert paths::parent(style, "\\a") == Some("\\")
+  assert paths::extension(style, "\\a") == None
+  assert paths::parent(style, "c:\\foo.txt") == Some("c:\\")
+  assert paths::extension(style, "c:\\foo.txt") == Some("txt")
+  assert paths::parent(style, "\\\\server\\share\\foo.txt") == Some("\\\\server\\share\\")
+  assert paths::extension(style, "\\\\server\\share\\foo.txt") == Some("txt")
+  assert paths::parent(style, "\\\\server\\share") == None
+  assert paths::extension(style, "\\\\server\\share") == None
+  assert paths::parent(style, "\\\\server") == Some("\\")
+  assert paths::extension(style, "\\\\server") == None
+  assert paths::parent(style, "\\\\?\\bar\\foo.txt") == Some("\\\\?\\bar\\")
+  assert paths::extension(style, "\\\\?\\bar\\foo.txt") == Some("txt")
+  assert paths::parent(style, "\\\\?\\bar") == None
+  assert paths::extension(style, "\\\\?\\bar") == None
+  assert paths::parent(style, "\\\\?\\") == None
+  assert paths::extension(style, "\\\\?\\") == None
+  assert paths::parent(style, "\\\\?\\UNC\\server\\share\\foo.txt") == Some("\\\\?\\UNC\\server\\share\\")
+  assert paths::extension(style, "\\\\?\\UNC\\server\\share\\foo.txt") == Some("txt")
+  assert paths::parent(style, "\\\\?\\UNC\\server") == None
+  assert paths::extension(style, "\\\\?\\UNC\\server") == None
+  assert paths::parent(style, "\\\\?\\UNC\\") == None
+  assert paths::extension(style, "\\\\?\\UNC\\") == None
+  assert paths::parent(style, "\\\\?\\C:\\foo.txt") == Some("\\\\?\\C:\\")
+  assert paths::extension(style, "\\\\?\\C:\\foo.txt") == Some("txt")
+  assert paths::parent(style, "\\\\?\\C:\\") == None
+  assert paths::extension(style, "\\\\?\\C:\\") == None
+  assert paths::parent(style, "\\\\?\\C:") == None
+  assert paths::extension(style, "\\\\?\\C:") == None
+  assert paths::parent(style, "\\\\?\\foo/bar") == None
+  assert paths::extension(style, "\\\\?\\foo/bar") == None
+  assert paths::parent(style, "\\\\?\\C:/foo/bar") == Some("\\\\?\\C:/")
+  assert paths::extension(style, "\\\\?\\C:/foo/bar") == None
+  assert paths::parent(style, "\\\\.\\foo\\bar") == Some("\\\\.\\foo\\")
+  assert paths::extension(style, "\\\\.\\foo\\bar") == None
+  assert paths::parent(style, "\\\\.\\foo") == None
+  assert paths::extension(style, "\\\\.\\foo") == None
+  assert paths::parent(style, "\\\\.\\foo/bar") == Some("\\\\.\\foo/")
+  assert paths::extension(style, "\\\\.\\foo/bar") == None
+  assert paths::parent(style, "\\\\.\\foo\\bar/baz") == Some("\\\\.\\foo\\bar")
+  assert paths::extension(style, "\\\\.\\foo\\bar/baz") == None
+  assert paths::parent(style, "\\\\.\\") == None
+  assert paths::extension(style, "\\\\.\\") == None
+  assert paths::parent(style, "\\\\?\\a\\b\\") == Some("\\\\?\\a\\")
+  assert paths::extension(style, "\\\\?\\a\\b\\") == None
+  assert paths::parent(style, "\\\\?\\C:\\foo.txt.zip") == Some("\\\\?\\C:\\")
+  assert paths::extension(style, "\\\\?\\C:\\foo.txt.zip") == Some("zip")
+  assert paths::parent(style, "\\\\?\\C:\\.foo.txt.zip") == Some("\\\\?\\C:\\")
+  assert paths::extension(style, "\\\\?\\C:\\.foo.txt.zip") == Some("zip")
+  assert paths::parent(style, "\\\\?\\C:\\.foo") == Some("\\\\?\\C:\\")
+  assert paths::extension(style, "\\\\?\\C:\\.foo") == None
+  assert paths::parent(style, "a/.x.y.z") == Some("a")
+  assert paths::extension(style, "a/.x.y.z") == Some("z")
+  assert paths::parent(style, "foo//bar") == Some("foo")
+  assert paths::parent(style, "C:\\a\\b") == Some("C:\\a")
+  assert paths::parent(style, "C:\\a") == Some("C:\\")
+  assert paths::parent(style, "C:\\") == None
+  assert paths::parent(style, "C:a\\b") == Some("C:a")
+  assert paths::parent(style, "C:a") == Some("C:")
+  assert paths::parent(style, "C:") == None
+  assert paths::parent(style, "\\\\server\\share\\a\\b") == Some("\\\\server\\share\\a")
+  assert paths::parent(style, "\\\\server\\share\\a") == Some("\\\\server\\share\\")
+  assert paths::parent(style, "\\\\?\\a\\b\\c") == Some("\\\\?\\a\\b")
+  assert paths::parent(style, "\\\\?\\a\\b") == Some("\\\\?\\a\\")
+  assert paths::parent(style, "\\\\?\\a") == None
+  assert paths::parent(style, "\\\\?\\C:\\a\\b") == Some("\\\\?\\C:\\a")
+  assert paths::parent(style, "\\\\?\\C:\\a") == Some("\\\\?\\C:\\")
+  assert paths::parent(style, "\\\\?\\UNC\\server\\share\\a\\b") == Some("\\\\?\\UNC\\server\\share\\a")
+  assert paths::parent(style, "\\\\?\\UNC\\server\\share\\a") == Some("\\\\?\\UNC\\server\\share\\")
+  assert paths::parent(style, "\\\\?\\UNC\\server\\share") == None
+  assert paths::parent(style, "\\\\.\\a\\b\\c") == Some("\\\\.\\a\\b")
+  assert paths::parent(style, "\\\\.\\a\\b") == Some("\\\\.\\a\\")
+  assert paths::parent(style, "\\\\.\\a") == None
+  assert paths::extension(style, "foo.") == Some("")
+  assert paths::extension(style, ".foo") == None
+  assert paths::extension(style, "foo.txt") == Some("txt")
+  assert paths::extension(style, "foo.bar.txt") == Some("txt")
+  assert paths::extension(style, "foo.bar.") == Some("")
+  assert paths::extension(style, "..") == None
+  assert paths::extension(style, ".x.y.z") == Some("z")
+  assert paths::extension(style, "..x.y.z") == Some("z")
+}
+
+test "Rust Windows push" {
+  let style = paths::Windows
+  assert paths::join_path(style, "", "foo") == "foo"
+  assert paths::join_path(style, "foo", "bar") == "foo\\bar"
+  assert paths::join_path(style, "foo/", "bar") == "foo/bar"
+  assert paths::join_path(style, "foo\\", "bar") == "foo\\bar"
+  assert paths::join_path(style, "foo//", "bar") == "foo//bar"
+  assert paths::join_path(style, "foo\\\\", "bar") == "foo\\\\bar"
+  assert paths::join_path(style, "foo/.", "bar") == "foo/.\\bar"
+  assert paths::join_path(style, "foo./.", "bar") == "foo./.\\bar"
+  assert paths::join_path(style, "foo\\.", "bar") == "foo\\.\\bar"
+  assert paths::join_path(style, "foo.\\.", "bar") == "foo.\\.\\bar"
+  assert paths::join_path(style, "foo", "") == "foo\\"
+  assert paths::join_path(style, "foo", ".") == "foo\\."
+  assert paths::join_path(style, "foo", "..") == "foo\\.."
+  assert paths::join_path(style, "foo", "/") == "/"
+  assert paths::join_path(style, "foo", "\\") == "\\"
+  assert paths::join_path(style, "/foo/bar", "/") == "/"
+  assert paths::join_path(style, "\\foo\\bar", "\\") == "\\"
+  assert paths::join_path(style, "/foo/bar", "/baz") == "/baz"
+  assert paths::join_path(style, "/foo/bar", "\\baz") == "\\baz"
+  assert paths::join_path(style, "/foo/bar", "./baz") == "/foo/bar\\./baz"
+  assert paths::join_path(style, "/foo/bar", ".\\baz") == "/foo/bar\\.\\baz"
+  assert paths::join_path(style, "c:\\", "windows") == "c:\\windows"
+  assert paths::join_path(style, "c:", "windows") == "c:windows"
+  assert paths::join_path(style, "a\\b\\c", "d") == "a\\b\\c\\d"
+  assert paths::join_path(style, "\\a\\b\\c", "d") == "\\a\\b\\c\\d"
+  assert paths::join_path(style, "a\\b", "c\\d") == "a\\b\\c\\d"
+  assert paths::join_path(style, "a\\b", "\\c\\d") == "\\c\\d"
+  assert paths::join_path(style, "a\\b", ".") == "a\\b\\."
+  assert paths::join_path(style, "a\\b", "..\\c") == "a\\b\\..\\c"
+  assert paths::join_path(style, "a\\b", "C:a.txt") == "C:a.txt"
+  assert paths::join_path(style, "a\\b", "C:\\a.txt") == "C:\\a.txt"
+  assert paths::join_path(style, "C:\\a", "C:\\b.txt") == "C:\\b.txt"
+  assert paths::join_path(style, "C:\\a\\b\\c", "C:d") == "C:d"
+  assert paths::join_path(style, "C:a\\b\\c", "C:d") == "C:d"
+  assert paths::join_path(style, "C:", "a\\b\\c") == "C:a\\b\\c"
+  assert paths::join_path(style, "C:", "..\\a") == "C:..\\a"
+  assert paths::join_path(style, "\\\\server\\share\\foo", "bar") == "\\\\server\\share\\foo\\bar"
+  assert paths::join_path(style, "\\\\server\\share\\foo", "C:baz") == "C:baz"
+  assert paths::join_path(style, "\\\\?\\C:\\a\\b", "C:c\\d") == "C:c\\d"
+  assert paths::join_path(style, "\\\\?\\C:a\\b", "C:c\\d") == "C:c\\d"
+  assert paths::join_path(style, "\\\\?\\C:\\a\\b", "C:\\c\\d") == "C:\\c\\d"
+  assert paths::join_path(style, "\\\\?\\foo\\bar", "baz") == "\\\\?\\foo\\bar\\baz"
+  assert paths::join_path(style, "\\\\?\\UNC\\server\\share\\foo", "bar") == "\\\\?\\UNC\\server\\share\\foo\\bar"
+  assert paths::join_path(style, "\\\\?\\UNC\\server\\share", "C:\\a") == "C:\\a"
+  assert paths::join_path(style, "\\\\?\\UNC\\server\\share", "C:a") == "C:a"
+  assert paths::join_path(style, "\\\\?\\UNC\\server", "foo") == "\\\\?\\UNC\\server\\foo"
+  assert paths::join_path(style, "C:\\a", "\\\\?\\UNC\\server\\share") == "\\\\?\\UNC\\server\\share"
+  assert paths::join_path(style, "\\\\.\\foo\\bar", "baz") == "\\\\.\\foo\\bar\\baz"
+  assert paths::join_path(style, "\\\\.\\foo\\bar", "C:a") == "C:a"
+  assert paths::join_path(style, "\\\\.\\foo", "..\\bar") == "\\\\.\\foo\\..\\bar"
+  assert paths::join_path(style, "\\\\?\\C:", "foo") == "\\\\?\\C:\\foo"
+  assert paths::join_path(style, "\\\\?\\C:\\bar", "../foo") == "\\\\?\\C:\\foo"
+  assert paths::join_path(style, "\\\\?\\C:\\bar", "../../foo") == "\\\\?\\C:\\foo"
+  assert paths::join_path(style, "\\\\?\\C:\\", "../foo") == "\\\\?\\C:\\foo"
+  assert paths::join_path(style, "\\\\?\\C:", "D:\\foo/./") == "D:\\foo/./"
+  assert paths::join_path(style, "\\\\?\\C:", "\\\\?\\D:\\foo\\.\\") == "\\\\?\\D:\\foo\\.\\"
+  assert paths::join_path(style, "\\\\?\\A:\\x\\y", "/foo") == "\\\\?\\A:\\foo"
+  assert paths::join_path(style, "\\\\?\\A:", "..\\foo\\.") == "\\\\?\\A:\\foo"
+  assert paths::join_path(style, "\\\\?\\A:\\x\\y", ".\\foo\\.") == "\\\\?\\A:\\x\\y\\foo"
+  assert paths::join_path(style, "\\\\?\\A:\\x\\y", "") == "\\\\?\\A:\\x\\y\\"
+}

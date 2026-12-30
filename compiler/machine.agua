@@ -118,6 +118,8 @@ service Machine {
   // The first instructions of a program: `limit` is how much stack it may use. Without a place for the globals, it is a
   // program for macOS, which starts as a C function does, or for Windows.
   fn enter_program(globals: Int, limit: Int)
+  // A nonreturning worker gets its own zeroed globals as the first argument.
+  fn enter_worker(linux: Bool)
   // Before the frame: compares an argument with a number that takes less than 13 bits, and returns.
   fn compare_argument(reg: Int, n: Int)
   fn return_early()
@@ -337,6 +339,10 @@ layer X64(
     become code = x_mem(code, 137, 1, if mac { 6 } else { 4 }, 15, 8)
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
+  }
+  fn enter_worker(linux: Bool) {
+    if !linux { become code = x_regs(code, 139, 1, 0, if mac { 7 } else { 1 }) }
+    become code = x_regs(code, 139, 1, 15, 0)
   }
   fn compare_argument(reg: Int, n: Int) {
     let own = x_reg(reg)
@@ -825,6 +831,8 @@ fn a_system(n: Int) -> Int {
     59 => 221
     77 => 46
     204 => 123
+    202 => 98 // futex
+    332 => 291 // statx
     264 => 38
     319 => 279
     61 => 260
@@ -921,6 +929,7 @@ layer Arm64(
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
+  fn enter_worker(_linux: Bool) { become code = a_add(code, 28, 0, 0) }
   fn compare_argument(reg: Int, n: Int) {
     become code = a_word(code, (if n < 0 { 2969567232 - n * 1024 } else { 4043309056 + n * 1024 }) + reg * 32 + 31)
   }

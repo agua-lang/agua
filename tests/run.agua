@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -243,7 +243,7 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   Files.write(source, "fn main() {}")?
   let overwrite = agua(under, ["build", path, "-o", path])?
   let refused = optimize + verdict("build leaves the source alone", overwrite.status == 2 && Files.read(source)? == "fn main() {}", overwrite)
-  for path in ["tests/runtime.agua", "tests/subprocess.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
+  for path in ["tests/runtime.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
     let exe = "${under.folder}/program.exe"
     let native = agua(under, ["build", path, "-o", exe])?
     let reference = "cross/${path.split("/")[1]}.txt"
@@ -263,7 +263,11 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
       if Process.args().get(1) == Some("--reference") { Files.write(reference, "${theirs.status}\n${theirs.output}")? }
       compiled.status == 0 && mine == theirs
     }
-    let expected = if path == "tests/subprocess.agua" { mine == Ran { status: 0, output: "subprocess ok\n" } } else { mine.output != "" }
+    let expected = match path {
+      "tests/subprocess.agua" => mine == Ran { status: 0, output: "subprocess ok\n" }
+      "tests/files.agua" => mine == Ran { status: 0, output: "files ok\n" }
+      _ => mine.output != ""
+    }
     failed + verdict("clang agrees on ${path}", native.status == 0 && expected && agrees, mine)
   }
 }

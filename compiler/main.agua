@@ -136,7 +136,7 @@ fn without_slash(path: Str) -> Str {
 
 fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
 
-fn native_text() -> Str { embed "../runtime/native.agua" }
+fn native_text() -> Str { (embed "../runtime/native.agua") ++ (embed "../runtime/async.agua") }
 fn mac_text() -> Str { embed "../runtime/macos.agua" }
 fn windows_text() -> Str { embed "../runtime/windows.agua" }
 fn web_text() -> Str { embed "../runtime/web.agua" }
@@ -201,7 +201,8 @@ fn with_modules(
       let grant = grant_for(grants, name)
       if !known && is_built_in("${name}::") {
         if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
-        let part = Written { path: "(${name})", home: "${name}::", text: if name == "ui" { ui_module() } else if name == "net" { net_module() } else { worker_module() }, gota: None }
+        let text = if name == "ui" { ui_module() } else if name == "net" { net_module() } else if name == "paths" { embed "../runtime/paths.agua" } else { worker_module() }
+        let part = Written { path: "(${name})", home: "${name}::", text, gota: None }
         if name == "ui" { all.push(part).push(Written { ..part, path: "(ui/gpu)", text: gpu_part() }) } else { all.push(part) }
       } else if known || grant == None && !others.contains(name) {
         all
