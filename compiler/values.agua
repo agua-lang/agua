@@ -1706,30 +1706,81 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
 // The first slot holds a map entry or a tag, zero for None. In that case the payload is also zero, safe to release.
 struct SplitOption { entry: Int, value: Int, ty: Ty }
 
-// A single comparison returns either None or the argument or a literal. No binding, ownership
-// or source position from the callee can escape into the caller.
-struct Guard { check: Asked, payload: TExpr }
+// Every test reads the same argument in register 0. Only a leaf may overwrite it.
+struct Guard { check: Asked, payload: GuardValue }
+enum GuardValue { Shifted(Int), LiteralValue(TExpr), Choice(Asked, GuardValue, GuardValue) }
+
+fn guard_value(e: TExpr, inputs: List<TInput>, condition: Int) -> Option<GuardValue> {
+  match e.kind {
+    KVar(id, _) => if id == inputs[0].id { Some(Shifted(0)) } else { None }
+    KStr(_) => Some(LiteralValue(e))
+    KBin(op, a, b) => match a.kind {
+      KVar(id, _) => {
+        let by = constant(b)
+        if id != inputs[0].id || (op != "+" && op != "-") || by == None || !fits(must(by), 12) { None } else {
+          let delta = if op == "+" { must(by) } else { 0 - must(by) }
+          // Both the comparison bound and offset are small. A bound on the side
+          // we move toward rules out overflow; otherwise keep the checked call.
+          let upper = condition == if_less() || condition == if_at_most()
+          let lower = condition == if_more() || condition == if_at_least()
+          if delta == 0 || condition == if_equal() || delta > 0 && upper || delta < 0 && lower { Some(Shifted(delta)) } else { None }
+        }
+      }
+      _ => None
+    }
+    KIf(cond, yes, Some(no)) => match asked_of_argument(cond, inputs) {
+      Some(check) => {
+        let left = guard_value(only(yes), inputs, check.condition)
+        let right = guard_value(only(no), inputs, opposite(check.condition))
+        if left == None || right == None { None } else { Some(Choice(check, must(left), must(right))) }
+      }
+      None => None
+    }
+    _ => if constant(e) == None { None } else { Some(LiteralValue(e)) }
+  }
+}
 
 fn guard_of(f: TFunc) -> Option<Guard> {
   match only(f.body).kind {
     KIf(cond, yes, Some(no)) => {
       let flipped = only(yes).kind == KMake(0, [], None)
       let full = only(if flipped { no } else { yes })
-      let asked = asked_of_argument(cond, inputs_of(f, map()))
+      let inputs = inputs_of(f, map())
+      let asked = asked_of_argument(cond, inputs)
       if asked == None || !flipped && only(no).kind != KMake(0, [], None) { None } else {
         let check = must(asked)
         match full.kind {
           KMake(1, fields, _) => {
-            let payload = fields[0].value
-            let safe = match payload.kind { KVar(id, _) => id == f.params[0], KStr(_) => true, _ => constant(payload) != None }
             let condition = if flipped { opposite(check.condition) } else { check.condition }
-            if safe { Some(Guard { check: Asked { ..check, condition }, payload }) } else { None }
+            match guard_value(fields[0].value, inputs, condition) {
+              Some(payload) => Some(Guard { check: Asked { ..check, condition }, payload })
+              None => None
+            }
           }
           _ => None
         }
       }
     }
     _ => None
+  }
+}
+
+fn load_guard(payload: GuardValue, compared: Int, size: Bool, end: Int) needs Gen, Machine {
+  match payload {
+    Shifted(delta) => if delta != 0 { Machine.apply(OpAdd, Num(delta), None) }
+    LiteralValue(e) => match e.kind {
+      KStr(s) => if size { Machine.number(0, s.size()) } else { load_text(0, s) }
+      _ => load_easy(0, e)
+    }
+    Choice(check, yes, no) => {
+      let other = Machine.new_label()
+      if check.n != compared { Machine.compare_argument(0, check.n) }
+      Machine.jump_if(opposite(check.condition), other)
+      load_guard(yes, check.n, size, end)
+      Machine.jump(end)
+      Machine.place_label(other)
+      load_guard(no, check.n, size, end)
+    }
   }
 }
 
@@ -1760,15 +1811,12 @@ fn option_or(e: TExpr, fallback: TExpr, size: Bool) -> Bool needs Gen, Machine {
       Some(g) => {
         value(children(e)[0], false)
         Machine.compare_argument(0, g.check.n)
-        match g.payload.kind {
-          KVar(_, _) => Machine.jump_if(g.check.condition, end)
+        match g.payload {
+          Shifted(0) => Machine.jump_if(g.check.condition, end)
           _ => {
             let none = Machine.new_label()
             Machine.jump_if(opposite(g.check.condition), none)
-            match g.payload.kind {
-              KStr(s) => if size { Machine.number(0, s.size()) } else { load_text(0, s) }
-              _ => load_easy(0, g.payload)
-            }
+            load_guard(g.payload, g.check.n, size, end)
             Machine.jump(end)
             Machine.place_label(none)
           }

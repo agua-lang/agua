@@ -206,6 +206,7 @@ struct Trap { body: Str, message: Str }
 fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
     Trap { body: "let n = 9223372036854775807; let m = n + 1", message: "integer overflow in `+`\n  at " },
+    Trap { body: "let n = next(9223372036854775807).or(0)", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = [1][3]", message: "index 3 is outside a list of 1" },
     Trap { body: "let xs = [1, 2].set(-1, 7)", message: "index -1 is outside a list of 2" },
     Trap { body: "let xs = [1, 2].set(2, 7)", message: "index 2 is outside a list of 2" },
@@ -224,7 +225,7 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     Trap { body: "let n = Even { n: 3 }", message: "`Even` broke `where n % 2 == 0`\n  at " },
     Trap { body: "let n = grown(3)", message: "`grown` broke `ensures result > n`\n  at " },
   ]
-  let helpers = "struct Even { n: Int } where n % 2 == 0\nfn n_of(xs: List<Int>) -> Int { xs.len() }\nfn grown(n: Int) -> Int ensures result > n { n }\nfn half(n: Int) -> Int requires n % 2 == 0 { n / 2 }\nfn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }"
+  let helpers = "struct Even { n: Int } where n % 2 == 0\nfn n_of(xs: List<Int>) -> Int { xs.len() }\nfn grown(n: Int) -> Int ensures result > n { n }\nfn half(n: Int) -> Int requires n % 2 == 0 { n / 2 }\nfn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }\nfn next(n: Int) -> Option<Int> { if n < 0 { None } else { Some(n + 1) } }"
   for t in all with failed = 0 {
     let ran = program(under, "run", "${helpers}\nfn main() { ${t.body} }")?
     failed + verdict("traps: ${t.body}", ran.status == 101 && has_text(ran.output, t.message), ran)
