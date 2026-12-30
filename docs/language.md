@@ -274,8 +274,9 @@ Agua uses its own HTTP client to reach the registry. `agua offer` [publishes a g
 
 ## Native networking
 
-On Linux, macOS and Windows, `net::send` makes one HTTP/1.1 request. A redirect or error status is a reply.
-Agua never follows a redirect. Bodies are bytes, including for non-text files.
+On Linux, macOS and Windows, `net::send` makes one HTTP/1.1 request and waits for the reply. A redirect or error
+status is a reply. Agua never follows a redirect. Bodies are bytes. Use `Header { name: "Accept", value: "text/html" }`
+in the `headers` list to request HTML. `Header` comes from the prelude.
 
 ```rust
 fn main() needs Console fails net::Problem {
@@ -313,7 +314,9 @@ layer Hello for net::Handler {
 fn main() fails net::Problem {
   provide net::SystemTcp {
     let listener = net::Tcp.listen("127.0.0.1", 8080)?
-    provide Hello { net::serve_one(listener, 30000, 1048576)? }
+    provide Hello {
+      net::serve_one(listener, 30000, 1048576) catch { e => { net::Tcp.close(listener); fail e } }
+    }
     net::Tcp.close(listener)
   }
 }
@@ -322,7 +325,8 @@ fn main() fails net::Problem {
 The server accepts one HTTP/1.1 request, writes the reply and closes the connection. It does not terminate TLS.
 Pass port zero to let the system choose, then read `net::Tcp.port(listener)`. For raw streams, `connect` resolves
 the name and tries the returned addresses. `accept` gives the new stream a fresh deadline. `read` returns up to
-16 KiB, or empty bytes at EOF. `write` sends all the bytes or fails. Close each stream and listener when finished.
+16 KiB, or empty bytes at EOF. `write` sends all the bytes or fails. Close each stream and listener on both success
+and failure. For example, `net::Tcp.read(id) catch { e => { net::Tcp.close(id); fail e } }` closes on failure.
 
 ## Dates and times
 

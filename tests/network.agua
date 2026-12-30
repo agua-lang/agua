@@ -16,14 +16,38 @@ fn main() needs Console fails net::Problem {
   provide net::SystemTcp {
     let listener = net::Tcp.listen("127.0.0.1", 0)?
     let port = net::Tcp.port(listener)?
+    // Rust library/std/src/net/tcp/tests.rs (b0e6c142): double_bind, multiple_connect_serial,
+    // partial_read, read_eof, test_read_timeout and test_timeout_zero_duration.
+    let second = net::Tcp.listen("127.0.0.1", port) catch { e => if e == net::Io { -1 } else { fail e } }
+    if second != -1 { fail net::Invalid }
+    let zero = net::Tcp.connect("localhost", port, 0) catch { e => if e == net::Invalid { -1 } else { fail e } }
+    if zero != -1 { fail net::Invalid }
+    for n in 1..4 {
+      let sender = net::Tcp.connect("127.0.0.1", port, 5000)?
+      let receiver = net::Tcp.accept(listener, 5000)?
+      let part = empty_bytes().push_bytes(n, 1)
+      net::Tcp.write(sender, part)?
+      if net::Tcp.read(receiver)? != part { fail net::Invalid }
+      net::Tcp.close(sender)
+      if net::Tcp.read(receiver)? != empty_bytes() || net::Tcp.read(receiver)? != empty_bytes() { fail net::Invalid }
+      net::Tcp.close(receiver)
+    }
+    let idle = net::Tcp.connect("127.0.0.1", port, 5000)?
+    let reader = net::Tcp.accept(listener, 10)?
+    let expired = net::Tcp.read(reader) catch { e => if e == net::Timeout { empty_bytes().push_text("timeout") } else { fail e } }
+    if expired != empty_bytes().push_text("timeout") { fail net::Invalid }
+    net::Tcp.close(reader)
+    net::Tcp.close(idle)
     let client = net::Tcp.connect("localhost", port, 5000)?
-    let request = ["POST /a?b HTTP/1.1", "Host: localhost", "Content-Length: 2", "", ""].join(line())
+    let target = "/a%2Fb?q[0]=%20"
+    let request = ["POST ${target} HTTP/1.1", "Host: localhost", "Content-Length: 2", "", ""].join(line())
     let binary = empty_bytes().push_bytes(65280, 2)
     net::Tcp.write(client, empty_bytes().push_text(request).push_all(binary))?
     provide Echo { net::serve_one(listener, 5000, 2)? }
     let reply = drain(client, empty_bytes())?
     let size = reply.byte_count()
-    if size < 6 || reply.copy_bytes(size - 6, size) != empty_bytes().push_text("/a?b").push_all(binary) { fail net::Invalid }
+    let expected = empty_bytes().push_text(target).push_all(binary)
+    if size < expected.byte_count() || reply.copy_bytes(size - expected.byte_count(), size) != expected { fail net::Invalid }
     net::Tcp.close(client)
     let waited = net::Tcp.accept(listener, 5) catch { e => if e == net::Timeout { -1 } else { fail e } }
     if waited != -1 { fail net::Invalid }
@@ -100,15 +124,53 @@ fn attempt(headers: List<Header>, limit: Int) -> net::Problem needs net::Tcp, ne
   trap("accepted an invalid message")
 }
 
+// Blood pkg/http/{client,chunked}_tests.blood (a84ea2d2), exercised through the public client.
+test "all three reply framings enforce the same body limit" {
+  for lines in [["Content-Length: 3", "", "abc"], ["", "abc"], ["Transfer-Encoding: chunked", "", "1", "a", "2", "bc", "0", "", ""]] {
+    let data = empty_bytes().push_text((["HTTP/1.1 200 OK"] ++ lines).join(line()))
+    provide Offline {
+      provide Peer([data], 0, false) {
+        let r = get_reply([], 3) catch { _ => trap("exact limit refused") }
+        assert r.body == empty_bytes().push_text("abc") && Peer.closed
+      }
+      provide Peer([data], 0, false) { assert failure([], 2) == net::TooLarge && Peer.closed }
+    }
+  }
+}
+
+test "reject malformed status, headers and chunk boundaries" {
+  let chunk = "HTTP/1.1 200 OK${line()}Transfer-Encoding: chunked${line()}${line()}"
+  let no_content = "HTTP/1.1 204 No Content${line()}"
+  provide Offline {
+    provide Peer([empty_bytes().push_text("${no_content}Content-Length: 0${line()}${line()}")], 0, false) {
+      let r = get_reply([], 0) catch { _ => trap("empty reply refused") }
+      assert r.status == 204 && r.body == empty_bytes() && Peer.closed
+    }
+  }
+  for text in [
+    "http/1.1 200 OK", "HTTP/1.1 100 Continue", "HTTP/1.1 200 OK${line()}Bad Name: x",
+    "HTTP/1.1 200 OK${line()}X: a\nb", "HTTP/1.1 200 OK${line()}Transfer-Encoding: chunked, gzip",
+    "${chunk}1x", "${chunk}100000000", "${chunk}1${line()}xy",
+    "${no_content}Content-Length: 1", "${no_content}Transfer-Encoding: chunked"
+  ] {
+    let data = empty_bytes().push_text(text ++ line() ++ line())
+    provide Offline {
+      provide Peer([data], 0, false) { assert failure([], 3) == net::Invalid && Peer.closed }
+    }
+  }
+}
+
 test "reject caller framing and header injection before connecting" {
   provide Offline {
     provide Peer([], 0, false) {
-      let suffix = net::Call { method: "GET", url: "https://.example/", headers: [], body: empty_bytes() }
-      let status = net::send(suffix, 123, 3) catch { e => {
-        assert e == net::Invalid
-        net::Reply { status: 0, headers: [], body: empty_bytes() }
-      } }
-      assert status.status == 0
+      for bad in [".example/", "host:0", "host:65536", "host:", "user@host", "[::1", "host/x y", "host/x#fragment", "host/x\ny", "host/a[0]", "host/?q=%ZZ", "host/%2"] {
+        let call = net::Call { method: "GET", url: "https://${bad}", headers: [], body: empty_bytes() }
+        let reply = net::send(call, 123, 3) catch { e => {
+          assert e == net::Invalid
+          net::Reply { status: 0, headers: [], body: empty_bytes() }
+        } }
+        assert reply.status == 0
+      }
       for name in ["Host", "cOnTenT-leNGTH", "Transfer-Encoding", "bad name"] { assert failure([Header { name, value: "3" }], 3) == net::Invalid }
       assert failure([Header { name: "X-Test", value: empty_bytes().push_bytes(13, 1).copy_text(0, 1) }], 3) == net::Invalid
       assert !Peer.closed
