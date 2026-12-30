@@ -1051,6 +1051,12 @@ fn rt_parse(at: Int, n: Int, value: Int) -> Int {
 
 fn rt_slice(s: Int, from: Int, to: Int) -> Int { rt_push_slice(0, s, from, to) }
 
+// Both strings stay with the caller. Check the range even on a length mismatch.
+fn rt_same_slice(s: Int, from: Int, to: Int, other: Int) -> Bool {
+  let n = rt_push_slice(-1, s, from, to)
+  n == rt_size(other) && rt_same_bytes(rt_at(s) + from, rt_at_too(other), n)
+}
+
 // A zero destination returns a text. A buffer receives the bytes directly. With -1 the caller
 // lends the text and needs only the length, still checked at both character boundaries.
 fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {

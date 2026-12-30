@@ -142,6 +142,16 @@ fn remaining(parts: List<Str>, n: Int, base: Int, up: Int, rooted: Bool, names: 
   }
 }
 
+// A path with ordinary components needs no list of names or rebuilt text.
+// Start after the volume and optional root slash, never inside a Windows prefix.
+fn clean_components(s: Str, start: Int, i: Int) -> Bool {
+  if i < s.size() && s.byte(i) != 47 { clean_components(s, start, i + 1) }
+  else if i == start || i == start + 1 && s.byte(start) == 46 ||
+      i == start + 2 && s.byte(start) == 46 && s.byte(start + 1) == 46 { false }
+  else if i == s.size() { true }
+  else { clean_components(s, i + 1, i + 1) }
+}
+
 pub fn normalize(style: Style, path: Str) -> Str ensures result.size() > 0 {
   let s = slashes(style, path)
   if style == Windows && device(s) { path } else {
@@ -150,18 +160,23 @@ pub fn normalize(style: Style, path: Str) -> Str ensures result.size() > 0 {
     let v = if prefix_size == 0 && style == Windows && s.size() > 2 && s.starts_with("//") && s.byte(2) != 47 {
       next_sep(s, 2, false)
     } else { prefix_size }
-    let rooted = s.has_at(v, "/") || v > 2
-    let parts = s.slice(v, s.size()).split("/")
-    let names = remaining(parts, parts.len(), 0, 0, rooted, [])
-    let tail = names.reverse().join("/")
-    let prefix = s.slice(0, v)
-    if rooted && v > 2 && tail == "" { prefix }
-    else if rooted && v == 0 && style == Windows && tail.starts_with("??") { "/./" ++ tail }
-    else if rooted { prefix ++ "/" ++ tail }
-    else if tail == "" { prefix ++ "." }
-    // Removing a component must never turn a relative path into a drive path.
-    else if style == Windows && v == 0 && drive(tail, 0) { "./" ++ tail }
-    else { prefix ++ tail }
+    let slash = v < s.size() && s.byte(v) == 47
+    let rooted = slash || v > 2
+    let start = if slash { v + 1 } else { v }
+    if !(style == Windows && v == 0 && slash && s.starts_with("/??")) && clean_components(s, start, start) { s }
+    else {
+      let parts = s.slice(v, s.size()).split("/")
+      let names = remaining(parts, parts.len(), 0, 0, rooted, [])
+      let tail = names.reverse().join("/")
+      let prefix = s.slice(0, v)
+      if rooted && v > 2 && tail == "" { prefix }
+      else if rooted && v == 0 && style == Windows && tail.starts_with("??") { "/./" ++ tail }
+      else if rooted { prefix ++ "/" ++ tail }
+      else if tail == "" { prefix ++ "." }
+      // Removing a component must never turn a relative path into a drive path.
+      else if style == Windows && v == 0 && drive(tail, 0) { "./" ++ tail }
+      else { prefix ++ tail }
+    }
   }
 }
 
@@ -192,6 +207,7 @@ test "lexical cleanup keeps roots and leading parents" {
   assert normalize(Windows, "\\\\host\\share\\..\\x") == "//host/share/x"
   assert normalize(Windows, "\\\\host") == "//host"
   assert normalize(Windows, "a/../C:/x") == "./C:/x"
+  assert normalize(Windows, "/??/C:/x") == "/./??/C:/x"
   assert normalize(Windows, "\\a\\..\\??\\C:\\x") == "/./??/C:/x"
   assert normalize(Windows, "///a/../x") == "/x"
   assert normalize(Windows, "\\\\?\\C:\\a\\..") == "\\\\?\\C:\\a\\.."

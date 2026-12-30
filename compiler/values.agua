@@ -840,6 +840,29 @@ fn condition_of(op: Str) -> Int {
   }
 }
 
+// Compare a checked slice in place. Keep the left operand alive across
+// evaluation of the right. Never move an effect or trap before a slice check.
+fn compare_slice(a: TExpr, b: TExpr) -> Bool needs Gen, Machine {
+  let right = match b.kind { KCall("slice", _, _) => true, _ => false }
+  let slice = if right { b } else { a }
+  match slice.kind {
+    KCall("slice", _, parts) => if !right && !is_moveless(b) { false } else {
+      let depth = Gen.depth()
+      let left = if right { Some(look(a, false)) } else { None }
+      let source = look(parts[0], is_moveless(parts[1]) && is_moveless(parts[2]))
+      arguments([parts[1], parts[2]], [0, 1], 1)
+      let other = match left { Some(x) => x, None => look(b, true) }
+      fetch(3, other)
+      fetch(0, source)
+      Machine.call_piece(raw("rt_same_slice"))
+      done_looking([source, other])
+      Gen.set_depth(depth)
+      true
+    }
+    _ => false
+  }
+}
+
 // Compares two values and returns the condition under which `op` holds.
 fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
   let t = known_type(a.ty)
@@ -853,6 +876,9 @@ fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
       Machine.apply(OpCompare, two(a, b), None)
     }
     condition_of(op)
+  } else if t == TyStr && (op == "==" || op == "!=") && compare_slice(a, b) {
+    Machine.apply(OpCompare, Num(0), None)
+    opposite(condition_of(op))
   } else {
     let depth = Gen.depth()
     let x = look(a, is_moveless(b))
