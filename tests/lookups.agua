@@ -69,9 +69,17 @@ fn pick<T>(xs: List<T>, i: Int) -> Option<T> {
 }
 fn shared(x: Option<Str>) -> Option<Str> ensures result == x { x }
 fn nested(i: Int) -> Option<Option<Int>> { if i < 0 { None } else { Some([0].get(i)) } }
+fn flatten(i: Int) -> Option<Int> { match nested(i) { Some(n) => n, None => None } }
 fn fallback() -> Str needs Console { Console.print("default"); "missing" }
 fn prefix(s: Str, n: Int) -> Option<Str> { if n < 0 { None } else { Some(s.slice(0, n)) } }
+fn usable(i: Int) -> Option<Int> { if i >= -1 { Some(i) } else { None } }
+fn label(i: Int) -> Option<Str> { if i == 2 { None } else { Some("café noir") } }
 fn main() needs Console {
+  for i in [-2, -1, 0, 2] {
+    let count = match label(i) { None => -1, Some(word) => word.size() }
+    let kept = match usable(i) { Some(n) => n, _ => 42 }
+    Console.print("${usable(i).or(17)} ${kept} ${count} ${label(i).or("é").size()} ${label(i).or(fallback())}")
+  }
   let xs = [say(10), say(11)]
   let saved = pick(xs, 0)
   for i in [-1, 0, 2, 10] {
@@ -82,7 +90,7 @@ fn main() needs Console {
     let n = match nested(i) { Some(Some(0)) => "zero", Some(_) => "empty", None => "absent" }
     let s = pick(xs, i).or(fallback())
     let copy = match shared(saved) { Some(text) => text, None => "" }
-    Console.print("${n} ${s} ${copy} ${saved} ${xs}")
+    Console.print("${n} ${flatten(i).or(-(-7))} ${s} ${copy} ${saved} ${xs}")
   }
   let m = map().put(0, 0).put(4, 4).put(-1, 9)
   Console.print("${number(m, 0)} ${number(m, 4)} ${number(m, -1)} ${number(m, 7)} ${number(map(), 7)}")

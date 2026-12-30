@@ -115,6 +115,16 @@ fn name_end(text: Str, i: Int) -> Int {
 // The marks of an item's text. Messages contain columns, so an item that moves sideways changes.
 struct TextMarks { head: Mark, whole: Mark }
 
+// Callers may inline a small Option guard. Its body and the names it uses then belong to its public mark.
+fn small_guard(item: Item) -> Bool {
+  match item {
+    FuncItem(f) => f.params.len() == 1 && f.params[0].ty.name == "Int" && f.tparams == [] && f.pre == [] && f.post == [] && f.uses == [] &&
+      f.failure == None && f.body != None && (match f.ret { Some(t) => t.name == "Option", None => false }) &&
+      must(f.body).span.end - must(f.body).span.start <= 96
+    _ => false
+  }
+}
+
 fn text_marks(source: Source, item: Item) -> TextMarks {
   let at = extent(item)
   let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8)
@@ -123,8 +133,9 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
     Some(g) => start.put_text("${file.home} ${g.uses}")
     None => start.push_text(file.home)
   }
-  let head = mark_of(seen.push_text(source.text.slice(at.start, at.head)))
-  TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(at.head, at.end))) }
+  let end = if small_guard(item) { at.end } else { at.head }
+  let head = mark_of(seen.push_text(source.text.slice(at.start, end)))
+  TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(end, at.end))) }
 }
 
 // The layers that an item provides. What only tests provide is not part of a program that does not test.
@@ -148,7 +159,7 @@ fn outline(source: Source, item: Item, marks: TextMarks, shared: Int, owners: Ma
   let home = file_at(source, at.start).home
   let heads = named_in(source.text, home, shared, at.start, at.head, owners, map())
   let all = named_in(source.text, home, shared, at.head, at.end, owners, heads)
-  Outline { head: marks.head, whole: marks.whole, heads: heads.keys(), all: all.keys() }
+  Outline { head: marks.head, whole: marks.whole, heads: if small_guard(item) { all.keys() } else { heads.keys() }, all: all.keys() }
 }
 
 struct Reached { seen: Map<Int, Bool>, marks: Bytes }

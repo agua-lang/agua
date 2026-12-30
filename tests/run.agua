@@ -481,6 +481,8 @@ struct Edit { from: Str, to: Str }
 fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
   let edits = [
     Edit { from: "", to: "" },
+    Edit { from: "fn main() needs Console {", to: "fn pick(n: Int) -> Option<Int> { if n < 5 { Some(n) } else { None } }\nfn main() needs Console { let answer = pick(4).or(1)" },
+    Edit { from: "if n < 5 { Some(n)", to: "if n < 4 { Some(n)" },
     Edit { from: "fn total(", to: "\n// moved down\nfn total(" },
     Edit { from: "sum + account.balance", to: "sum + account.balance + 0" },
     Edit { from: "requires amount > 0\n  ensures result.b", to: "requires 0 < amount\n  ensures result.b" },

@@ -10,7 +10,7 @@ fn is_easy(e: TExpr) -> Bool needs Gen {
     KStr(_) => true
     KUnit => true
     KVar(_, _) => !is_boxed(known_type(e.ty))
-    KNeg(a) => constant(a) != None
+    KNeg(_) => constant(e) != None
     KCall("rt_ptr", _, _) => true
     KMake(_, fields, base) => fields == [] && base == None
     _ => false
@@ -344,17 +344,19 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       }
       _ => { let _ = call(e, tail, AsValue) }
     }
-    KCall("or", _, args) => match immediate_option(args[0]) {
-      Some(f) => found_or(f, args[1])
-      None => match args[0].kind {
-        // Parsing is pure. Evaluate both arguments, including the default,
-        // but don't allocate a Some just to take the integer out again.
-        KCall("parse_int", _, parts) => {
-          arguments([parts[0], args[1]], [0, 1], 0)
-          Machine.number(2, 0)
-          Machine.call_piece(raw("rt_integer"))
+    KCall("or", _, args) => if !option_or(args[0], args[1], false) {
+      match immediate_option(args[0]) {
+        Some(f) => found_or(f, args[1])
+        None => match args[0].kind {
+          // Parsing is pure. Evaluate both arguments, including the default,
+          // but don't allocate a Some just to take the integer out again.
+          KCall("parse_int", _, parts) => {
+            arguments([parts[0], args[1]], [0, 1], 0)
+            Machine.number(2, 0)
+            Machine.call_piece(raw("rt_integer"))
+          }
+          _ => { let _ = call(e, tail, AsValue) }
         }
-        _ => { let _ = call(e, tail, AsValue) }
       }
     }
     KCall(_, _, args) => match Gen.expansion() {
@@ -511,7 +513,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         }
       }
     }
-    KMatch(subject, cases) => {
+    KMatch(subject, cases) => if tail && Gen.returning() != AsValue || !match_default(subject, cases) {
       let depth = Gen.depth()
       let count = Gen.held().len()
       match if binds_all(cases) { None } else { immediate_option(subject) } {
@@ -1596,18 +1598,7 @@ fn text_size(e: TExpr) needs Gen, Machine {
       true
     }
     KCall("or", _, args) => match args[1].kind {
-      KStr(s) => if option_call(args[0]) {
-        let _ = call(args[0], false, AsSize)
-        // None already returns zero. A nonempty literal needs the tag as well.
-        if s != "" {
-          let some = Machine.new_label()
-          Machine.compare_argument(1, 0)
-          Machine.jump_if(if_unequal(), some)
-          Machine.number(0, s.size())
-          Machine.place_label(some)
-        }
-        true
-      } else { false }
+      KStr(s) => option_or(args[0], TExpr { ..args[1], ty: TyInt, kind: KInt(s.size()) }, true)
       _ => false
     }
     _ => false
@@ -1714,6 +1705,105 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
 
 // The first slot holds a map entry or a tag, zero for None. In that case the payload is also zero, safe to release.
 struct SplitOption { entry: Int, value: Int, ty: Ty }
+
+// A single comparison returns either None or the argument or a literal. No binding, ownership
+// or source position from the callee can escape into the caller.
+struct Guard { check: Asked, payload: TExpr }
+
+fn guard_of(f: TFunc) -> Option<Guard> {
+  match only(f.body).kind {
+    KIf(cond, yes, Some(no)) => {
+      let flipped = only(yes).kind == KMake(0, [], None)
+      let full = only(if flipped { no } else { yes })
+      let asked = asked_of_argument(cond, inputs_of(f, map()))
+      if asked == None || !flipped && only(no).kind != KMake(0, [], None) { None } else {
+        let check = must(asked)
+        match full.kind {
+          KMake(1, fields, _) => {
+            let payload = fields[0].value
+            let safe = match payload.kind { KVar(id, _) => id == f.params[0], KStr(_) => true, _ => constant(payload) != None }
+            let condition = if flipped { opposite(check.condition) } else { check.condition }
+            if safe { Some(Guard { check: Asked { ..check, condition }, payload }) } else { None }
+          }
+          _ => None
+        }
+      }
+    }
+    _ => None
+  }
+}
+
+// Only a default without effects can wait until the tag is known. Keep the result in register 0.
+fn option_or(e: TExpr, fallback: TExpr, size: Bool) -> Bool needs Gen, Machine {
+  if !is_easy(fallback) || !option_call(e) { false } else {
+    let w = Gen.whole()
+    let guard = match e.kind {
+      KCall(name, _, args) => {
+        let item = must(w.items.lookup(name))
+        if args.len() == 1 && small_guard(item) {
+          match check_alone(w.names, w.source, item) { TypedFunction(_, f) => guard_of(f), _ => None }
+        } else { None }
+      }
+      _ => None
+    }
+    let end = Machine.new_label()
+    match guard {
+      None => {
+        let _ = call(e, false, if size { AsSize } else { AsOption })
+        // None already returns zero.
+        if constant(fallback) != Some(0) {
+          Machine.compare_argument(1, 0)
+          Machine.jump_if(if_unequal(), end)
+          load_easy(0, fallback)
+        }
+      }
+      Some(g) => {
+        value(children(e)[0], false)
+        Machine.compare_argument(0, g.check.n)
+        match g.payload.kind {
+          KVar(_, _) => Machine.jump_if(g.check.condition, end)
+          _ => {
+            let none = Machine.new_label()
+            Machine.jump_if(opposite(g.check.condition), none)
+            match g.payload.kind {
+              KStr(s) => if size { Machine.number(0, s.size()) } else { load_text(0, s) }
+              _ => load_easy(0, g.payload)
+            }
+            Machine.jump(end)
+            Machine.place_label(none)
+          }
+        }
+        load_easy(0, fallback)
+      }
+    }
+    Machine.place_label(end)
+    true
+  }
+}
+
+fn match_default(subject: TExpr, cases: List<TArm>) -> Bool needs Gen, Machine {
+  if cases.len() != 2 { false } else {
+    let i = if cases[0].pat == PVariant("None", 0, []) { 1 } else { 0 }
+    let inner = match cases[i].pat { PVariant("Some", 1, parts) => parts.get(0), _ => None }
+    match inner {
+      Some(PBind(id, _)) => {
+        let other = cases[1 - i]
+        let fallback = only(other.body)
+        if other.pat != PAny && other.pat != PVariant("None", 0, []) { false } else {
+          match only(cases[i].body).kind {
+            KVar(x, _) => x == id && option_or(subject, fallback, false)
+            KCall("size", _, args) => match args[0].kind {
+              KVar(x, _) => x == id && option_or(subject, fallback, true)
+              _ => false
+            }
+            _ => false
+          }
+        }
+      }
+      _ => false
+    }
+  }
+}
 
 // Only ordinary native calls can use register 1 for the tag. A fallible call needs it for failure.
 fn option_call(e: TExpr) -> Bool needs Gen {
