@@ -1,0 +1,119 @@
+// No host files or clock. Load once per zone and reuse the decoded transition table.
+pub fn version() -> Str { (embed "version.txt").trim() }
+
+pub struct Zone { name: Str, changes: Changes }
+pub struct Changes { starts: List<Int>, offsets: List<Int>, buckets: List<Int> }
+  where valid(starts, offsets) && buckets == index_changes(starts)
+
+fn valid(starts: List<Int>, offsets: List<Int>) -> Bool {
+  if starts.len() == 0 || starts.len() != offsets.len() { false } else {
+    for i in 0..starts.len() with ok = true {
+      ok && starts[i] >= -62167305600 && starts[i] < 16725225600 && offsets[i] > -86400 && offsets[i] < 86400
+        && (i == 0 || starts[i] - starts[i - 1] > 172800)
+    }
+  }
+}
+
+pub fn zone(name: Str) -> Zone fails Str {
+  if name == "" || name.size() > 255 || name.scan_ascii(" ", 0) != name.size() { fail "invalid time zone name" }
+  let index = embed "names.txt"
+  let start = match index.find_text("\n${name} ", 0) {
+    None => fail "unknown time zone: ${name}"
+    Some(i) => i + name.size() + 2
+  }
+  let fields = index.slice(start, index.find_text("\n", start).or(index.size())).split(" ")
+  let bounds = for f in fields with all = [] { all.push(number(f)) }
+  let data = embed "changes.txt"
+  let rows = (data.slice(bounds[0], bounds[1]) ++ data.slice(bounds[2], bounds[3])).trim().split("\n")
+  let pairs = for row in rows with all = [] { all.push(row.split(" ")) }
+  let starts = for p in pairs with out = [] { out.push(number(p[0])) }
+  let offsets = for p in pairs with out = [] { out.push(number(p[1])) }
+  Zone { name, changes: changes(starts, offsets)? }
+}
+
+fn changes(starts: List<Int>, offsets: List<Int>) -> Changes fails Str {
+  if !valid(starts, offsets) { fail "invalid time zone transitions" }
+  Changes { starts, offsets, buckets: index_changes(starts) }
+}
+
+// Index half-year blocks from the first real change. Fixed zones need no index.
+fn index_changes(starts: List<Int>) -> List<Int> {
+  if starts.len() <= 1 { [] } else {
+    let count = shift_right(starts[starts.len() - 1] - starts[1], 24) + 1
+    for i in 0..count with out = [] { out.push(advance(starts, starts[1] + shift_left(i, 24), out.get(i - 1).or(1))) }
+  }
+}
+
+fn number(text: Str) -> Int {
+  match text.parse_int() { Some(n) => n, None => trap("corrupt IANA table") }
+}
+
+// Find the last transition at or before the instant. After 2499, repeat the
+// Gregorian cycle from 2100, by which point only open-ended rules apply.
+pub fn offset_seconds(zone: Zone, unix_seconds: Int) -> Int {
+  let z = zone.changes
+  let t = if unix_seconds < 16725225600 { unix_seconds } else { 4102444800 + (unix_seconds - 4102444800) % 12622780800 }
+  let last = z.starts.len() - 1
+  if t >= z.starts[last] { z.offsets[last] }
+  else if last == 0 || t < z.starts[1] { z.offsets[0] }
+  else {
+    let i = z.buckets[shift_right(t - z.starts[1], 24)]
+    if z.starts[i + 1] > t { z.offsets[i] }
+    else if i + 1 == last || z.starts[i + 2] > t { z.offsets[i + 1] }
+    else { z.offsets[advance(z.starts, t, i + 2)] }
+  }
+}
+
+fn advance(starts: List<Int>, t: Int, i: Int) -> Int {
+  if i + 1 < starts.len() && starts[i + 1] <= t { advance(starts, t, i + 1) } else { i }
+}
+
+// Pass the wall reading as seconds as if it were UTC. Every offset is less than a day
+// and the generator checks transition spacing. The two ends therefore cover every case.
+pub fn resolve(z: Zone, wall_seconds: Int) -> List<Int> fails Str
+  ensures result.len() <= 2
+{
+  if wall_seconds < -62167219200 || wall_seconds >= 253402300800 { fail "local year outside 0000 through 9999" }
+  let before = offset_seconds(z, wall_seconds - 86400)
+  let after = offset_seconds(z, wall_seconds + 86400)
+  let first = wall_seconds - before
+  let last = wall_seconds - after
+  if before == after { [first] } else {
+    let early = if offset_seconds(z, first) == before { [first] } else { [] }
+    if offset_seconds(z, last) == after { early.push(last) } else { early }
+  }
+}
+
+test "both sides of every offset change and the first skipped or repeated second" {
+  for row in (embed "names.txt").trim().split("\n") {
+    let z = zone(row.split(" ")[0])?
+    for i in 1..z.changes.starts.len() {
+      let t = z.changes.starts[i]
+      let before = z.changes.offsets[i - 1]
+      let after = z.changes.offsets[i]
+      assert offset_seconds(z, t - 1) == before && offset_seconds(z, t) == after
+      if before < after { assert resolve(z, t + before)? == [] }
+      else { assert resolve(z, t + after)? == [t + after - before, t] }
+    }
+  }
+}
+
+test "Madrid spring gap and autumn fold" {
+  let z = zone("Europe/Madrid")?
+  assert offset_seconds(z, 1711846799) == 3600
+  assert offset_seconds(z, 1711846800) == 7200
+  assert resolve(z, 1711852200)? == []
+  assert resolve(z, 1729996200)? == [1729989000, 1729992600]
+}
+
+test "names match whole records and never paths or fields" {
+  for name in ["Europe", "Europe/Madrid\n", "Europe/Madrid ", "../UTC", "utc", "", "Africa/Abidjan 0"] {
+    assert (zone(name) catch { _ => zone("UTC")? }).name == "UTC"
+  }
+}
+
+test "the future repeats every 400 years" (n: Int) {
+  let t = 4102444800 + (n % 12622780800 + 12622780800) % 12622780800
+  let z = zone("Australia/Lord_Howe")?
+  assert offset_seconds(z, t) == offset_seconds(z, t + 12622780800)
+}

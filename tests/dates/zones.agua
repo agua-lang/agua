@@ -1,0 +1,86 @@
+// Chrono-TZ 0.8.3 src/lib.rs and tests/numberphile.rs (MIT, see LICENSE.txt).
+fn wall(s: Str) -> Int fails Str { time::parse(s ++ "Z")?.seconds }
+
+fn instant(name: Str, s: Str) -> Int fails Str {
+  let candidates = tzdata::resolve(tzdata::zone(name)?, wall(s)?)?
+  assert candidates.len() == 1
+  candidates[0]
+}
+
+test "Numberphile: elapsed seconds across civil clock changes" {
+  let start = instant("Europe/London", "2013-12-25T14:00:00")?
+  assert instant("America/New_York", "2013-12-30T14:00:00")? - start == 125 * 3600
+  assert instant("Australia/Adelaide", "2013-12-30T14:00:00")? - start == 110 * 3600 - 1800
+  assert instant("Asia/Kathmandu", "2013-12-30T14:00:00")? - start == 115 * 3600 - 2700
+  let rows = ["Europe/London 2013-10-25 2013-11-01 169", "America/New_York 2013-10-25 2013-11-01 168",
+    "Australia/Adelaide 2013-10-01 2013-11-01 743", "Pacific/Apia 2011-12-29 2011-12-31 24",
+    "Africa/Tripoli 2012-03-01 2012-04-01 744", "Africa/Tripoli 2013-03-01 2013-04-01 743",
+    "Africa/Tripoli 2014-03-01 2014-04-01 744"]
+  for row in rows {
+    let p = row.split(" ")
+    assert instant(p[0], p[2] ++ "T12:00:00")? - instant(p[0], p[1] ++ "T12:00:00")? == p[3].parse_int().or(0) * 3600
+  }
+  assert wall("1942-06-01T12:00:00")? - instant("Europe/London", "1942-06-01T12:00:00")? == 7200
+  assert instant("Asia/Gaza", "2016-10-29T12:00:00")? - instant("Asia/Jerusalem", "2016-10-29T12:00:00")? == 3600
+}
+
+test "Chrono-TZ names, historical seconds and date line" {
+  for name in ["Europe/London", "Africa/Abidjan", "UTC", "Zulu"] { assert tzdata::zone(name)?.name == name }
+  assert tzdata::offset_seconds(tzdata::zone("UTC")?, 10508400000) == 0
+  assert instant("Europe/London", "2016-10-08T17:00:00")? == instant("Europe/Berlin", "2016-10-08T18:00:00")?
+  assert instant("Europe/London", "2016-09-06T06:00:00")? - instant("Europe/London", "2016-03-10T05:00:00")? == 180 * 86400
+  let rows = ["Europe/Warsaw 1915-08-04T22:35:59 5040 3600", "Europe/Vilnius 1916-12-31T22:35:59 5040 5736",
+    "Europe/London 1847-12-01T00:01:14 -75 0", "Pacific/Apia 2011-12-30T09:59:59 -36000 50400",
+    "America/Danmarkshavn 1900-01-01T12:00:00 -4480 -4480", "Pacific/Tahiti 1912-10-01T09:58:15 -35896 -36000"]
+  for row in rows {
+    let p = row.split(" ")
+    let z = tzdata::zone(p[0])?
+    let t = wall(p[1])?
+    assert Some(tzdata::offset_seconds(z, t)) == p[2].parse_int()
+    assert Some(tzdata::offset_seconds(z, t + 1)) == p[3].parse_int()
+  }
+  let t = time::parse("2000-09-01T12:30:15Z")?
+  assert time::format(t, tzdata::offset_seconds(tzdata::zone("Australia/Adelaide")?, t.seconds) / 60)? == "2000-09-01T22:00:15+09:30"
+}
+
+test "Chrono-TZ missing, ambiguous and unique hours" {
+  let london = tzdata::zone("Europe/London")?
+  let moscow = tzdata::zone("Europe/Moscow")?
+  for minutes in [0, 1800] {
+    assert tzdata::resolve(london, wall("2016-03-27T01:00:00")? + minutes)? == []
+    let a = wall("2016-10-30T01:00:00")? + minutes
+    assert tzdata::resolve(london, a)? == [a - 3600, a]
+    let b = wall("2014-10-26T01:00:00")? + minutes
+    assert tzdata::resolve(moscow, b)? == [b - 14400, b - 10800]
+  }
+  assert instant("Europe/London", "2016-03-27T02:00:00")? == wall("2016-03-27T01:00:00")?
+  assert instant("Europe/London", "2016-10-30T02:00:00")? == wall("2016-10-30T02:00:00")?
+  assert instant("Europe/Moscow", "2014-10-26T02:00:00")? == wall("2014-10-25T23:00:00")?
+  let t = instant("US/Eastern", "2019-11-03T00:00:00")?
+  assert tzdata::resolve(tzdata::zone("US/Eastern")?, wall("2019-11-03T01:00:00")?)? == [t + 3600, t + 7200]
+}
+
+test "Chrono-TZ Noumea monotonicity" {
+  let z = tzdata::zone("Pacific/Noumea")?
+  let start = instant(z.name, "1800-01-01T12:00:00")?
+  for i in 0..(24 * 356 * 400) {
+    let t = start + i * 3600
+    let candidates = tzdata::resolve(z, t + tzdata::offset_seconds(z, t))?
+    assert candidates[0] == t || candidates[1] == t
+  }
+}
+
+test "Chrono-TZ inverse minute sweeps and Eastern commutativity" {
+  for row in ["Europe/London 1989 1994", "Asia/Dhaka 1995 2000", "Pacific/Apia 2011 2012", "Pacific/Tahiti 1911 1914", "US/Eastern 2001 2005"] {
+    let p = row.split(" ")
+    let z = tzdata::zone(p[0])?
+    for y in p[1].parse_int().or(0)..p[2].parse_int().or(0) {
+      let start = wall("${y}-01-01T00:00:00")?
+      for i in 0..(365 * 1440) {
+        let t = start + i * 60
+        let candidates = tzdata::resolve(z, t + tzdata::offset_seconds(z, t))?
+        assert candidates[0] == t || candidates[1] == t
+      }
+    }
+  }
+}

@@ -9,7 +9,7 @@ pub fn updates() -> List<Update> {
   [
     Update {
       slug: "time", title: "Measure elapsed time and read timestamps", date: "2026-12-30", version: "0.17.0",
-      summary: "Use a monotonic clock for elapsed time and the time gota for calendar dates, durations and RFC 3339.",
+      summary: "Measure elapsed time, read and write RFC 3339 timestamps, and check whether a local time occurs twice or not at all.",
       body: embed "changelog/time.html",
     },
     Update {

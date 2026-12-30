@@ -1,0 +1,53 @@
+// Read zic's TZif files, never the host's clock or default zone. See docs/time.md.
+fn big(b: Bytes, at: Int, width: Int) -> Int {
+  let first = b.byte_at(at)
+  for i in 1..width with n = (if first >= 128 { first - 256 } else { first }) { n * 256 + b.byte_at(at + i) }
+}
+
+struct Blocks { history: Str, cycle: Str }
+
+fn transitions(b: Bytes) -> Blocks {
+  assert b.copy_text(0, 4) == "TZif" && big(b, 28, 4) == 0
+  let header = 44 + big(b, 20, 4) + big(b, 24, 4) + 5 * big(b, 32, 4) + 6 * big(b, 36, 4) + big(b, 40, 4)
+  assert b.copy_text(header, header + 4) == "TZif"
+  let n = big(b, header + 32, 4)
+  let start = header + 44
+  let types = start + 9 * n
+  let initial = big(b, types, 4)
+  assert initial > -86400 && initial < 86400
+  let lines = for i in 0..n with rows = ["-62167305600 ${initial}\n"] {
+    let t = big(b, start + i * 8, 8)
+    let off = big(b, types + 6 * b.byte_at(start + n * 8 + i), 4)
+    let previous = if i == 0 { initial } else { big(b, types + 6 * b.byte_at(start + n * 8 + i - 1), 4) }
+    assert off > -86400 && off < 86400
+    if off == previous || t >= 16725225600 { rows } else {
+      // A local time can straddle at most one change in a two-day window.
+      assert t - rows[rows.len() - 1].split(" ")[0].parse_int().or(t) > 172800
+      rows.push("${t} ${off}\n")
+    }
+  }
+  let cut = for line in lines with size = 0 {
+    if line.split(" ")[0].parse_int().or(0) < 4102444800 { size + line.size() } else { size }
+  }
+  let data = lines.join("")
+  Blocks { history: data.slice(0, cut), cycle: data.slice(cut, data.size()) }
+}
+
+// The input list must be sorted by name. Aliases share all their rows. Many distinct
+// histories share the same future, so intern the 2100–2499 cycle separately.
+fn main() needs Console, Files fails FileError {
+  let names = Files.read("build/names")?.trim().split("\n")
+  let tables = for name in names with all = [] { all.push(transitions(Files.read_bytes("build/tzdb/${name}")?)) }
+  let unique = for t in tables with seen = map() { seen.put(t.history, true).put(t.cycle, true) }
+  let chunks = unique.keys()
+  let ends = for chunk in chunks with offsets = [0] { offsets.push(offsets[offsets.len() - 1] + chunk.size()) }
+  let index = for i in 0..chunks.len() with entries = map() { entries.put(chunks[i], "${ends[i]} ${ends[i + 1]}") }
+  let rows = for i in 0..names.len() with out = [] {
+    let t = tables[i]
+    out.push("${names[i]} ${index.lookup(t.history).or("")} ${index.lookup(t.cycle).or("")}")
+  }
+  Files.write("packages/tzdata/names.txt", "\n${rows.join("\n")}\n")?
+  Files.write("packages/tzdata/changes.txt", chunks.join(""))?
+  Files.write("packages/tzdata/version.txt", Files.read("build/tzsrc/version")?)?
+  Console.print("${names.len()} zones, ${chunks.len()} tables")
+}

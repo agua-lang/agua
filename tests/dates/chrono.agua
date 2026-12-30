@@ -1,0 +1,133 @@
+// Chrono 0.4.31, MIT (LICENSE.txt). All distinct strings from test_rfc3339,
+// test_datetime_rfc3339 and test_rfc3339_opts. The quoted input preserves whitespace.
+// Expected seconds, nanos, offset minutes and AutoSi text come from Chrono itself.
+// `stricter` marks its extensions: space, Unicode minus, truncation and leap seconds.
+test "Chrono RFC 3339 corpus" {
+  let rows = (embed "rfc3339.txt").trim().split("\n")
+  assert rows.len() == 82
+  for row in rows {
+    let parts = row.split("|")
+    let s = parts[1].slice(1, parts[1].size() - 1)
+    if parts[0] == "reject" || parts[0] == "stricter" {
+      assert (accepted(s) catch { _ => false }) == false
+    } else {
+      let expected = parts[0].split(" ")
+      let t = time::parse(s)?
+      assert Some(t.seconds) == expected[0].parse_int() && Some(t.nanos) == expected[1].parse_int()
+      assert time::format(t, expected[2].parse_int().or(1440))? == expected[3]
+    }
+  }
+}
+
+fn accepted(text: Str) -> Bool fails Str { let _ = time::parse(text)?; true }
+
+test "Chrono duration arithmetic and signed millisecond boundaries" {
+  let zero = time::from_unix_ms(0)?
+  for row in [[1,2,3], [86399,4,86403], [864000,-1000,863000], [864000,-1000000,-136000],
+    [0,-259200,-259200], [-345600,86330,-259270]] {
+    let a = time::from_unix_ms(row[0] * 1000)?
+    assert time::add(a, time::milliseconds(row[1] * 1000))?.seconds == row[2]
+  }
+  let a = time::from_unix_ms(259199000)?
+  let b = time::add(a, time::Duration { seconds: 1, nanos: 234567890 })?
+  assert time::between(zero, b) == time::Duration { seconds: 259200, nanos: 234567890 }
+  for ms in [0,1,-1,999,-999,1000,-1000,1001,-1001,86399000,-86399000,86400000,-86400000,86401000,-86401000] {
+    let d = time::milliseconds(ms)
+    assert d.seconds * 1000000000 + d.nanos == ms * 1000000
+    assert time::between(zero, time::from_unix_ms(ms)?) == d
+  }
+  assert time::milliseconds(9223372036854775807) == time::Duration { seconds: 9223372036854775, nanos: 807000000 }
+  assert time::milliseconds(-9223372036854775807 - 1) == time::Duration { seconds: -9223372036854776, nanos: 192000000 }
+}
+
+test "Chrono from_ymd, weekday, leap_year and num_days_from_ce" {
+  let base = time::date(1, 1, 1)?
+  for parts in [[2012, 0, 1], [2014, 2, 29], [2014, 3, 0], [2014, 3, 32], [2014, 13, 1]] {
+    assert (time::date(parts[0], parts[1], parts[2]) catch { _ => base }) == base
+  }
+  for parts in [[2012, 1, 1], [2012, 2, 29], [2014, 3, 1], [2014, 3, 31], [2014, 12, 31]] {
+    let d = time::date(parts[0], parts[1], parts[2])?
+    assert [d.year, d.month, d.day] == parts
+  }
+  assert time::weekday(time::date(1582, 10, 15)?) == 5
+  assert time::weekday(time::date(1875, 5, 20)?) == 4
+  assert time::weekday(time::date(2000, 1, 1)?) == 6
+  for y in 0..10000 {
+    let jan = time::date(y, 1, 1)?
+    let dec = time::date(y, 12, 31)?
+    assert time::days_between(jan, dec) == (if time::leap(y) { 365 } else { 364 })
+    if y > 0 { assert time::add_days(jan, -1)? == time::date(y - 1, 12, 31)? }
+  }
+}
+
+test "Chrono successor, predecessor, signed day addition and subtraction" {
+  for row in [[2014,5,6,1,2014,5,7], [2014,5,31,1,2014,6,1], [2014,12,31,1,2015,1,1], [2016,2,28,1,2016,2,29],
+    [2016,2,29,1,2016,3,1], [2014,1,1,0,2014,1,1], [2014,1,1,1,2014,1,2], [2014,1,1,-1,2013,12,31],
+    [2014,1,1,364,2014,12,31], [2014,1,1,367,2015,1,3], [2014,1,1,1461,2018,1,1], [2014,1,1,146097,2414,1,1],
+    [2016,10,1,10,2016,10,11], [2016,10,11,30,2016,11,10], [2016,10,1,-2,2016,9,29], [0,1,1,3652424,9999,12,31]] {
+    let a = time::date(row[0], row[1], row[2])?
+    let b = time::date(row[4], row[5], row[6])?
+    assert time::add_days(a, row[3])? == b && time::add_days(b, -row[3])? == a
+    assert time::days_between(a, b) == row[3] && time::days_between(b, a) == -row[3]
+  }
+  let min = time::date(0, 1, 1)?
+  let max = time::date(9999, 12, 31)?
+  assert (time::add_days(min, -1) catch { _ => min }) == min
+  assert (time::add_days(max, 1) catch { _ => max }) == max
+}
+
+test "Chrono timestamps and milliseconds on both sides of 1970" {
+  let ms = [1662921288000, 1662921288123, 1662921287890, -2208936075000, 0, 119731017000, 1234567890000, 2034061609000,
+    -1000, 1000, 1000000000000, 2147483647000]
+  let texts = ["2022-09-11T18:34:48Z", "2022-09-11T18:34:48.123Z", "2022-09-11T18:34:47.890Z", "1900-01-01T14:38:45Z",
+    "1970-01-01T00:00:00Z", "1973-10-17T18:36:57Z", "2009-02-13T23:31:30Z", "2034-06-16T09:06:49Z",
+    "1969-12-31T23:59:59Z", "1970-01-01T00:00:01Z", "2001-09-09T01:46:40Z", "2038-01-19T03:14:07Z"]
+  for i in 0..ms.len() {
+    assert time::format(time::from_unix_ms(ms[i])?, 0)? == texts[i]
+    assert time::unix_ms(time::parse(texts[i])?) == ms[i]
+  }
+  for s in [0, 1, 2, 1000, 1234, 12345678, -1, -2, -1000, -12345678] {
+    assert time::from_unix_ms(s * 1000)? == time::Timestamp { seconds: s, nanos: 0 }
+  }
+}
+
+test "Chrono datetime arithmetic and signed durations" {
+  let base = time::parse("2014-05-06T07:08:09Z")?
+  let delta = [0, 1, -1, 3661, -3661, 86399, 864000, -864000]
+  let texts = ["2014-05-06T07:08:09Z", "2014-05-06T07:08:10Z", "2014-05-06T07:08:08Z", "2014-05-06T08:09:10Z",
+    "2014-05-06T06:07:08Z", "2014-05-07T07:08:08Z", "2014-05-16T07:08:09Z", "2014-04-26T07:08:09Z"]
+  for i in 0..delta.len() {
+    let d = time::milliseconds(delta[i] * 1000)
+    assert time::between(base, time::parse(texts[i])?) == d
+    assert time::format(time::add(base, d)?, 0)? == texts[i]
+  }
+  let start = time::parse("2016-10-01T10:10:10Z")?
+  let future = time::add(start, time::milliseconds(600000000000))?
+  let past = time::add(start, time::milliseconds(-600000000000))?
+  assert time::format(future, 0)? == "2035-10-06T20:50:10Z"
+  assert time::format(past, 0)? == "1997-09-26T23:30:10Z"
+  assert time::format(time::add(future, time::milliseconds(864000000))?, 0)? == "2035-10-16T20:50:10Z"
+  assert time::format(time::add(past, time::milliseconds(-864000000))?, 0)? == "1997-09-16T23:30:10Z"
+  assert time::between(time::from_unix_ms(0)?, time::parse("2001-09-09T01:46:39Z")?).seconds == 999999999
+}
+
+test "Chrono doomsday, date fields and ordinal inverses over every supported date" {
+  let first = time::date(0, 1, 1)?
+  let total = for y in 0..10000 with n = 0 {
+    let weekday = time::weekday(time::add_days(time::date(y, 3, 1)?, -1)?)
+    for p in [[4,4],[6,6],[8,8],[10,10],[12,12],[5,9],[9,5],[7,11],[11,7]] {
+      assert time::weekday(time::date(y, p[0], p[1])?) == weekday
+    }
+    let feb = if y % 400 == 0 || (y % 100 != 0 && y % 4 == 0) { 29 } else { 28 }
+    let lengths = [31,feb,31,30,31,30,31,31,30,31,30,31]
+    for m in 0..12 with count = n {
+      for i in 0..lengths[m] {
+        let d = time::add_days(first, count + i)?
+        assert d.year == y && d.month == m + 1 && d.day == i + 1
+        assert time::days_between(first, d) == count + i && time::weekday(d) == (count + i + 5) % 7 + 1
+      }
+      count + lengths[m]
+    }
+  }
+  assert total == 3652425
+}

@@ -300,6 +300,9 @@ fn main() needs Console fails Str {
   in nanoseconds. `format(t, offset_minutes)?` writes `Z` for UTC and uses 0, 3, 6 or 9 fractional digits. Conversion
   fails if the requested local year needs more than four digits. All these failures carry a `Str`.
 
+For named zones and daylight saving changes, add `tzdata ../packages/tzdata` to `gotas.txt` too.
+See [time zones](time.md) for how to handle a skipped or repeated hour.
+
 ## Tests
 
 A test has no access to the outside world, so it must `provide` every service it uses. A test with parameters runs with
