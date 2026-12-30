@@ -1,0 +1,4 @@
+<p>Rebuild a native program and Agua can now run two more levels of a small recursive function before making another call. The compiler copies the function body into its own call sites, keeping the original order of operations and overflow checks.</p>
+<p>On Linux x86-64, our recursive Fibonacci benchmark went from 300 ms to 144 ms. Those are median times from seven runs on one core. The executable grew by 698 bytes.</p>
+<h2>Which functions qualify?</h2>
+<p>This works for small functions with one <code>Int</code> argument, a simple base case and no calls to other functions. Functions with contracts or typed failures, WebAssembly builds, live programs and test searches still use the previous code.</p>

@@ -332,8 +332,21 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
         _ => { let _ = call(e, tail) }
       }
     }
-    KCall(_, _, _) => {
-      let _ = call(e, tail)
+    KCall(_, _, args) => match Gen.expansion() {
+      None => { let _ = call(e, tail) }
+      Some(expansion) => {
+        // Every call in this body is a self-call. Evaluate its argument with the caller's binding.
+        let id = expansion.param
+        let outer = Gen.var_slot(id)
+        let depth = Gen.depth()
+        let arg = waiting_value(args[0])
+        Gen.set_expansion(if expansion.levels == 1 { None } else { Some(Expansion { ..expansion, levels: expansion.levels - 1 }) })
+        Gen.set_var(id, arg)
+        value(expansion.body, false)
+        Gen.set_var(id, outer)
+        Gen.set_depth(depth)
+        Gen.set_expansion(Some(expansion))
+      }
     }
     KOp(_, _, _) => {
       let _ = call(e, tail)

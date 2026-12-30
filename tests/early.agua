@@ -6,6 +6,7 @@ fn more(a: Int, b: Int, c: Int) -> Int { if c > 127 { b } else if c >= 126 { a }
 fn far(n: Int) -> Int { if n < 4096 { 1 } else if n > 9000000000 { 2 } else { times(n, 3) } }
 fn times(a: Int, b: Int) -> Int { for i in 0..3 with s = a { (s * 31 + b * i) % 100003 } }
 fn other_side(n: Int) -> Int { if n > 0 { other_side(n - 1) + n } else { 5 } }
+fn branches(n: Int) -> Int { if n < 3 { n } else { branches(n - 1) - branches(n - 3) } }
 fn eighth(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
   if h == 0 { g } else if g == 0 { h } else { eighth(b, c, d, e, f, g, h - 1, a) + eighth(h, a, b, c, d, e, f, g - 1) % 7 }
 }
@@ -26,6 +27,7 @@ fn promised(n: Int) -> Int requires n >= 0 ensures result >= n { if n < 2 { n } 
 fn plain<T>(n: Int, x: T) -> Int { if n < 1 { n } else { plain(n - 1, x) + 1 } }
 
 fn main() needs Console {
+  for n in [0, 2, 3, 4, 7, 13] { Console.print("${branches(n)}") }
   for n in [-4097, -4096, -4095, -129, -128, -127, -5, -4, -3, -2, -1, 0, 1, 2, 3, 125, 126, 127, 128, 129, 4094, 4095, 4096, 4097, 5000, 5001, 9000000000, 9000000001] {
     Console.print("${n}: ${less(8, n)} ${less(n, 5)} ${less_more(n, 6)} ${more(1, n, 3)} ${more(n, 2, n)} ${far(n)} ${found(n)}")
   }
