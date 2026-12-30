@@ -952,6 +952,156 @@ fn fill_list(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
   }
 }
 
+// A sum that feeds its own low bits back into the next pass. If m is a
+// low-bit mask, s + (s & m) + b and 2*s + b agree modulo m+1. Bitwise
+// operations preserve that agreement. Carry the low bits independently so
+// the next pass can start before the checked full-width sum is ready.
+struct Feedback {
+  acc: Int, mask: Int, extra: Int, at: Span, except: Int, fallback: Int, mix: Option<Op>,
+}
+
+fn reads_id(e: TExpr, id: Int) -> Bool { match e.kind { KVar(x, _) => x == id, _ => false } }
+
+// A match on a known argument range may always yield the same literal.
+fn fixed_term(e: TExpr, id: Int, low: Int) -> Option<Int> needs Gen {
+  match e.kind {
+    KMatch(subject, cases) => if option_call(subject) {
+      match guard_for(subject) {
+        Some(g) => if reads_id(children(subject)[0], id) && low > g.check.n && above(g.check) {
+          match reachable_guard(g.payload, low) {
+            LiteralValue(v) => match default_arm(cases) {
+              Some(a) => match v.kind { KStr(s) => if a.size { Some(s.size()) } else { None }, _ => constant(v) }
+              None => None
+            }
+            _ => None
+          }
+        } else { None }
+        None => None
+      }
+    } else { None }
+    _ => constant(e)
+  }
+}
+
+// Accept the mask itself, or a guard replacing one masked value with a
+// constant. Nothing else (including an eager default) may be dropped.
+fn masked_part(e: TExpr, f: Feedback) -> Option<Feedback> needs Gen {
+  match e.kind {
+    KCall("bit_and", _, args) => {
+      let mask = constant(args[1]).or(0)
+      if reads_id(args[0], f.acc) && mask > 0 && fits(mask, 32) && bit_and(mask, mask + 1) == 0 {
+        Some(Feedback { ..f, mask })
+      } else { None }
+    }
+    KCall("or", _, args) => {
+      let fallback = constant(args[1]).or(-1)
+      if f.except >= 0 || fallback < 0 || !fits(fallback, 32) || !option_call(args[0]) { None } else {
+        match guard_for(args[0]) {
+          Some(g) => if g.payload == Shifted(0) && g.check.condition == if_unequal() && g.check.n >= 0 {
+            masked_part(children(args[0])[0], Feedback { ..f, except: g.check.n, fallback })
+          } else { None }
+          None => None
+        }
+      }
+    }
+    _ => None
+  }
+}
+
+// A preceding statement must bind precisely the term we replace. Otherwise
+// the loop might also do work (including a trap) that we cannot skip.
+fn sum_term(body: List<TExpr>, i: Int, term: TExpr) -> Option<TExpr> {
+  if body.len() <= i { Some(term) } else {
+    match body[i - 1].kind {
+      KLet(id, init) => if reads_id(term, id) { Some(init) } else { None }
+      _ => None
+    }
+  }
+}
+
+fn feedback(l: TLoop, acc: Int) -> Option<Feedback> needs Gen {
+  let body = match l.body.kind { KBlock(all) => all, _ => [l.body] }
+  if body.len() == 0 || body.len() > 3 { None } else {
+    let last = body[body.len() - 1]
+    let mix = match last.kind {
+      KCall(name, _, args) => if args.len() == 2 && reads_id(args[1], l.id) {
+        match name { "bit_xor" => Some(OpXor), "bit_and" => Some(OpAnd), "bit_or" => Some(OpOr), _ => None }
+      } else { None }
+      _ => None
+    }
+    let sum = if mix == None { last } else { children(last)[0] }
+    // Each addition must have the same trap location. Account for every
+    // statement, whether the terms were written inline or named with let.
+    let terms = match sum.kind {
+      KBin("+", a, b) => match a.kind {
+        KBin("+", x, y) => if a.span.start == sum.span.start { [x, y, b] } else { [] }
+        _ => [a, b]
+      }
+      _ => []
+    }
+    if terms.len() < 2 || !reads_id(terms[0], acc) || body.len() > terms.len() { None } else {
+      let f = Feedback { acc, mask: 0, extra: 0, at: sum.span, except: -1, fallback: 0, mix }
+      let part = match sum_term(body, 1, terms[1]) {
+        Some(e) => masked_part(e, f)
+        None => None
+      }
+      if part == None || terms.len() == 2 { part } else {
+        let p = must(part)
+        let low = if p.except == 0 && p.fallback > 0 { 1 } else { 0 }
+        let id = match terms[1].kind { KVar(x, _) => x, _ => -1 }
+        let extra = match sum_term(body, 2, terms[2]) {
+          Some(e) => fixed_term(e, id, low)
+          None => None
+        }
+        if extra.or(-1) >= 0 && fits(must(extra), 32) { Some(Feedback { ..p, extra: must(extra) }) } else { None }
+      }
+    }
+  }
+}
+
+fn feedback_loop(f: Feedback, index: Int, end: Operand) needs Gen, Machine {
+  let acc = Gen.var_slot(f.acc)
+  Machine.load_slot(0, acc)
+  let low = stash(TyInt)
+  let limit = match end {
+    Num(n) => if fits(n, 8) { end } else { Machine.number(0, n); InSlot(stash(TyInt)) }
+    _ => end
+  }
+  let top = Machine.new_label()
+  let compare = Machine.new_label()
+  Machine.jump(compare)
+  Machine.place_label(top)
+  let join = Machine.new_label()
+  let present = Machine.new_label()
+  Machine.load_slot(0, low)
+  Machine.apply(OpAnd, Num(f.mask), None)
+  if f.except >= 0 {
+    Machine.compare_argument(0, f.except)
+    Machine.jump_if(if_unequal(), present)
+    Machine.number(2, f.fallback)
+    Machine.number(0, f.except + f.fallback + f.extra)
+    Machine.jump(join)
+    Machine.place_label(present)
+  }
+  Machine.copy(2, 0)
+  Machine.load_slot(0, low)
+  Machine.double_plus(f.extra)
+  Machine.place_label(join)
+  match f.mix { Some(op) => Machine.apply(op, InSlot(index), None), None => () }
+  Machine.store_slot(low, 0)
+  // Both increments fit in 31 bits. The full sum needs one checked add.
+  Machine.copy(0, 2)
+  if f.extra != 0 { Machine.apply(OpAdd, Num(f.extra), None) }
+  Machine.apply(OpAdd, InSlot(acc), Some(trap_label("integer overflow in `+`", f.at)))
+  match f.mix { Some(op) => Machine.apply(op, InSlot(index), None), None => () }
+  Machine.store_slot(acc, 0)
+  Machine.count_up(index)
+  Machine.place_label(compare)
+  Machine.load_slot(0, index)
+  Machine.apply(OpCompare, limit, None)
+  Machine.jump_if(if_less(), top)
+}
+
 fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
@@ -977,13 +1127,30 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let over_list = l.end == None
   let k = if over_list { Gen.new_slot() } else { from }
   if over_list { Machine.clear_slot(k) }
+  let split = if !over_list && ty == TyInt && l.acc != None && !Gen.is_raw() && Gen.whole().target.ends_with("x64") &&
+      Gen.whole().cases == None && !Gen.whole().live { feedback(l, must(l.acc).id) } else { None }
+  match split {
+    Some(f) => feedback_loop(f, k, end)
+    None => loop_body(ty, l, from, k, end)
+  }
+  match l.acc {
+    Some(a) => {
+      take_slot(0, Gen.var_slot(a.id), ty)
+      close_scope(count, ty)
+    }
+    None => close_scope(count, TyUnit)
+  }
+  Gen.set_depth(depth)
+}
+
+fn loop_body(ty: Ty, l: TLoop, from: Int, k: Int, end: Operand) needs Gen, Machine {
   let top = Machine.new_label()
   let done = Machine.new_label()
   let around = Gen.open_region()
   let inner = Gen.held().len()
   Machine.place_label(top)
   count_step()
-  if over_list {
+  if l.end == None {
     Machine.load_next(from, k, done)
     let item = match known_type(l.iter.ty) {
       TyList(item) => item
@@ -1007,14 +1174,6 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   Machine.jump(top)
   Machine.place_label(done)
   Gen.set_region(around)
-  match l.acc {
-    Some(a) => {
-      take_slot(0, Gen.var_slot(a.id), ty)
-      close_scope(count, ty)
-    }
-    None => close_scope(count, TyUnit)
-  }
-  Gen.set_depth(depth)
 }
 
 // The runtime hands out the numbers of the passes. It may split them over processes: each one continues here with a copy of
@@ -1897,26 +2056,32 @@ fn option_or(e: TExpr, fallback: TExpr, size: Bool) -> Bool needs Gen, Machine {
   }
 }
 
+struct DefaultArm { fallback: TExpr, size: Bool }
+
 fn match_default(subject: TExpr, cases: List<TArm>) -> Bool needs Gen, Machine {
-  if cases.len() != 2 { false } else {
+  match default_arm(cases) {
+    Some(a) => option_or(subject, a.fallback, a.size)
+    None => false
+  }
+}
+
+fn default_arm(cases: List<TArm>) -> Option<DefaultArm> {
+  if cases.len() != 2 { None } else {
     let i = if cases[0].pat == PVariant("None", 0, []) { 1 } else { 0 }
     let inner = match cases[i].pat { PVariant("Some", 1, parts) => parts.get(0), _ => None }
     match inner {
       Some(PBind(id, _)) => {
         let other = cases[1 - i]
         let fallback = only(other.body)
-        if other.pat != PAny && other.pat != PVariant("None", 0, []) { false } else {
+        if other.pat != PAny && other.pat != PVariant("None", 0, []) { None } else {
           match only(cases[i].body).kind {
-            KVar(x, _) => x == id && option_or(subject, fallback, false)
-            KCall("size", _, args) => match args[0].kind {
-              KVar(x, _) => x == id && option_or(subject, fallback, true)
-              _ => false
-            }
-            _ => false
+            KVar(x, _) => if x == id { Some(DefaultArm { fallback, size: false }) } else { None }
+            KCall("size", _, args) => if reads_id(args[0], id) { Some(DefaultArm { fallback, size: true }) } else { None }
+            _ => None
           }
         }
       }
-      _ => false
+      _ => None
     }
   }
 }

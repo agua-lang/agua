@@ -76,7 +76,20 @@ fn usable(i: Int) -> Option<Int> { if i >= -1 { Some(i) } else { None } }
 fn label(i: Int) -> Option<Str> { if i == 2 { None } else { Some(if i < 0 { "é" } else { "café noir" }) } }
 fn toward(i: Int) -> Option<Int> { if i == 0 { None } else { Some(if i < 0 { i + 3 } else { i - 4 }) } }
 fn nonzero(i: Int) -> Option<Int> { if i == 0 { None } else { Some(i) } }
+fn word(i: Int) -> Option<Str> { if i == 0 { None } else { Some(if i < 0 { "bad" } else { "éclair" }) } }
+fn checksum(start: Int, end: Int) -> Int {
+  for i in -3..end with s = start {
+    let n = nonzero(bit_and(s, 255)).or(13)
+    let length = match word(n) { Some(t) => t.size(), None => 0 }
+    bit_xor(s + n + length, i)
+  }
+}
 fn main() needs Console {
+  for seed in [-256, 0, 31, 65535] {
+    let sparse = for i in 0..19 with s = seed { bit_xor(s + bit_and(s, 21) + 3, i) }
+    let wide = for i in 0..19 with s = seed { s + bit_and(s, 65535) }
+    Console.print("${checksum(seed, -3)} ${checksum(seed, 511)} ${sparse} ${wide}")
+  }
   for i in [-9223372036854775807, -2, -1, 0, 2, 9223372036854775807] {
     let bits = bit_and(i, 7)
     let positive = nonzero(bits).or(3)

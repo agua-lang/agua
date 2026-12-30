@@ -294,6 +294,7 @@ layer Wasm(
     }
     become code = w_set(w_op(w_get(w_number(code, 0), 0), 125), 0)
   }
+  fn double_plus(n: Int) { become code = w_set(w_op(w_number(w_op(w_get(w_get(code, 0), 0), 124), n), 124), 0) }
   fn divide(remainder: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if remainder { 129 } else { 127 }), 0) }
   fn shift(left: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if left { 134 } else { 136 }), 0) }
   fn shift_by(left: Bool, n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), if left { 134 } else { 136 }), 0) }

@@ -166,6 +166,8 @@ service Machine {
 
   // Register 0 with an operand. With a label, it jumps there on overflow.
   fn apply(op: Op, by: Operand, overflow: Option<Int>)
+  // Doubles register 0 and adds a signed 32-bit displacement, wrapping.
+  fn double_plus(n: Int)
   fn negate(overflow: Option<Int>)
   // Register 0 by 1.
   fn divide(remainder: Bool)
@@ -491,7 +493,13 @@ layer X64(
       InSlot(slot) => { become touched = touch(touched, slot, code.byte_count()) }
       _ => ()
     }
-    become code = x_apply(code, op, by, homes)
+    let from = if op == OpAnd && (by == Num(255) || by == Num(65535)) { x_copied(code, last, homes) } else { -1 }
+    become code = if from < 0 { x_apply(code, op, by, homes) } else {
+      // Replace the three-byte copy with movzx eax from the low byte or word.
+      let prefix = if from >= 8 { 65 } else { 64 }
+      let opcode = if by == Num(255) { 46607 } else { 46863 }
+      code.set_bytes(code.byte_count() - 3, prefix + opcode * 256, 3).push_bytes(192 + from % 8, 1)
+    }
     match overflow {
       Some(label) => {
         become code = code.push_bytes(32783, 2).push_bytes(0, 4)
@@ -499,6 +507,14 @@ layer X64(
       }
       None => ()
     }
+  }
+  fn double_plus(n: Int) {
+    // lea rax, [2*source + displacement]
+    let from = x_copied(code, last, homes)
+    let source = if from < 0 { 0 } else { from }
+    let op = 298312 + 2 * (source / 8)
+    let start = if from < 0 { code.push_bytes(op, 3) } else { code.set_bytes(code.byte_count() - 3, op, 3) }
+    become code = start.push_bytes(69 + source % 8 * 8, 1).push_bytes(n, 4)
   }
   fn negate(overflow: Option<Int>) {
     become code = code.push_bytes(14219080, 3)
@@ -1134,6 +1150,7 @@ layer Arm64(
       None => ()
     }
   }
+  fn double_plus(n: Int) { become code = a_add(a_regs(code, 2332033024, 0, 0, 0), 0, 0, n) }
   fn divide(remainder: Bool) {
     // sdiv x16, x0, x1; msub x0, x16, x1, x0
     become code = a_regs(code, 2596277248, 16, 0, 1)
