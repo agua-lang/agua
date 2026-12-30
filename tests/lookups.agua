@@ -75,8 +75,15 @@ fn prefix(s: Str, n: Int) -> Option<Str> { if n < 0 { None } else { Some(s.slice
 fn usable(i: Int) -> Option<Int> { if i >= -1 { Some(i) } else { None } }
 fn label(i: Int) -> Option<Str> { if i == 2 { None } else { Some(if i < 0 { "é" } else { "café noir" }) } }
 fn toward(i: Int) -> Option<Int> { if i == 0 { None } else { Some(if i < 0 { i + 3 } else { i - 4 }) } }
+fn nonzero(i: Int) -> Option<Int> { if i == 0 { None } else { Some(i) } }
 fn main() needs Console {
   for i in [-9223372036854775807, -2, -1, 0, 2, 9223372036854775807] {
+    let bits = bit_and(i, 7)
+    let positive = nonzero(bits).or(3)
+    let signed = nonzero(bits).or(-2)
+    let zero = nonzero(bits).or(0)
+    let length = match label(positive) { Some(s) => s.size(), None => 0 }
+    Console.print("${bits + positive + length} ${toward(positive).or(9)} ${usable(signed).or(8)} ${toward(zero).or(7)}")
     let count = match label(i) { None => -1, Some(word) => word.size() }
     let kept = match usable(i) { Some(n) => n, _ => 42 }
     Console.print("${toward(i).or(19)} ${label(i).or("missing")}")

@@ -543,7 +543,11 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     }
     KLet(id, inner) => {
       value(inner, false)
-      Gen.set_var(id, stash(known_type(inner.ty)))
+      let t = known_type(inner.ty)
+      Gen.set_var(id, stash(t))
+      if t == TyInt {
+        match minimum_value(inner) { Some(n) => Gen.set_bound(id, n), None => () }
+      }
     }
     KLoop(l) => if l.apart { parallel_over(ty, l) } else if !fill_list(ty, l) { loop_over(ty, l) }
     KProvide(name, args, body) => provide_layer(ty, name, args, body)
@@ -743,7 +747,19 @@ fn op_of(op: Str) -> Op { if op == "+" { OpAdd } else if op == "-" { OpSub } els
 
 fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
   if op == "+" || op == "-" || op == "*" {
-    let by = if op == "-" { two(a, b) } else { unordered(a, b) }
+    // In (x + y) + b, add b first so x need not wait for y. With two
+    // nonnegative addends either order overflows exactly when the sum does.
+    // Both checks must report the same place, and neither read may have effects.
+    let by = if op == "-" { two(a, b) } else {
+      match a.kind {
+        KBin("+", x, y) => if op == "+" && a.span.start == at.start && constant(y) == None && operand(y) != None && operand(b) != None &&
+            minimum_value(y).or(-1) >= 0 && minimum_value(b).or(-1) >= 0 {
+          binary_value("+", x, b, at)
+          must(operand(y))
+        } else { unordered(a, b) }
+        _ => unordered(a, b)
+      }
+    }
     let power = match by { Num(n) => if op == "*" && Gen.is_raw() { power_of(n, 1) } else { 0 }, _ => 0 }
     if power > 0 {
       Machine.shift_by(true, power)
@@ -1765,7 +1781,7 @@ fn guard_of(f: TFunc) -> Option<Guard> {
   }
 }
 
-fn load_guard(payload: GuardValue, compared: Int, size: Bool, end: Int) needs Gen, Machine {
+fn load_guard(payload: GuardValue, compared: Option<Int>, size: Bool, end: Int) needs Gen, Machine {
   match payload {
     Shifted(delta) => if delta != 0 { Machine.apply(OpAdd, Num(delta), None) }
     LiteralValue(e) => match e.kind {
@@ -1774,31 +1790,76 @@ fn load_guard(payload: GuardValue, compared: Int, size: Bool, end: Int) needs Ge
     }
     Choice(check, yes, no) => {
       let other = Machine.new_label()
-      if check.n != compared { Machine.compare_argument(0, check.n) }
+      if Some(check.n) != compared { Machine.compare_argument(0, check.n) }
       Machine.jump_if(opposite(check.condition), other)
-      load_guard(yes, check.n, size, end)
+      load_guard(yes, Some(check.n), size, end)
       Machine.jump(end)
       Machine.place_label(other)
-      load_guard(no, check.n, size, end)
+      load_guard(no, Some(check.n), size, end)
     }
+  }
+}
+
+fn guard_for(e: TExpr) -> Option<Guard> needs Gen {
+  match e.kind {
+    KCall(name, _, args) => {
+      let w = Gen.whole()
+      let item = must(w.items.lookup(name))
+      if args.len() == 1 && small_guard(item) {
+        match check_alone(w.names, w.source, item) { TypedFunction(_, f) => guard_of(f), _ => None }
+      } else { None }
+    }
+    _ => None
+  }
+}
+
+// Only immutable bindings carry facts. In particular a loop accumulator may
+// have a different sign on every pass, whatever its initial value was.
+fn minimum_value(e: TExpr) -> Option<Int> needs Gen {
+  match e.kind {
+    KVar(id, _) => Gen.lower_bound(id)
+    KCall("bit_and", _, args) => if constant(args[1]).or(-1) >= 0 || constant(args[0]).or(-1) >= 0 { Some(0) } else { None }
+    KCall("size", _, _) => Some(0)
+    KMatch(_, arms) => {
+      let nonnegative = for arm in arms with ok = true { ok && minimum_value(only(arm.body)).or(-1) >= 0 }
+      if nonnegative { Some(0) } else { None }
+    }
+    KCall("or", _, args) => if option_call(args[0]) {
+      match guard_for(args[0]) {
+        Some(g) => if g.payload == Shifted(0) {
+          let input = minimum_value(children(args[0])[0])
+          let fallback = constant(args[1])
+          if input == None || fallback == None { None } else {
+            let low = must(input)
+            let kept = if g.check.condition == if_unequal() && g.check.n == low { low + 1 } else { low }
+            Some(if kept < must(fallback) { kept } else { must(fallback) })
+          }
+        } else { None }
+        None => None
+      }
+    } else { None }
+    _ => constant(e)
+  }
+}
+
+// Once the argument is strictly above a comparison's threshold, only one
+// arm can run. Evaluating the argument itself is still mandatory.
+fn above(check: Asked) -> Bool {
+  check.condition == if_more() || check.condition == if_at_least() || check.condition == if_unequal()
+}
+
+fn reachable_guard(payload: GuardValue, low: Int) -> GuardValue {
+  match payload {
+    Choice(check, yes, no) => if low > check.n { reachable_guard(if above(check) { yes } else { no }, low) } else { payload }
+    _ => payload
   }
 }
 
 // Only a default without effects can wait until the tag is known. Keep the result in register 0.
 fn option_or(e: TExpr, fallback: TExpr, size: Bool) -> Bool needs Gen, Machine {
   if !is_easy(fallback) || !option_call(e) { false } else {
-    let w = Gen.whole()
-    let guard = match e.kind {
-      KCall(name, _, args) => {
-        let item = must(w.items.lookup(name))
-        if args.len() == 1 && small_guard(item) {
-          match check_alone(w.names, w.source, item) { TypedFunction(_, f) => guard_of(f), _ => None }
-        } else { None }
-      }
-      _ => None
-    }
     let end = Machine.new_label()
-    match guard {
+    match guard_for(e) {
       None => {
         let _ = call(e, false, if size { AsSize } else { AsOption })
         // None already returns zero.
@@ -1809,19 +1870,26 @@ fn option_or(e: TExpr, fallback: TExpr, size: Bool) -> Bool needs Gen, Machine {
         }
       }
       Some(g) => {
-        value(children(e)[0], false)
-        Machine.compare_argument(0, g.check.n)
-        match g.payload {
-          Shifted(0) => Machine.jump_if(g.check.condition, end)
-          _ => {
-            let none = Machine.new_label()
-            Machine.jump_if(opposite(g.check.condition), none)
-            load_guard(g.payload, g.check.n, size, end)
-            Machine.jump(end)
-            Machine.place_label(none)
+        let arg = children(e)[0]
+        value(arg, false)
+        let low = minimum_value(arg)
+        let payload = match low { Some(n) => reachable_guard(g.payload, n), None => g.payload }
+        if low != None && must(low) > g.check.n {
+          if above(g.check) { load_guard(payload, None, size, end) } else { load_easy(0, fallback) }
+        } else {
+          Machine.compare_argument(0, g.check.n)
+          match payload {
+            Shifted(0) => Machine.jump_if(g.check.condition, end)
+            _ => {
+              let none = Machine.new_label()
+              Machine.jump_if(opposite(g.check.condition), none)
+              load_guard(payload, Some(g.check.n), size, end)
+              Machine.jump(end)
+              Machine.place_label(none)
+            }
           }
+          load_easy(0, fallback)
         }
-        load_easy(0, fallback)
       }
     }
     Machine.place_label(end)
