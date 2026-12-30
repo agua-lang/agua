@@ -175,6 +175,7 @@ fn key_mark(base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, ke
   let own = empty_bytes().put_mark(base).push_bytes(1, 1).put_key(key)
   let named = match key {
     FuncKeyOf(name, targs) => for t in targs with out = [name] { type_names(t, out) }
+    OptionKey(name, targs) => for t in targs with out = [name] { type_names(t, out) }
     PreKey(name, targs) => for t in targs with out = [name] { type_names(t, out) }
     WhereKey(t) => type_names(t, [])
     LayerOpKey(name, _) => [name]
@@ -254,6 +255,7 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
     CaseKey(i, asking) => b.push_bytes(16, 1).push_bytes(i, 4).push_bytes(if asking { 1 } else { 0 }, 1)
     TestsKey => b.push_bytes(17, 1)
     LibraryKey(name) => b.push_bytes(18, 1).put_text(name)
+    OptionKey(name, targs) => b.push_bytes(19, 1).put_text(name).put_types(targs)
   }
 }
 
@@ -387,6 +389,10 @@ fn read_key() -> Key needs Reading {
       CaseKey(i, Reading.number(1) == 1)
     }
     17 => TestsKey
+    19 => {
+      let name = Reading.text()
+      OptionKey(name, read_types())
+    }
     _ => LibraryKey(Reading.text())
   }
 }
@@ -551,6 +557,7 @@ fn made(w: Whole, key: Key, typed: Outcome) -> Made { Made { key, piece: code_pi
 fn asked_name(key: Key) -> Str {
   match key {
     FuncKeyOf(name, _) => name
+    OptionKey(name, _) => name
     PreKey(name, _) => name
     LayerOpKey(name, _) => name
     _ => ""
@@ -960,7 +967,7 @@ fn place_piece(g: Gathered, w: Whole, services: Map<Str, Int>, i: Int) -> Gather
     }
   }
   let kind = g.names[i].data.byte_at(g.names[i].at)
-  let is_code = kind < 7 || kind == 16
+  let is_code = kind < 7 || kind == 16 || kind == 19
   let one = placed_at(w, u, Position { unit: found.unit, piece: found.piece, targets: first, is_code, here: next.here })
   Gathered { ..g, ids: next.ids, names: next.names, placed: g.placed.push(one), targets: next.targets }
 }
@@ -1142,7 +1149,7 @@ test "names survive being written and read" {
   let keys = [
     FuncKeyOf("f", [TyInt, t]), PreKey("g", []), WhereKey(t), LayerOpKey("L", 3), HostOpKey("H", 300), EntryKey, ReleaseKey,
     TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
-    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"),
+    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"), OptionKey("get", [t]),
   ]
   for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
 }

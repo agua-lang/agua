@@ -12,6 +12,7 @@ enum Operand { Num(Int), InSlot(Int), Second } // a number, a slot or register 1
 // What a piece is, which is also its name.
 enum Key {
   FuncKeyOf(Str, List<Ty>), // a function and its type arguments
+  OptionKey(Str, List<Ty>), // the same function returning the payload in register 0 and the tag in 1
   PreKey(Str, List<Ty>), // the check of its `requires`
   WhereKey(Ty), // the check of a type's `where`
   LayerOpKey(Str, Int),

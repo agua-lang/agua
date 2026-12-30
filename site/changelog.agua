@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "option-returns", title: "Fewer allocations for Option results", date: "2026-12-30", version: "0.17.0",
+      summary: "Native calls can return Some directly to a match or .or without allocating a wrapper.",
+      body: embed "changelog/option-returns.html",
+    },
+    Update {
       slug: "list-edits", title: "Faster list fills and edits", date: "2026-12-30", version: "0.17.0",
       summary: "Agua allocates repeated values in one pass and edits unshared lists of integers and booleans directly.",
       body: embed "changelog/list-edits.html",

@@ -276,6 +276,29 @@ fn discard(slot: Int, t: Ty) needs Gen, Machine {
 // ---- Expressions ----
 
 fn value(e: TExpr, tail: Bool) needs Gen, Machine {
+  if tail && Gen.option_slot() >= 0 {
+    let slot = Gen.option_slot()
+    match e.kind {
+      KBlock(_) => ordinary_value(e, true)
+      KIf(_, _, _) => ordinary_value(e, true)
+      KMatch(_, _) => ordinary_value(e, true)
+      KCatch(_, _) => ordinary_value(e, true)
+      KMake(tag, fields, _) => {
+        if tag == 0 { Machine.number(0, 0) } else { value(fields[0].value, false) }
+        Machine.number(1, tag)
+        Machine.store_slot(slot, 1)
+      }
+      _ => if option_call(e) {
+        if !call(e, true, true) { Machine.store_slot(slot, 1) }
+      } else {
+        ordinary_value(e, false)
+        if known_type(e.ty) != TyNever { unpack_option(known_type(e.ty), slot) }
+      }
+    }
+  } else { ordinary_value(e, tail) }
+}
+
+fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
   let ty = known_type(e.ty)
   match e.kind {
     KVar(id, mention) => {
@@ -317,10 +340,10 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
         arguments([args[0], parts[0], parts[1], parts[2]], [0, 1, 2, 3], 0)
         Machine.call_piece(raw("rt_push_slice"))
       }
-      _ => { let _ = call(e, tail) }
+      _ => { let _ = call(e, tail, false) }
     }
-    KCall("or", _, args) => match looked_up_in(args[0]) {
-      Some(of) => found_or(of, args[1])
+    KCall("or", _, args) => match immediate_option(args[0]) {
+      Some(f) => found_or(f, args[1])
       None => match args[0].kind {
         // Parsing is pure. Evaluate both arguments, including the default,
         // but don't allocate a Some just to take the integer out again.
@@ -329,11 +352,11 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
           Machine.number(2, 0)
           Machine.call_piece(raw("rt_integer"))
         }
-        _ => { let _ = call(e, tail) }
+        _ => { let _ = call(e, tail, false) }
       }
     }
     KCall(_, _, args) => match Gen.expansion() {
-      None => { let _ = call(e, tail) }
+      None => { let _ = call(e, tail, false) }
       Some(expansion) => {
         // Every call in this body is a self-call. Evaluate its argument with the caller's binding.
         let id = expansion.param
@@ -349,10 +372,10 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       }
     }
     KOp(_, _, _) => {
-      let _ = call(e, tail)
+      let _ = call(e, tail, false)
     }
     KTry(inner) => {
-      if !call(inner, tail) {
+      if !call(inner, tail, false) {
         Machine.copy(2, 0)
         Machine.copy(0, 1)
         Machine.apply(OpCompare, Num(0), None)
@@ -374,12 +397,18 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       let depth = Gen.depth()
       let fail_ty = fails_with(inner)
       let fine = Machine.new_label()
-      let _ = call(inner, false)
+      let _ = call(inner, false, false)
       Machine.copy(2, 0)
       Machine.copy(0, 1)
       Machine.apply(OpCompare, Num(0), None)
       Machine.copy(0, 2)
-      Machine.jump_if(if_equal(), fine)
+      if tail && Gen.option_slot() >= 0 {
+        let failed = Machine.new_label()
+        Machine.jump_if(if_unequal(), failed)
+        unpack_option(ty, Gen.option_slot())
+        Machine.jump(fine)
+        Machine.place_label(failed)
+      } else { Machine.jump_if(if_equal(), fine) }
       let around = Gen.open_region()
       let slot = stash(fail_ty)
       let count = Gen.held().len() - (if is_boxed(fail_ty) { 1 } else { 0 })
@@ -483,8 +512,8 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KMatch(subject, cases) => {
       let depth = Gen.depth()
       let count = Gen.held().len()
-      match if binds_all(cases) { None } else { looked_up_in(subject) } {
-        Some(of) => match_found(cases, find_entry(of), tail)
+      match if binds_all(cases) { None } else { immediate_option(subject) } {
+        Some(f) => match_found(cases, f, tail)
         None => {
           let seen = look(subject, true)
           let slot = match seen {
@@ -1109,7 +1138,7 @@ fn fails_with(call: TExpr) -> Ty needs Gen {
 }
 
 // Returns whether the call became a jump to the start of this function.
-fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
+fn call(e: TExpr, tail: Bool, split: Bool) -> Bool needs Gen, Machine {
   let w = Gen.whole()
   match e.kind {
     KCall(name, open_types, args) => {
@@ -1119,6 +1148,7 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
         if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
+        let key = if split { OptionKey(name, targs) } else { FuncKeyOf(name, targs) }
         let again = match Gen.own() {
           Some(own) => tail && own.name == name && own.targs == targs
           None => false
@@ -1151,14 +1181,14 @@ fn call(e: TExpr, tail: Bool) -> Bool needs Gen, Machine {
               }
             }
             for i in 0..args.len() { if i < 8 { argument(i, args[i], slots[i]) } }
-            Machine.call_piece(FuncKeyOf(name, targs))
+            Machine.call_piece(key)
           }
           Gen.set_depth(depth)
         } else {
           arguments(args, turns(e), 0)
           // A function of the runtime that ends with a call needs its frame no more. Its values have no owners to release.
           let leaves = tail && Gen.is_raw() && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
-          if leaves { Machine.leave_to(FuncKeyOf(name, targs)) } else { Machine.call_piece(FuncKeyOf(name, targs)) }
+          if leaves { Machine.leave_to(key) } else { Machine.call_piece(key) }
         }
         again
       }
@@ -1629,15 +1659,54 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
   }
 }
 
-// ---- Lookups ----
+// ---- Options consumed at the call site ----
 
-// A `lookup` whose `Option` is taken apart at once needs none in memory: `entry` is a slot that is 0 if there was nothing,
-// and `value` one with what was found. A `value` with an owner is 0 too if there was nothing, which releasing it allows.
-struct InMap { entry: Int, value: Int, ty: Ty }
+// The first slot holds a map entry or a tag, zero for None. In that case the payload is also zero, safe to release.
+struct SplitOption { entry: Int, value: Int, ty: Ty }
 
-// The map and the key, if this is a `lookup`.
-fn looked_up_in(e: TExpr) -> Option<List<TExpr>> {
-  match e.kind { KCall("lookup", _, args) => Some(args), _ => None }
+// Only ordinary native calls can use register 1 for the tag. A fallible call needs it for failure.
+fn option_call(e: TExpr) -> Bool needs Gen {
+  match e.kind {
+    KCall("trap", _, _) => false
+    KCall(name, _, _) => {
+      let w = Gen.whole()
+      let sig = must(w.names.sigs.lookup(name))
+      sig.has_body && sig.failure == None && !w.live && w.target != "wasm" && w.cases == None &&
+        (match sig.ret { TyNamed("Option", _) => true, _ => false })
+    }
+    _ => false
+  }
+}
+
+// A stored Option or one inspected by a postcondition already has a box. Consume it exactly once.
+fn unpack_option(t: Ty, slot: Int) needs Machine {
+  let inner = match t { TyNamed("Option", types) => types[0], _ => trap("expected an Option") }
+  let none = Machine.new_label()
+  let done = Machine.new_label()
+  Machine.load_at(1, 0, 16)
+  Machine.store_slot(slot, 1)
+  Machine.compare_argument(1, 0)
+  Machine.jump_if(if_equal(), none)
+  Machine.number(1, 24)
+  Machine.call_piece(raw(if is_boxed(inner) { "rt_take_value" } else { "rt_take_word" }))
+  Machine.jump(done)
+  Machine.place_label(none)
+  Machine.drop_owner(false)
+  Machine.number(0, 0)
+  Machine.place_label(done)
+}
+
+fn immediate_option(e: TExpr) -> Option<SplitOption> needs Gen, Machine {
+  match e.kind {
+    KCall("lookup", _, args) => Some(find_entry(args))
+    _ => if option_call(e) {
+      let ty = match known_type(e.ty) { TyNamed(_, types) => types[0], _ => trap("expected an Option") }
+      let _ = call(e, false, true)
+      let entry = Gen.new_slot()
+      Machine.store_slot(entry, 1)
+      Some(SplitOption { entry, value: stash(ty), ty })
+    } else { None }
+  }
 }
 
 // Whether some arm needs the `Option` itself.
@@ -1645,7 +1714,7 @@ fn binds_all(cases: List<TArm>) -> Bool {
   for c in cases with any = false { any || (match c.pat { PBind(_, _) => true, _ => false }) }
 }
 
-fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
+fn find_entry(of: List<TExpr>) -> SplitOption needs Gen, Machine {
   let ty = match known_type(of[0].ty) {
     TyNamed(_, types) => types[1]
     _ => trap("only a map has entries")
@@ -1669,19 +1738,18 @@ fn find_entry(of: List<TExpr>) -> InMap needs Gen, Machine {
   Machine.store_slot(slot, 0)
   if is_boxed(ty) { Gen.hold(slot, None) }
   Gen.set_depth(depth)
-  InMap { entry, value: slot, ty }
+  SplitOption { entry, value: slot, ty }
 }
 
 // Goes to the label if nothing was found, or if something was.
-fn if_found(f: InMap, wanted: Bool, label: Int) needs Machine {
+fn if_found(f: SplitOption, wanted: Bool, label: Int) needs Machine {
   Machine.load_slot(0, f.entry)
   Machine.apply(OpCompare, Num(0), None)
   Machine.jump_if(if wanted { if_unequal() } else { if_equal() }, label)
 }
 
-fn found_or(of: List<TExpr>, default: TExpr) needs Gen, Machine {
-  let depth = Gen.depth()
-  let f = find_entry(of)
+fn found_or(f: SplitOption, default: TExpr) needs Gen, Machine {
+  let depth = f.entry
   // The default is evaluated in any case, as for every call.
   let other = waiting(default)
   let none = Machine.new_label()
@@ -1704,7 +1772,7 @@ fn found_or(of: List<TExpr>, default: TExpr) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
-fn match_found(cases: List<TArm>, f: InMap, tail: Bool) needs Gen, Machine {
+fn match_found(cases: List<TArm>, f: SplitOption, tail: Bool) needs Gen, Machine {
   let end = Machine.new_label()
   for i in 0..cases.len() {
     let depth = Gen.depth()

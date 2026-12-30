@@ -64,7 +64,21 @@ fn turns() -> Str {
   let growing = for i in 0..5000 with m = map() { m.put(i, m.lookup(i - 1).or(0) + i) }
   "${pair[0]} ${pair[1]} ${copies} ${growing.lookup(4999)} ${growing.keys().len()}"
 }
+fn pick<T>(xs: List<T>, i: Int) -> Option<T> {
+  if i > 2 { pick(xs, i - 3) } else { xs.get(i) }
+}
+fn shared(x: Option<Str>) -> Option<Str> ensures result == x { x }
+fn nested(i: Int) -> Option<Option<Int>> { if i < 0 { None } else { Some([0].get(i)) } }
+fn fallback() -> Str needs Console { Console.print("default"); "missing" }
 fn main() needs Console {
+  let xs = [say(10), say(11)]
+  let saved = pick(xs, 0)
+  for i in -1..6 {
+    let n = match nested(i) { Some(Some(0)) => "zero", Some(_) => "empty", None => "absent" }
+    let s = pick(xs, i).or(fallback())
+    let copy = match shared(saved) { Some(text) => text, None => "" }
+    Console.print("${n} ${s} ${copy} ${saved} ${xs}")
+  }
   let m = map().put(0, 0).put(4, 4).put(-1, 9)
   Console.print("${number(m, 0)} ${number(m, 4)} ${number(m, -1)} ${number(m, 7)} ${number(map(), 7)}")
   Console.print(once(3))
