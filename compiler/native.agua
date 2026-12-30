@@ -18,7 +18,8 @@ struct Hold { slot: Int, region: Int, service_name: Option<Str> }
 enum Cold {
   ColdTrap(Int, Str, Int), // a message and a place
   ColdItem(Int, Int),
-  ColdByte(Int),
+  ColdBounds(Int, Str),
+  ColdFailure(Int, Str, Int),
   ColdShort(Int, Int, Option<Int>), // goes on with the size of a short text, or with a byte of it
   ColdCall(Int, Str, Int),
   ColdExit(Int, List<Hold>, Int), // releases what is held, then passes on the failure in register 0
@@ -262,9 +263,14 @@ fn write_colds(i: Int) needs Gen, Machine {
         put_place(2, at)
         Machine.jump_piece(raw("rt_bad_index"))
       }
-      ColdByte(label) => {
+      ColdBounds(label, target) => {
         Machine.place_label(label)
-        Machine.jump_piece(raw("rt_bad_byte"))
+        Machine.jump_piece(raw(target))
+      }
+      ColdFailure(label, message, exit) => {
+        Machine.place_label(label)
+        load_text(0, message)
+        Machine.jump(exit)
       }
       ColdShort(label, back, outside) => {
         Machine.place_label(label)

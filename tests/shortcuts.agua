@@ -13,8 +13,14 @@ fn texts() -> List<Str> {
   }
 }
 fn main() needs Console {
-  for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)}") }
+  for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)} ${n % 1024} ${n % 4611686018427387904}") }
   let all = texts()
+  for s in all {
+    let bytes = empty_bytes().push_text(s)
+    for i in 0..s.size() - 7 {
+      assert empty_bytes().push_text(s).number_at(i, 8) == bytes.number_at(i, 8)
+    }
+  }
   // Appending a slice must keep its source and the original buffer intact.
   let prefix = empty_bytes().push_text("prefix:")
   let copied = for s in all with ok = true {

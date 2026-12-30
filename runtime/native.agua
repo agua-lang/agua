@@ -158,7 +158,10 @@ fn rt_copy_words(to: Int, from: Int, n: Int) {
 
 // Dying objects wait in a list linked through their owner count, so dropping a long chain does not recurse.
 fn rt_free(p: Int) {
-  if rt_load(rt_global(5)) == 0 {
+  // A text owns nothing else, so freeing one can never recurse.
+  if rt_load(rt_load(p + 8)) == 3 {
+    rt_give_back(p, 33 + rt_load(p + 24))
+  } else if rt_load(rt_global(5)) == 0 {
     rt_store(rt_global(5), 1)
     rt_bury(p, rt_load(p + 8))
     if rt_load(rt_global(4)) != 0 { rt_reap() }
@@ -253,6 +256,18 @@ fn rt_take_field(p: Int, offset: Int) -> Int {
 fn rt_take_word(p: Int, offset: Int) -> Int {
   let x = rt_load(p + offset)
   rt_rel(p)
+  x
+}
+
+// No child owners to release when the last read consumes a flat record.
+fn rt_take_flat(p: Int, offset: Int, blocks: Int) -> Int {
+  let x = rt_load(p + offset)
+  let owners = rt_load(p)
+  if owners == 1 {
+    let head = rt_global(8) + blocks * 8
+    rt_store(p, rt_load(head))
+    rt_store(head, p)
+  } else if owners > 1 { rt_store(p, owners - 1) }
   x
 }
 
@@ -1055,6 +1070,7 @@ fn rt_push_text(b: Int, more: Int) -> Int {
 fn rt_in_bytes(b: Int, from: Int, to: Int, where_text: Int) {
   if from < 0 || to < from || to > rt_load(b + 16) { rt_stop(rt_ptr("these bytes are outside the buffer"), where_text) }
 }
+fn rt_bad_number_at() { rt_stop(rt_ptr("these bytes are outside the buffer"), rt_ptr("a call to `number_at`")) }
 fn rt_number_at(b: Int, i: Int, width: Int) -> Int {
   rt_in_bytes(b, i, i + width, rt_ptr("a call to `number_at`"))
   let n = rt_get_bytes(b + i + 32, width)

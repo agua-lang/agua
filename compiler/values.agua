@@ -106,6 +106,25 @@ fn two(a: TExpr, b: TExpr) -> Operand needs Gen, Machine {
   }
 }
 
+// For a commutative operation we can apply the saved left side directly
+// to the right, without moving both operands back into argument registers.
+fn unordered(a: TExpr, b: TExpr) -> Operand needs Gen, Machine {
+  match operand(b) {
+    Some(o) => { value(a, false); o }
+    None => match operand(a) {
+      Some(o) => { value(b, false); o }
+      None => {
+        let depth = Gen.depth()
+        value(a, false)
+        let slot = stash(TyInt)
+        value(b, false)
+        Gen.set_depth(depth)
+        InSlot(slot)
+      }
+    }
+  }
+}
+
 fn into_second(o: Operand) needs Machine {
   match o {
     Num(n) => Machine.number(1, n)
@@ -176,6 +195,28 @@ fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
         value(e, false)
         Ours(stash(t), t)
       }
+    }
+  }
+}
+
+// A list read immediately through any number of fields needs only the
+// outer owner. Keep it until the item (or length) has been read.
+fn borrow_path(e: TExpr) -> Seen needs Gen, Machine {
+  match e.kind {
+    KField(object, i) => if moves_field(object) {
+      // A last read of just this field can make another reference unique.
+      let owner = look(e, true)
+      fetch(0, owner)
+      owner
+    } else {
+      let owner = borrow_path(object)
+      Machine.load_at(0, 0, 24 + 8 * i)
+      owner
+    }
+    _ => {
+      let owner = look(e, true)
+      fetch(0, owner)
+      owner
     }
   }
 }
@@ -355,8 +396,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KIndex(index, list) => {
       let depth = Gen.depth()
       let i = look(index, is_moveless(list))
-      let xs = look(list, true)
-      fetch(0, xs)
+      let xs = borrow_path(list)
       fetch(1, i)
       let outside = Machine.new_label()
       Gen.add_cold(ColdItem(outside, place_of(e.span)))
@@ -396,9 +436,21 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
     KBin(op, a, b) => binary_value(op, a, b, e.span)
     KIf(cond, then, other) => {
       let asked = asked_target(cond)
+      let failure = match then.kind {
+        KBlock(stmts) => if stmts.len() == 1 { match stmts[0].kind {
+          KFail(inner) => match inner.kind { KStr(s) => Some(s), _ => None }
+          _ => None
+        } } else { None }
+        _ => None
+      }
       if asked != None {
         let target = Gen.whole().target
         if target == must(asked) || target.starts_with("${must(asked)}-") { scoped(then, tail) } else { scoped(must(other), tail) }
+      } else if failure != None && Gen.whole().target != "wasm" {
+        let bad = Machine.new_label()
+        branch(cond, true, bad)
+        Gen.add_cold(ColdFailure(bad, must(failure), failure_exit()))
+        match other { Some(o) => scoped(o, tail), None => () }
       } else {
         let otherwise = Machine.new_label()
         branch(cond, false, otherwise)
@@ -494,13 +546,32 @@ fn scoped(e: TExpr, tail: Bool) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
+// A small record without children needs no traversal on its last release.
+fn flat_bytes(decl: TypeDecl) -> Int {
+  if decl.field_names == None || decl.tparams != [] { 0 } else {
+    let fields = decl.variants[0].fields
+    let bytes = 24 + 8 * fields.len()
+    if bytes <= 1024 && (for f in fields with flat = true { flat && !is_boxed(f) }) { bytes } else { 0 }
+  }
+}
+
 // Loads one word of an object that was looked at, as a value of type `t`.
 fn part_of(seen: Seen, t: Ty, offset: Int) needs Gen, Machine {
   match seen {
     Ours(slot, object) => {
       take_slot(0, slot, object)
       Machine.number(1, offset)
-      Machine.call_piece(raw(if is_boxed(t) { "rt_take_value" } else { "rt_take_word" }))
+      let bytes = if is_boxed(t) { 0 } else { match object {
+        TyNamed(name, _) => match Gen.whole().names.types.lookup(name) {
+          Some(decl) => flat_bytes(decl)
+          None => 0
+        }
+        _ => 0
+      } }
+      if bytes > 0 {
+        Machine.number(2, (bytes + 15) / 16)
+        Machine.call_piece(raw("rt_take_flat"))
+      } else { Machine.call_piece(raw(if is_boxed(t) { "rt_take_value" } else { "rt_take_word" })) }
     }
     _ => {
       fetch(0, seen)
@@ -543,6 +614,29 @@ fn interpolate(parts: List<TExpr>) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
+fn small_object(t: Ty, tag: Int, bytes: Int) needs Machine {
+  // Pop from the same free list as rt_alloc, or carve a new block.
+  let blocks = (bytes + 15) / 16
+  let empty = Machine.new_label()
+  let ready = Machine.new_label()
+  Machine.load_global(0, 8 + blocks)
+  Machine.apply(OpCompare, Num(0), None)
+  Machine.jump_if(if_equal(), empty)
+  Machine.load_at(1, 0, 0)
+  Machine.store_global(8 + blocks, 1)
+  Machine.jump(ready)
+  Machine.place_label(empty)
+  Machine.number(0, blocks * 16)
+  Machine.call_piece(raw("rt_carve"))
+  Machine.place_label(ready)
+  Machine.number(1, 1)
+  Machine.store_at(0, 0, 1)
+  Machine.address(1, TypeKey(t), 0)
+  Machine.store_at(0, 8, 1)
+  Machine.number(1, tag)
+  Machine.store_at(0, 16, 1)
+}
+
 fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) needs Gen, Machine {
   let depth = Gen.depth()
   let slots = for f in fields with slots = [] { slots.push(waiting(f.value)) }
@@ -569,10 +663,13 @@ fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) n
           }
         }
         None => {
-          Machine.number(0, fields.len())
-          Machine.address(1, TypeKey(ty), 0)
-          Machine.number(2, tag)
-          Machine.call_piece(raw("rt_data"))
+          let bytes = flat_bytes(decl)
+          if bytes > 0 { small_object(ty, tag, bytes) } else {
+            Machine.number(0, fields.len())
+            Machine.address(1, TypeKey(ty), 0)
+            Machine.number(2, tag)
+            Machine.call_piece(raw("rt_data"))
+          }
           for i in 0..fields.len() {
             argument(1, fields[i].value, slots[i])
             Machine.store_at(0, 24 + 8 * fields[i].index, 1)
@@ -600,7 +697,7 @@ fn op_of(op: Str) -> Op { if op == "+" { OpAdd } else if op == "-" { OpSub } els
 
 fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
   if op == "+" || op == "-" || op == "*" {
-    let by = two(a, b)
+    let by = if op == "-" { two(a, b) } else { unordered(a, b) }
     let power = match by { Num(n) => if op == "*" && Gen.is_raw() { power_of(n, 1) } else { 0 }, _ => 0 }
     if power > 0 {
       Machine.shift_by(true, power)
@@ -609,14 +706,30 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     }
   } else if op == "/" || op == "%" {
     let by = two(a, b)
-    into_second(by)
+    let mask = match by { Num(n) => if op == "%" && n > 0 && bit_and(n, n - 1) == 0 { n - 1 } else { -1 }, _ => -1 }
     let safe = match by {
       Num(n) => n != 0 && n != -1
       _ => Gen.is_raw()
     }
-    if safe {
+    if mask >= 0 {
+      // The remainder has the sign of the dividend. Negation wraps only
+      // for the minimum integer, which is divisible by every power of two.
+      let positive = Machine.new_label()
+      let end = Machine.new_label()
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_at_least(), positive)
+      Machine.negate(None)
+      Machine.apply(OpAnd, Num(mask), None)
+      Machine.negate(None)
+      Machine.jump(end)
+      Machine.place_label(positive)
+      Machine.apply(OpAnd, Num(mask), None)
+      Machine.place_label(end)
+    } else if safe {
+      into_second(by)
       Machine.divide(op == "%")
     } else {
+      into_second(by)
       put_place(2, place_of(at))
       Machine.call_piece(raw(if op == "/" { "rt_div" } else { "rt_mod" }))
     }
@@ -625,11 +738,13 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     arguments([a, b], [0, 1], 0)
     Machine.call_piece(raw(if t == TyStr { "rt_cat_text" } else { "rt_cat_list" }))
   } else if op == "&&" || op == "||" {
+    let settled = Machine.new_label()
     let end = Machine.new_label()
-    value(a, false)
-    Machine.apply(OpCompare, Num(0), None)
-    Machine.jump_if(if op == "&&" { if_equal() } else { if_unequal() }, end)
+    branch(a, op == "||", settled)
     scoped(b, false)
+    Machine.jump(end)
+    Machine.place_label(settled)
+    Machine.number(0, if op == "||" { 1 } else { 0 })
     Machine.place_label(end)
   } else {
     Machine.truth(compare_values(op, a, b))
@@ -1270,8 +1385,50 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "byte_count" => size_of(args[0])
     "byte" => byte_of(args, true)
     "byte_at" => byte_of(args, false)
+    "number_at" => word_of_text(args)
     "copy_text" => fixed_text(args)
     _ => false
+  }
+}
+
+// Reading a word of a text need not copy it to a buffer. Short texts never
+// contain a word. Compare against size - 8, so even a huge index cannot wrap.
+fn word_of_text(args: List<TExpr>) -> Bool needs Gen, Machine {
+  if constant(args[2]) != Some(8) || operand(args[1]) == None { false } else {
+    match args[0].kind {
+      KCall("push_text", _, parts) => match parts[0].kind {
+        KCall("empty_bytes", _, _) => {
+          let depth = Gen.depth()
+          let s = look(parts[1], true)
+          let outside = Machine.new_label()
+          Gen.add_cold(ColdBounds(outside, "rt_bad_number_at"))
+          fetch(0, s)
+          Machine.jump_if_short(outside)
+          Machine.load_at(0, 0, 16)
+          let start = constant(args[1]).or(-1)
+          if start >= 0 && start <= 128 {
+            Machine.apply(OpCompare, Num(start + 8), None)
+          } else {
+            Machine.apply(OpSub, Num(8), None)
+            Machine.apply(OpCompare, must(operand(args[1])), None)
+            Machine.jump_if(if_less(), outside)
+            load_easy(0, args[1])
+            Machine.apply(OpCompare, Num(0), None)
+          }
+          Machine.jump_if(if_less(), outside)
+          fetch(0, s)
+          if start >= 0 && start <= 128 { Machine.load_at(0, 0, 32 + start) } else {
+            Machine.apply(OpAdd, must(operand(args[1])), None)
+            Machine.load_at(0, 0, 32)
+          }
+          done_looking([s])
+          Gen.set_depth(depth)
+          true
+        }
+        _ => false
+      }
+      _ => false
+    }
   }
 }
 
@@ -1286,11 +1443,9 @@ fn fixed_text(args: List<TExpr>) -> Bool needs Gen, Machine {
       let depth = Gen.depth()
       let slots = for p in parts with out = [] { out.push(waiting(p.base)) }
       let room = most(n, parts[parts.len() - 1].offset + 7)
-      Machine.address(0, TypeKey(TyStr), 0)
-      Machine.number(1, n)
-      Machine.number(2, room)
-      Machine.number(3, room + 33)
-      Machine.call_piece(raw("rt_sized"))
+      small_object(TyStr, n, room + 33)
+      Machine.number(1, room)
+      Machine.store_at(0, 24, 1)
       for i in 0..parts.len() {
         argument(1, parts[i].base, slots[i])
         Machine.store_at(0, 32 + parts[i].offset, 1)
@@ -1334,13 +1489,15 @@ fn shift_value(left: Bool, args: List<TExpr>) -> Bool needs Gen, Machine {
 }
 
 fn bits(op: Op, args: List<TExpr>) -> Bool needs Gen, Machine {
-  Machine.apply(op, two(args[0], args[1]), None)
+  Machine.apply(op, unordered(args[0], args[1]), None)
   true
 }
 
 fn size_of(e: TExpr) -> Bool needs Gen, Machine {
   let depth = Gen.depth()
-  part_of(look(e, true), TyInt, 16)
+  let owner = borrow_path(e)
+  Machine.load_at(0, 0, 16)
+  done_looking([owner])
   Gen.set_depth(depth)
   true
 }
@@ -1381,7 +1538,7 @@ fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
   fetch(0, s)
   fetch(1, i)
   let outside = Machine.new_label()
-  Gen.add_cold(ColdByte(outside))
+  Gen.add_cold(ColdBounds(outside, "rt_bad_byte"))
   if text { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
   done_looking([s])
   Gen.set_depth(depth)
