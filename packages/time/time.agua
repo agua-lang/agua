@@ -72,10 +72,13 @@ pub fn date(year: Int, month: Int, day: Int) -> Date fails Str {
 // Count from March, putting the leap day last. Shift one Gregorian cycle (146097 days)
 // so even January of year zero needs only positive divisions. Day zero is 1970-01-01.
 fn day_number(year: Int, month: Int, day: Int) -> Int {
-  let y = year + if month < 3 { 399 } else { 400 }
-  let m = if month < 3 { month + 9 } else { month - 3 }
+  let winter = shift_right(month - 3, 63)
+  let y = year + 400 - winter
+  let m = month + winter * 12 - 3
   let century = shift_right(y * 10486, 20)
-  y * 365 + shift_right(y, 2) - century + shift_right(century, 2) + shift_right((153 * m + 2) * 3277, 14) + day - 1 - 865565
+  // For March through February (m = 0..11), (979*m + 16)/32 and
+  // (153*m + 2)/5 have exactly the same integer part.
+  shift_right(y * 1461, 2) - century + shift_right(century, 2) + shift_right(m * 979 + 16, 5) + day - 865566
 }
 
 pub fn epoch_days(d: Date) -> Int { day_number(d.year, d.month, d.day) }

@@ -20,37 +20,68 @@ pub fn format_date(d: Date) -> Str ensures result.size() == 10 {
 // Return the instant. Even -00:00 specifies UTC time, though the local offset is unknown.
 pub fn parse(s: Str) -> Timestamp fails Str {
   let n = s.size()
-  if n < 20 || s.byte(4) != 45 || s.byte(7) != 45 || (s.byte(10) != 84 && s.byte(10) != 116)
-    || s.byte(13) != 58 || s.byte(16) != 58 { fail "expected an RFC 3339 timestamp such as " ++ "2000-02-29T12:34:56Z" }
-  let z = s.byte(n - 1) == 90 || s.byte(n - 1) == 122
+  if n < 20 { fail "expected an RFC 3339 timestamp such as " ++ "2000-02-29T12:34:56Z" }
+  let tail = n - 8
+  let last = empty_bytes().push_text(s).number_at(tail, 8)
+  let z = bit_or(shift_right(last, 56), 32) == 122
   let end = if z { n - 1 } else { n - 6 }
   if end < 19 { fail "missing UTC offset" }
   let offset = if z { 0 } else {
-    let sign = s.byte(end)
-    if (sign != 43 && sign != 45) || s.byte(end + 3) != 58 { fail "expected Z or ±HH:MM" }
-    let h = pair(s, end + 1)?
-    let m = pair(s, end + 4)?
+    // '+' and '-' sit one byte on either side of ASCII 44.
+    let sign = 44 - bit_and(shift_right(last, 16), 255)
+    let raw = bit_xor(shift_right(last, 24), 206967550000)
+    let digits = bit_and(raw, 64676171535)
+    if sign * sign != 1 || bit_and(bit_or(raw, digits + 25870468614), -64676171536) != 0 { fail "expected Z or ±HH:MM" }
+    let hm = bit_and(digits * 10 + shift_right(digits, 8), 4278190335)
+    let h = bit_and(hm, 255)
+    let m = shift_right(hm, 24)
     if h > 23 || m > 59 { fail "invalid UTC offset" }
-    if sign == 45 { -(h * 60 + m) } else { h * 60 + m }
+    sign * (h * 60 + m)
   }
-  let nanos = if end == 19 { 0 } else {
+  let scaled = if end == 19 { 0 } else {
     if s.byte(19) != 46 || end == 20 { fail "expected fractional seconds" }
-    for i in 20..end with fraction = 0 {
-      let digit = s.byte(i) - 48
-      if digit < 0 || digit > 9 { fail "expected digit at byte ${i}" }
-      if i >= 29 && digit != 0 { fail "fraction finer than one nanosecond" }
-      if i >= 29 { fraction } else { fraction * 10 + digit }
+    let first = s.byte(20) - 48
+    if first < 0 || first > 9 { fail "invalid fractional seconds" }
+    if end == 21 { first * 100000000 } else {
+      // Right-pad the remaining one to eight digits with zeroes after XOR.
+      // Collapse adjacent digits into pairs, then groups of four.
+      let limit = if end <= 29 { end } else {
+        for i in 29..end { if s.byte(i) != 48 { fail "fraction finer than one nanosecond" } }
+        29
+      }
+      let from = limit - 8
+      let raw = shift_right(bit_xor(empty_bytes().push_text(s).number_at(from, 8), 3472328296227680304), (29 - limit) * 8)
+      let digits = bit_and(raw, 1085102592571150095)
+      if bit_and(bit_or(raw, digits + 434041037028460038), -1085102592571150096) != 0 { fail "invalid fractional seconds" }
+      let pairs = bit_and(digits, 4222189076152335) * 10 + bit_and(shift_right(digits, 8), 4222189076152335)
+      let groups = bit_and(pairs, 1095216660735) * 100 + bit_and(shift_right(pairs, 16), 1095216660735)
+      first * 100000000 + bit_and(groups, 65535) * 10000 + shift_right(groups, 32)
     }
   }
-  let scaled = if end == 19 { 0 } else { for _ in end..29 with v = nanos { v * 10 } }
-  let year = pair(s, 0)? * 100 + pair(s, 2)?
-  let month = pair(s, 5)?
-  let day = pair(s, 8)?
-  if !valid_date(year, month, day) { fail "invalid calendar date" }
-  let hour = pair(s, 11)?
-  let minute = pair(s, 14)?
-  let second = pair(s, 17)?
-  if !valid_time(hour, minute, second, scaled) { fail "invalid time or unsupported leap second" }
+  // XOR with the two templates. Separators must match exactly except for T's
+  // case bit. Each digit must have a zero high nibble before and after adding
+  // six to the low nibble. Mask first so even non-ASCII input cannot overflow.
+  let x = bit_xor(empty_bytes().push_text(s).number_at(0, 8), 3256155501228994608)
+  let y = bit_xor(empty_bytes().push_text(s).number_at(8, 8), 3472339291346317360)
+  let a = bit_and(x, 4238617577721615)
+  let b = bit_and(y, 1085086099895750415)
+  if bit_and(bit_or(x, a + 1695447031088646), -4238617577721616) != 0
+    || bit_and(bit_or(y, b + 434034439958300166), -1085086099897847568) != 0 { fail "invalid RFC 3339 fields" }
+  let ym = bit_and(a * 10 + shift_right(a, 8), 280375481794815)
+  let dhm = bit_and(b, 4222124902318095) * 10 + bit_and(shift_right(b, 8), 4222124902318095)
+  let year = bit_and(ym, 255) * 100 + bit_and(shift_right(ym, 16), 255)
+  let month = shift_right(ym, 40)
+  let day = bit_and(dhm, 255)
+  // Four digits already bound the year. Only the last three days of a
+  // month can depend on which month (or leap year) this is.
+  if month == 0 || month > 12 || day == 0 || (day > 28 && day > month_length(year, month)) { fail "invalid calendar date" }
+  let hour = bit_and(shift_right(dhm, 24), 255)
+  let minute = shift_right(dhm, 48)
+  let raw = bit_xor(shift_right(empty_bytes().push_text(s).number_at(11, 8), 40), 3158074)
+  let digits = bit_and(raw, 986880)
+  if bit_and(bit_or(raw, digits + 394752), -986881) != 0 { fail "expected :SS" }
+  let second = bit_and(shift_right(digits, 8), 15) * 10 + shift_right(digits, 16)
+  if hour >= 24 || minute >= 60 || second >= 60 { fail "invalid time or unsupported leap second" }
   let seconds = epoch_seconds(day_number(year, month, day), hour, minute, second, offset)
   Timestamp { seconds, nanos: scaled }
 }
@@ -70,7 +101,9 @@ pub fn format(t: Timestamp, offset_minutes: Int) -> Str fails Str
 {
   check_offset(offset_minutes)?
   let seconds = t.seconds + offset_minutes * 60 + 62167392000
-  let day = seconds / 86400
+  // 86400 = 128 * 675. The shifted dividend is below 2.47 billion,
+  // so rounding 2^41 / 675 up cannot change the quotient.
+  let day = shift_right(shift_right(seconds, 7) * 3257812231, 41)
   let d = calendar_fields(day - 719530)?
   let year = shift_right(d, 16)
   let century = shift_right(year * 10486, 20)
@@ -92,12 +125,13 @@ pub fn format(t: Timestamp, offset_minutes: Int) -> Str fails Str
     let sign = if offset_minutes < 0 { 45 } else { 43 }
     sign + two(m / 60) * 256 + shift_left(58 + two(m % 60) * 256, 24)
   }
-  if t.nanos == 0 {
+  let nanos = t.nanos
+  if nanos == 0 {
     if offset_minutes == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(sec + shift_left(90, 24), 4).copy_text(0, 20) }
     else { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(sec, 3).push_bytes(suffix, 6).copy_text(0, 25) }
   } else {
-    let millis = shift_right(t.nanos * 1125899907, 50)
-    let rem = t.nanos - millis * 1000000
+    let millis = shift_right(nanos * 1125899907, 50)
+    let rem = nanos - millis * 1000000
     let third = sec + shift_left(46 + three(millis) * 256, 24)
     if rem == 0 {
       if offset_minutes == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third + shift_left(90, 56), 8).copy_text(0, 24) }

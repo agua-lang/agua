@@ -51,16 +51,15 @@ fn number(text: Str) -> Int {
 // Find the last transition at or before the instant. After 2499, repeat the
 // Gregorian cycle from 2100, by which point only open-ended rules apply.
 pub fn offset_seconds(zone: Zone, unix_seconds: Int) -> Int {
-  let z = zone.changes
   let t = if unix_seconds < 16725225600 { unix_seconds } else { 4102444800 + (unix_seconds - 4102444800) % 12622780800 }
-  let last = z.starts.len() - 1
-  if t >= z.starts[last] { z.offsets[last] }
-  else if last == 0 || t < z.starts[1] { z.offsets[0] }
+  let last = zone.changes.starts.len() - 1
+  if t >= zone.changes.starts[last] { zone.changes.offsets[last] }
+  else if last == 0 || t < zone.changes.starts[1] { zone.changes.offsets[0] }
   else {
-    let i = z.buckets[shift_right(t - z.starts[1], 24)]
-    if z.starts[i + 1] > t { z.offsets[i] }
-    else if i + 1 == last || z.starts[i + 2] > t { z.offsets[i + 1] }
-    else { z.offsets[advance(z.starts, t, i + 2)] }
+    let i = zone.changes.buckets[shift_right(t - zone.changes.starts[1], 24)]
+    if zone.changes.starts[i + 1] > t { zone.changes.offsets[i] }
+    else if i + 1 == last || zone.changes.starts[i + 2] > t { zone.changes.offsets[i + 1] }
+    else { zone.changes.offsets[advance(zone.changes.starts, t, i + 2)] }
   }
 }
 

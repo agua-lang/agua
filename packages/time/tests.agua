@@ -39,6 +39,27 @@ test "reject invalid fields and loss of precision" {
 
 fn accepted(text: Str) -> Bool fails Str { let _ = parse(text)?; true }
 
+test "reject corrupt digits and separators at every byte" {
+  let text = "2098-12-31T23:58:47.123456789-04:30"
+  for i in 0..text.size() {
+    for bad in ["/", ":", "?", "@", "p", "é"] {
+      let changed = text.slice(0, i) ++ bad ++ text.slice(i + 1, text.size())
+      if changed != text { assert !(accepted(changed) catch { _ => false }) }
+    }
+  }
+  for i in 0..text.size() { assert !(accepted(text.slice(0, i)) catch { _ => false }) }
+}
+
+test "scale every fractional precision without rounding" {
+  let digits = "123456789000"
+  let expected = [100000000,120000000,123000000,123400000,123450000,123456000,123456700,123456780,123456789,123456789,123456789,123456789]
+  for i in 1..13 {
+    for suffix in ["Z", "+05:45"] {
+      assert parse("2000-02-29T12:34:56." ++ digits.slice(0, i) ++ suffix)?.nanos == expected[i - 1]
+    }
+  }
+}
+
 test "arbitrary input does not trap" (s: Str) {
   let _ = accepted(s) catch { _ => false }
 }
