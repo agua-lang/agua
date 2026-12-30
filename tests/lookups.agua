@@ -70,9 +70,14 @@ fn pick<T>(xs: List<T>, i: Int) -> Option<T> {
 fn shared(x: Option<Str>) -> Option<Str> ensures result == x { x }
 fn nested(i: Int) -> Option<Option<Int>> { if i < 0 { None } else { Some([0].get(i)) } }
 fn fallback() -> Str needs Console { Console.print("default"); "missing" }
+fn prefix(s: Str, n: Int) -> Option<Str> { if n < 0 { None } else { Some(s.slice(0, n)) } }
 fn main() needs Console {
   let xs = [say(10), say(11)]
   let saved = pick(xs, 0)
+  for i in [-1, 0, 2, 10] {
+    let text = "é" ++ xs[0]
+    Console.print("${prefix(text, i).or("é!").size()} ${prefix(text, i).or("")} ${shared(saved).or("").size()}")
+  }
   for i in -1..6 {
     let n = match nested(i) { Some(Some(0)) => "zero", Some(_) => "empty", None => "absent" }
     let s = pick(xs, i).or(fallback())

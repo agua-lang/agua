@@ -21,6 +21,9 @@ fn main() needs Console {
   Console.print("${filled} ${edited} ${flags.set(1, false)}")
   let all = texts()
   for s in all {
+    assert s ++ "/" ++ s == "${s}/${s}"
+    assert "é" ++ "12345é" ++ s == "é12345é${s}"
+    assert (s ++ "-extra-data") ++ ":" ++ s == "${s}-extra-data:${s}"
     let bytes = empty_bytes().push_text(s)
     for i in 0..s.size() - 7 {
       assert empty_bytes().push_text(s).number_at(i, 8) == bytes.number_at(i, 8)

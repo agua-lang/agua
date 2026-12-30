@@ -253,6 +253,11 @@ fn rt_take_field(p: Int, offset: Int) -> Int {
     rt_keep(x)
   }
 }
+fn rt_take_size(p: Int, offset: Int) -> Int {
+  let n = rt_size(rt_load(p + offset))
+  rt_rel(p)
+  n
+}
 fn rt_take_word(p: Int, offset: Int) -> Int {
   let x = rt_load(p + offset)
   rt_rel(p)
@@ -403,6 +408,42 @@ fn rt_cat_text(a: Int, b: Int) -> Int {
     b
   } else {
     let s = rt_say(a, b)
+    rt_rel(b)
+    s
+  }
+}
+
+// Reserve for both appends at once. The right text overwrites the padding of the short literal.
+// From 8 to 16 bytes, the first and last words cover a text without reading outside it.
+fn rt_cat_separated(a: Int, middle: Int, b: Int) -> Int {
+  let n = rt_size(b)
+  if n < 8 {
+    rt_cat_text(rt_cat_text(a, middle), b)
+  } else {
+    let width = rt_size(middle)
+    let used = rt_size(a)
+    let len = used + width + n
+    let short = rt_is_short(a)
+    let s = if !short && rt_load(a) == 1 {
+      rt_bytes_room(a, width + n)
+    } else {
+      let fresh = rt_sized(rt_text_type(), len, len, 33 + len)
+      if short { rt_store(fresh + 32, rt_shr(a, 8)) }
+      else if used >= 8 && used <= 16 {
+        rt_store(fresh + 32, rt_load(a + 32))
+        rt_store(fresh + 24 + used, rt_load(a + 24 + used))
+      } else { rt_copy(fresh + 32, a + 32, used) }
+      rt_rel(a)
+      fresh
+    }
+    rt_store(s + 32 + used, rt_shr(middle, 8))
+    let dest = s + 32 + used + width
+    if n <= 16 {
+      rt_store(dest, rt_load(b + 32))
+      rt_store(dest + n - 8, rt_load(b + 24 + n))
+    } else { rt_copy(dest, b + 32, n) }
+    rt_store(s + 16, len)
+    rt_store_byte(s + 32 + len, 0)
     rt_rel(b)
     s
   }
@@ -1001,8 +1042,8 @@ fn rt_parse(at: Int, n: Int, value: Int) -> Int {
 
 fn rt_slice(s: Int, from: Int, to: Int) -> Int { rt_push_slice(0, s, from, to) }
 
-// A zero destination returns a text. Otherwise append the same checked
-// range to a buffer without first allocating a temporary text.
+// A zero destination returns a text. A buffer receives the bytes directly. With -1 the caller
+// lends the text and needs only the length, still checked at both character boundaries.
 fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
   let n = rt_size(s)
   let at = if rt_is_short(s) { rt_at(s) } else { s + 32 }
@@ -1013,23 +1054,25 @@ fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
   if from < n && bit_and(rt_load_byte(at + from), 192) == 128 || to < n && bit_and(rt_load_byte(at + to), 192) == 128 {
     rt_stop(rt_ptr("this cuts a character in two"), rt_ptr("a call to `slice`"))
   }
-  // For a short slice of a long text, read the word ending at `to`.
-  // The header supplies any bytes before the start, which shift away.
   let len = to - from
-  let out = if len > 0 && len < 8 && !rt_is_short(s) {
-    let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
-    if b == 0 { rt_shl(word, 8) + len * 2 + 1 } else {
-      let used = rt_load(b + 16)
-      let dest = if rt_load(b) == 1 && used + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
-      rt_store(dest + 32 + used, word)
-      rt_store(dest + 16, used + len)
-      dest
-    }
-  } else if b != 0 {
-    rt_add_long(b, at + from, len)
-  } else { rt_text(at + from, len) }
-  rt_rel(s)
-  out
+  if b == -1 { len } else {
+    // For a short slice of a long text, read the word ending at `to`.
+    // The header supplies any bytes before the start, which shift away.
+    let out = if len > 0 && len < 8 && !rt_is_short(s) {
+      let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
+      if b == 0 { rt_shl(word, 8) + len * 2 + 1 } else {
+        let used = rt_load(b + 16)
+        let dest = if rt_load(b) == 1 && used + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
+        rt_store(dest + 32 + used, word)
+        rt_store(dest + 16, used + len)
+        dest
+      }
+    } else if b != 0 {
+      rt_add_long(b, at + from, len)
+    } else { rt_text(at + from, len) }
+    rt_rel(s)
+    out
+  }
 }
 
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }

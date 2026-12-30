@@ -276,23 +276,25 @@ fn discard(slot: Int, t: Ty) needs Gen, Machine {
 // ---- Expressions ----
 
 fn value(e: TExpr, tail: Bool) needs Gen, Machine {
-  if tail && Gen.option_slot() >= 0 {
-    let slot = Gen.option_slot()
+  if tail && Gen.returning() != AsValue {
+    let slot = must(Gen.own()).params.len()
     match e.kind {
       KBlock(_) => ordinary_value(e, true)
       KIf(_, _, _) => ordinary_value(e, true)
       KMatch(_, _) => ordinary_value(e, true)
       KCatch(_, _) => ordinary_value(e, true)
       KMake(tag, fields, _) => {
-        if tag == 0 { Machine.number(0, 0) } else { value(fields[0].value, false) }
+        if tag == 0 { Machine.number(0, 0) }
+        else if Gen.returning() == AsSize { text_size(fields[0].value) }
+        else { value(fields[0].value, false) }
         Machine.number(1, tag)
         Machine.store_slot(slot, 1)
       }
       _ => if option_call(e) {
-        if !call(e, true, true) { Machine.store_slot(slot, 1) }
+        if !call(e, true, Gen.returning()) { Machine.store_slot(slot, 1) }
       } else {
         ordinary_value(e, false)
-        if known_type(e.ty) != TyNever { unpack_option(known_type(e.ty), slot) }
+        if known_type(e.ty) != TyNever { unpack_option(known_type(e.ty), slot, Gen.returning()) }
       }
     }
   } else { ordinary_value(e, tail) }
@@ -340,7 +342,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         arguments([args[0], parts[0], parts[1], parts[2]], [0, 1, 2, 3], 0)
         Machine.call_piece(raw("rt_push_slice"))
       }
-      _ => { let _ = call(e, tail, false) }
+      _ => { let _ = call(e, tail, AsValue) }
     }
     KCall("or", _, args) => match immediate_option(args[0]) {
       Some(f) => found_or(f, args[1])
@@ -352,11 +354,11 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
           Machine.number(2, 0)
           Machine.call_piece(raw("rt_integer"))
         }
-        _ => { let _ = call(e, tail, false) }
+        _ => { let _ = call(e, tail, AsValue) }
       }
     }
     KCall(_, _, args) => match Gen.expansion() {
-      None => { let _ = call(e, tail, false) }
+      None => { let _ = call(e, tail, AsValue) }
       Some(expansion) => {
         // Every call in this body is a self-call. Evaluate its argument with the caller's binding.
         let id = expansion.param
@@ -372,10 +374,10 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       }
     }
     KOp(_, _, _) => {
-      let _ = call(e, tail, false)
+      let _ = call(e, tail, AsValue)
     }
     KTry(inner) => {
-      if !call(inner, tail, false) {
+      if !call(inner, tail, AsValue) {
         Machine.copy(2, 0)
         Machine.copy(0, 1)
         Machine.apply(OpCompare, Num(0), None)
@@ -397,15 +399,15 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       let depth = Gen.depth()
       let fail_ty = fails_with(inner)
       let fine = Machine.new_label()
-      let _ = call(inner, false, false)
+      let _ = call(inner, false, AsValue)
       Machine.copy(2, 0)
       Machine.copy(0, 1)
       Machine.apply(OpCompare, Num(0), None)
       Machine.copy(0, 2)
-      if tail && Gen.option_slot() >= 0 {
+      if tail && Gen.returning() != AsValue {
         let failed = Machine.new_label()
         Machine.jump_if(if_unequal(), failed)
-        unpack_option(ty, Gen.option_slot())
+        unpack_option(ty, must(Gen.own()).params.len(), Gen.returning())
         Machine.jump(fine)
         Machine.place_label(failed)
       } else { Machine.jump_if(if_equal(), fine) }
@@ -777,8 +779,21 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     }
   } else if op == "++" {
     let t = known_type(a.ty)
-    arguments([a, b], [0, 1], 0)
-    Machine.call_piece(raw(if t == TyStr { "rt_cat_text" } else { "rt_cat_list" }))
+    let joined = match a.kind {
+      KBin("++", left, middle) => match middle.kind {
+        KStr(s) => if s.size() > 0 && s.size() < 8 {
+          arguments([left, middle, b], [0, 1, 2], 0)
+          Machine.call_piece(raw("rt_cat_separated"))
+          true
+        } else { false }
+        _ => false
+      }
+      _ => false
+    }
+    if !joined {
+      arguments([a, b], [0, 1], 0)
+      Machine.call_piece(raw(if t == TyStr { "rt_cat_text" } else { "rt_cat_list" }))
+    }
   } else if op == "&&" || op == "||" {
     let settled = Machine.new_label()
     let end = Machine.new_label()
@@ -1138,7 +1153,7 @@ fn fails_with(call: TExpr) -> Ty needs Gen {
 }
 
 // Returns whether the call became a jump to the start of this function.
-fn call(e: TExpr, tail: Bool, split: Bool) -> Bool needs Gen, Machine {
+fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
   let w = Gen.whole()
   match e.kind {
     KCall(name, open_types, args) => {
@@ -1148,7 +1163,7 @@ fn call(e: TExpr, tail: Bool, split: Bool) -> Bool needs Gen, Machine {
         if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
-        let key = if split { OptionKey(name, targs) } else { FuncKeyOf(name, targs) }
+        let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form == AsSize) }
         let again = match Gen.own() {
           Some(own) => tail && own.name == name && own.targs == targs
           None => false
@@ -1447,12 +1462,7 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "len" => size_of(args[0])
     "size" => {
-      let depth = Gen.depth()
-      let s = look(args[0], true)
-      fetch(0, s)
-      read_text(None)
-      done_looking([s])
-      Gen.set_depth(depth)
+      text_size(args[0])
       true
     }
     "rt_size" => {
@@ -1571,6 +1581,47 @@ fn bits(op: Op, args: List<TExpr>) -> Bool needs Gen, Machine {
   true
 }
 
+// A slice still checks its bounds and UTF-8 boundaries even when only its length escapes.
+fn text_size(e: TExpr) needs Gen, Machine {
+  let done = match e.kind {
+    KCall("slice", _, parts) => {
+      let depth = Gen.depth()
+      let source = look(parts[0], is_moveless(parts[1]) && is_moveless(parts[2]))
+      arguments([parts[1], parts[2]], [0, 1], 2)
+      fetch(1, source)
+      Machine.number(0, -1)
+      Machine.call_piece(raw("rt_push_slice"))
+      done_looking([source])
+      Gen.set_depth(depth)
+      true
+    }
+    KCall("or", _, args) => match args[1].kind {
+      KStr(s) => if option_call(args[0]) {
+        let _ = call(args[0], false, AsSize)
+        // None already returns zero. A nonempty literal needs the tag as well.
+        if s != "" {
+          let some = Machine.new_label()
+          Machine.compare_argument(1, 0)
+          Machine.jump_if(if_unequal(), some)
+          Machine.number(0, s.size())
+          Machine.place_label(some)
+        }
+        true
+      } else { false }
+      _ => false
+    }
+    _ => false
+  }
+  if !done {
+    let depth = Gen.depth()
+    let s = look(e, true)
+    fetch(0, s)
+    read_text(None)
+    done_looking([s])
+    Gen.set_depth(depth)
+  }
+}
+
 fn size_of(e: TExpr) -> Bool needs Gen, Machine {
   let depth = Gen.depth()
   let owner = borrow_path(e)
@@ -1679,7 +1730,7 @@ fn option_call(e: TExpr) -> Bool needs Gen {
 }
 
 // A stored Option or one inspected by a postcondition already has a box. Consume it exactly once.
-fn unpack_option(t: Ty, slot: Int) needs Machine {
+fn unpack_option(t: Ty, slot: Int, form: ReturnForm) needs Machine {
   let inner = match t { TyNamed("Option", types) => types[0], _ => trap("expected an Option") }
   let none = Machine.new_label()
   let done = Machine.new_label()
@@ -1688,7 +1739,7 @@ fn unpack_option(t: Ty, slot: Int) needs Machine {
   Machine.compare_argument(1, 0)
   Machine.jump_if(if_equal(), none)
   Machine.number(1, 24)
-  Machine.call_piece(raw(if is_boxed(inner) { "rt_take_value" } else { "rt_take_word" }))
+  Machine.call_piece(raw(if form == AsSize { "rt_take_size" } else if is_boxed(inner) { "rt_take_value" } else { "rt_take_word" }))
   Machine.jump(done)
   Machine.place_label(none)
   Machine.drop_owner(false)
@@ -1701,7 +1752,7 @@ fn immediate_option(e: TExpr) -> Option<SplitOption> needs Gen, Machine {
     KCall("lookup", _, args) => Some(find_entry(args))
     _ => if option_call(e) {
       let ty = match known_type(e.ty) { TyNamed(_, types) => types[0], _ => trap("expected an Option") }
-      let _ = call(e, false, true)
+      let _ = call(e, false, AsOption)
       let entry = Gen.new_slot()
       Machine.store_slot(entry, 1)
       Some(SplitOption { entry, value: stash(ty), ty })

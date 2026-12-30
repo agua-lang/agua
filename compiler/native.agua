@@ -32,7 +32,7 @@ service Gen {
   fn whole() -> Whole
   fn types() -> Map<Str, Ty>
   fn own() -> Option<Own>
-  fn option_slot() -> Int
+  fn returning() -> ReturnForm
   fn expansion() -> Option<Expansion>
   fn set_expansion(body: Option<Expansion>)
   fn is_raw() -> Bool
@@ -77,12 +77,12 @@ layer Generator(
   known: List<Option<Ty>>, last: Map<Int, Bool>,
   next: Int, most: Int, outgoing: Int, vars: Map<Int, Int>, holds: List<Hold>, region: Int, regions: Int,
   cold: List<Cold>, exits: Map<List<Hold>, Int>, replaced: Option<Int>, provided_states: List<State>,
-  expand: Option<Expansion>, tag_slot: Int,
+  expand: Option<Expansion>, form: ReturnForm,
 ) for Gen {
   fn whole() -> Whole { w }
   fn types() -> Map<Str, Ty> { by }
   fn own() -> Option<Own> { self_call }
-  fn option_slot() -> Int { tag_slot }
+  fn returning() -> ReturnForm { form }
   fn expansion() -> Option<Expansion> { expand }
   fn set_expansion(body: Option<Expansion>) { become expand = body }
   fn is_raw() -> Bool { raw }
@@ -329,15 +329,17 @@ fn provides_layers(e: TExpr) -> Bool {
   }
 }
 
+enum ReturnForm { AsValue, AsOption, AsSize }
+
 // Places in the code count from the line of `at`.
-fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, split: Bool) needs Machine {
+fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
   let own = if f.post == [] && !in_layer { Some(Own { name, targs, params: inputs }) } else { None }
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
-  // Cleanup can clobber register 1. Save the tag just beyond the parameters until the frame closes.
-  let tag = if split && f.post == [] { inputs.len() } else { -1 }
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, tag) {
+  let split = form != AsValue
+  let body_form = if f.post == [] { form } else { AsValue }
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form) {
     let top = Machine.new_label()
     let body = if split { f.body } else { answer_early(f.body, inputs) }
     // Only expand after a base case returned before the frame. This excludes tail loops, live code and tests.
@@ -349,6 +351,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
+    // Cleanup can clobber register 1. Save the tag just beyond the parameters until the frame closes.
     if split { let _ = Gen.new_slot() }
     Machine.place_label(top)
     count_step()
@@ -362,7 +365,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
       }
       take_slot(0, slot, ret)
       // Postconditions must see the ordinary Option before it is taken apart.
-      if split { unpack_option(ret, inputs.len()) }
+      if split { unpack_option(ret, inputs.len(), form) }
     }
     if known_type(f.body.ty) != TyNever {
       close_scope(0, ret)
@@ -494,7 +497,7 @@ fn receive(inputs: List<TInput>, first: Int, owned: Bool) needs Gen, Machine {
 // Borrows its arguments and returns the number of the first false condition, or -1.
 fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: List<TExpr>, at: Int, vars: List<Option<Ty>>) needs Machine {
   let g = generator(w, by, None, at, false, vars)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, -1) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue) {
     Machine.open_frame(Some(raw("rt_overflow")), false)
     receive(inputs, 0, false)
     for i in 0..conds.len() {
@@ -520,7 +523,7 @@ fn write_where(w: Whole, t: Ty) needs Machine {
       let fields = subst_all(decl.variants[0].fields, by)
       let inv = must(decl.invariant)
       let g = generator(w, by, None, inv.cond.span.start, false, inv.vars)
-      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, -1) {
+      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue) {
         Machine.open_frame(Some(raw("rt_overflow")), false)
         for i in 0..fields.len() {
           let slot = Gen.new_slot()
@@ -608,7 +611,7 @@ fn load_arguments(n: Int, from: Int) needs Gen, Machine {
 fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machine {
   let types = types_of(f.sig.params)
   let g = generator(w, map(), None, f.sig.span.start, false, f.vars)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, -1) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue) {
     Machine.open_frame(None, false)
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
@@ -656,7 +659,7 @@ fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machin
 
 fn write_test_case(w: Whole, t: TTest) needs Machine {
   let g = Fresh { ..generator(w, map(), None, t.span.start, false, t.vars), last: last_uses_in(t.body, map()) }
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, -1) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue) {
     Machine.open_frame(Some(raw("rt_overflow")), provides_layers(t.body))
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
@@ -897,8 +900,8 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
           let by = zip_types(f.sig.tparams, targs)
           write_conditions(w, inputs_of(f, by), by, f.pre, f.sig.span.start, f.vars)
         }
-        FuncKeyOf(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false, false)
-        OptionKey(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false, true)
+        FuncKeyOf(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false, AsValue)
+        OptionKey(_, targs, size) => write_function(w, name, f, targs, f.sig.span.start, false, if size { AsSize } else { AsOption })
         CaseKey(_, asking) => write_contract_case(w, name, f, asking)
         _ => trap("a function has no such piece")
       }
@@ -907,7 +910,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
       match key {
         LayerOpKey(_, op) => {
           let title = "${name}.${must(w.names.services.lookup(l.implements))[op].name}"
-          write_function(w, title, l.ops[op], [], item_start(w, name), true, false)
+          write_function(w, title, l.ops[op], [], item_start(w, name), true, AsValue)
         }
         _ => trap("a layer has no such piece")
       }
@@ -1002,7 +1005,7 @@ struct Placed {
 fn is_code(key: Key) -> Bool {
   match key {
     FuncKeyOf(_, _) => true
-    OptionKey(_, _) => true
+    OptionKey(_, _, _) => true
     PreKey(_, _) => true
     WhereKey(_) => true
     LayerOpKey(_, _) => true
@@ -1018,7 +1021,7 @@ fn is_code(key: Key) -> Bool {
 fn origin_of(w: Whole, key: Key) -> Int {
   match key {
     FuncKeyOf(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
-    OptionKey(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
+    OptionKey(name, _, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     PreKey(name, _) => line_at(w.source.lines, must(w.names.sigs.lookup(name)).span.start)
     LayerOpKey(name, _) => line_at(w.source.lines, item_start(w, name))
     CaseKey(i, _) => line_at(w.source.lines, extent(w.cases.or([])[i].item).start)
