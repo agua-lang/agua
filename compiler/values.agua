@@ -1270,7 +1270,49 @@ fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "byte_count" => size_of(args[0])
     "byte" => byte_of(args, true)
     "byte_at" => byte_of(args, false)
+    "copy_text" => fixed_text(args)
     _ => false
+  }
+}
+
+// A whole text assembled from known widths needs just one allocation. Evaluate
+// each value in source order. Later stores overwrite the unused high bytes of
+// earlier words; reserve room for the last full store and the terminating zero.
+fn fixed_text(args: List<TExpr>) -> Bool needs Gen, Machine {
+  let n = constant(args[2]).or(0)
+  if constant(args[1]) != Some(0) || n < 8 || n > 128 { false } else {
+    let parts = text_parts(args[0], n, [])
+    if parts == [] { false } else {
+      let depth = Gen.depth()
+      let slots = for p in parts with out = [] { out.push(waiting(p.base)) }
+      let room = most(n, parts[parts.len() - 1].offset + 7)
+      Machine.address(0, TypeKey(TyStr), 0)
+      Machine.number(1, n)
+      Machine.number(2, room)
+      Machine.number(3, room + 33)
+      Machine.call_piece(raw("rt_sized"))
+      for i in 0..parts.len() {
+        argument(1, parts[i].base, slots[i])
+        Machine.store_at(0, 32 + parts[i].offset, 1)
+      }
+      Machine.number(1, 0)
+      Machine.store_byte(32 + n)
+      Gen.set_depth(depth)
+      true
+    }
+  }
+}
+
+fn text_parts(e: TExpr, end: Int, parts: List<Address>) -> List<Address> {
+  match e.kind {
+    KCall("empty_bytes", _, _) => if end == 0 { parts.reverse() } else { [] }
+    KCall("push_bytes", _, args) => {
+      let width = constant(args[2]).or(0)
+      if width < 1 || width > 8 || width > end { [] } else {
+        text_parts(args[0], end - width, parts.push(Address { base: args[1], offset: end - width }))
+      }
+    }
+    _ => []
   }
 }
 

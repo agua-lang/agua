@@ -44,26 +44,64 @@ pub fn parse(s: Str) -> Timestamp fails Str {
   Timestamp { seconds, nanos: scaled }
 }
 
-// push_bytes writes the low byte first.
-fn two(n: Int) -> Int { 12336 + n / 10 + n % 10 * 256 }
-fn three(n: Int) -> Int { 48 + n / 100 + two(n % 100) * 256 }
+// push_bytes writes the low byte first. 12336 is the pair "00".
+fn two(n: Int) -> Int {
+  let tens = shift_right(n * 103, 10)
+  12336 + tens + shift_left(n - tens * 10, 8)
+}
+fn three(n: Int) -> Int {
+  let hundreds = shift_right(n * 10486, 20)
+  48 + hundreds + shift_left(two(n - hundreds * 100), 8)
+}
 
 pub fn format(t: Timestamp, offset_minutes: Int) -> Str fails Str
   ensures result.size() >= 20 && result.size() <= 35
 {
-  let l = local(t, offset_minutes)?
-  let d = l.date
-  let out = empty_bytes().push_bytes(two(d.year / 100), 2).push_bytes(two(d.year % 100), 2)
-    .push_bytes(45 + two(d.month) * 256, 3).push_bytes(45 + two(d.day) * 256, 3)
-    .push_bytes(84 + two(l.hour) * 256, 3).push_bytes(58 + two(l.minute) * 256, 3).push_bytes(58 + two(l.second) * 256, 3)
-  let out = if l.nanos == 0 { out } else {
-    let ms = out.push_bytes(46 + three(l.nanos / 1000000) * 256, 4)
-    let us = if l.nanos % 1000000 == 0 { ms } else { ms.push_bytes(three(l.nanos / 1000 % 1000), 3) }
-    if l.nanos % 1000 == 0 { us } else { us.push_bytes(three(l.nanos % 1000), 3) }
-  }
-  let out = if offset_minutes == 0 { out.push_bytes(90, 1) } else {
+  check_offset(offset_minutes)?
+  let seconds = t.seconds + offset_minutes * 60 + 62167392000
+  let day = seconds / 86400
+  let d = calendar_fields(day - 719530)?
+  let year = shift_right(d, 16)
+  let century = shift_right(year * 10486, 20)
+  let within = seconds - day * 86400
+  let minutes = shift_right(within * 279621, 24)
+  let hour = shift_right(minutes * 279621, 24)
+  // Do the same division as two() on three pairs at once. Leave at least 16 bits
+  // per field: 99 * 103 fits in 14. Mask the low four bits of each quotient.
+  let ym = century + shift_left(year - century * 100, 16) + shift_left(bit_and(shift_right(d, 8), 255), 40)
+  let hm = bit_and(d, 255) + shift_left(hour, 24) + shift_left(minutes - hour * 60, 48)
+  let a = bit_and(shift_right(ym * 103, 10), 16492675399695)
+  let b = bit_and(shift_right(hm * 103, 10), 4222124902318095)
+  // The constants spell "0000-00-" and "00T00:00" in little-endian order.
+  let first = 3256155501228994608 + a + shift_left(ym - a * 10, 8)
+  let second = 3472339291346317360 + b + shift_left(hm - b * 10, 8)
+  let sec = 58 + two(within - minutes * 60) * 256
+  let suffix = if offset_minutes == 0 { 90 } else {
     let m = if offset_minutes < 0 { -offset_minutes } else { offset_minutes }
-    out.push_bytes(if offset_minutes < 0 { 45 } else { 43 }, 1).push_bytes(two(m / 60), 2).push_bytes(58 + two(m % 60) * 256, 3)
+    let sign = if offset_minutes < 0 { 45 } else { 43 }
+    sign + two(m / 60) * 256 + shift_left(58 + two(m % 60) * 256, 24)
   }
-  out.copy_text(0, out.byte_count())
+  if t.nanos == 0 {
+    if offset_minutes == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(sec + shift_left(90, 24), 4).copy_text(0, 20) }
+    else { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(sec, 3).push_bytes(suffix, 6).copy_text(0, 25) }
+  } else {
+    let millis = shift_right(t.nanos * 1125899907, 50)
+    let rem = t.nanos - millis * 1000000
+    let third = sec + shift_left(46 + three(millis) * 256, 24)
+    if rem == 0 {
+      if offset_minutes == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third + shift_left(90, 56), 8).copy_text(0, 24) }
+      else { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third, 7).push_bytes(suffix, 6).copy_text(0, 29) }
+    } else {
+      let micro = shift_right(rem * 1099511628, 40)
+      let nano = rem - micro * 1000
+      let rest = three(micro) + if nano == 0 { 0 } else { shift_left(three(nano), 24) }
+      if offset_minutes == 0 {
+        if nano == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third, 7).push_bytes(rest + shift_left(90, 24), 4).copy_text(0, 27) }
+        else { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third, 7).push_bytes(rest + shift_left(90, 48), 7).copy_text(0, 30) }
+      } else {
+        if nano == 0 { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third, 7).push_bytes(rest, 3).push_bytes(suffix, 6).copy_text(0, 32) }
+        else { empty_bytes().push_bytes(first, 8).push_bytes(second, 8).push_bytes(third, 7).push_bytes(rest, 6).push_bytes(suffix, 6).copy_text(0, 35) }
+      }
+    }
+  }
 }

@@ -64,6 +64,14 @@ fn through() -> Str needs Log fails E {
   provide Count(100, []) { let q = Log.note(a); let z = Log.boom("x")?; z ++ "${q}" }
 }
 
+test "fixed-width text keeps low bytes and evaluates fields left to right" {
+  provide Count(64, []) {
+    let text = empty_bytes().push_bytes(Log.note("a") + 256, 1).push_bytes(Log.note("b"), 7).push_bytes(Log.note("c"), 1).copy_text(0, 9)
+    assert text.size() == 9 && text.byte(0) == 65 && text.byte(1) == 66 && text.byte(7) == 0 && text.byte(8) == 67
+    assert Count.seen == ["a", "b", "c"]
+  }
+}
+
 test "tail calls" {
   assert swap_down(1, 2, 3) == 21
   assert count(3000000, 0) == 3000000
