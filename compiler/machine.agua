@@ -176,6 +176,8 @@ service Machine {
   fn jump_if(condition: Int, label: Int)
   // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
   fn load_item(outside: Int, byte_wide: Bool)
+  // Store register 2 in list 0 at index 1, or branch with all arguments intact if shared or outside.
+  fn store_item(slow: Int)
   // Jumps if the text in register 0 is a short one, as `short_text` makes them.
   fn jump_if_short(label: Int)
   // As `load_item`, for a byte of a short text.
@@ -537,6 +539,14 @@ layer X64(
     become fixes = fixes.push(code.byte_count() - 4).push(outside)
     become code = if byte_wide { code.push_bytes(35219884609352, 6) } else { code.push_bytes(140798888776, 5) }
   }
+  fn store_item(slow: Int) {
+    // cmp qword [rax], 1; jne slow; cmp rcx, [rax + 16]; jae slow; mov [rax + rcx * 8 + 32], rdx
+    become code = code.push_bytes(20480840, 4).push_bytes(34063, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(slow)
+    become code = x_mem(code, 59, 1, 1, 0, 16).push_bytes(33551, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(slow)
+    become code = code.push_bytes(140799936840, 5)
+  }
   fn load_next(list: Int, index: Int, outside: Int) {
     let xs = home_or(homes, list, 0)
     let i = home_or(homes, index, 1)
@@ -792,6 +802,7 @@ fn a_system(n: Int) -> Int {
     9 => 222
     11 => 215
     25 => 216
+    28 => 233
     16 => 29
     56 => 220
     59 => 221
@@ -1152,6 +1163,14 @@ layer Arm64(
     become fixes = fixes.push(code.byte_count()).push(outside)
     become code = a_regs(a_word(code, 1409286146), if byte_wide { 2332033024 } else { 2332036096 }, 16, 0, 1)
     become code = if byte_wide { a_word(code, 960495616 + 32 * 1024 + 16 * 32) } else { a_mem(code, true, 0, 16, 32) }
+  }
+  fn store_item(slow: Int) {
+    // ldr x16, [x0]; cmp x16, 1; b.ne slow; ldr x16, [x0, 16]; cmp x1, x16; b.hs slow
+    become code = a_word(a_mem(code, true, 16, 0, 0), 4043310623)
+    become fixes = fixes.push(code.byte_count()).push(slow)
+    become code = a_regs(a_mem(a_word(code, 1409286145), true, 16, 0, 16), 3942645760, 31, 1, 16)
+    become fixes = fixes.push(code.byte_count()).push(slow)
+    become code = a_mem(a_regs(a_word(code, 1409286146), 2332036096, 16, 0, 1), false, 2, 16, 32)
   }
   fn load_next(list: Int, index: Int, outside: Int) {
     let xs = home_or(homes, list, 0)

@@ -38,6 +38,8 @@ fn rt_system_10(at: Int, n: Int, access: Int) -> Int {
 }
 // munmap
 fn rt_system_11(at: Int, n: Int) -> Int { rt_narrow(rt_library("munmap", at, n, 0, 0, 0, 0)) }
+// Linux's MADV_HUGEPAGE hint is optional.
+fn rt_system_28() -> Int { -38 }
 // mremap
 fn rt_system_25(at: Int, old: Int, n: Int) -> Int {
   let new = rt_system_9(0, n, 3, 34, -1, 0)

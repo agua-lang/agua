@@ -53,6 +53,7 @@ fn rt_web_9(_at: Int, n: Int) -> Int {
 }
 fn rt_web_11() -> Int { 0 }
 fn rt_web_25() -> Int { -38 }
+fn rt_web_28() -> Int { -38 }
 
 // read and write
 fn rt_web_0(f: Int, at: Int, n: Int) -> Int {

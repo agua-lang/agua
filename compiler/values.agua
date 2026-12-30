@@ -512,7 +512,7 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       value(inner, false)
       Gen.set_var(id, stash(known_type(inner.ty)))
     }
-    KLoop(l) => if l.apart { parallel_over(ty, l) } else { loop_over(ty, l) }
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else if !fill_list(ty, l) { loop_over(ty, l) }
     KProvide(name, args, body) => provide_layer(ty, name, args, body)
     KAssert(cond) => check_assert(cond, e.span)
     KBecome(i, inner) => {
@@ -867,6 +867,29 @@ fn branch_apart(e: TExpr, wanted: Bool, label: Int) needs Gen, Machine {
   Gen.set_region(around)
 }
 
+// A counted loop that only appends a constant word can allocate once. Searches still count every step.
+fn fill_list(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
+  match l.acc {
+    Some(a) => if a.init.kind == KList([]) && l.end != None && Gen.whole().cases == None && !Gen.whole().live {
+      let start = constant(l.iter).or(-1)
+      let end = constant(must(l.end)).or(-1)
+      // Keep the header and all eight-byte elements within a signed 32-bit allocation.
+      match only(l.body).kind {
+        KCall("push", _, args) => if start >= 0 && end > start && end - start <= (2147483647 - 32) / 8 && constant(args[1]) != None &&
+            (match args[0].kind { KVar(id, _) => id == a.id, _ => false }) {
+          Machine.address(0, TypeKey(ty), 0)
+          Machine.number(1, end - start)
+          load_easy(2, args[1])
+          Machine.call_piece(raw("rt_filled_list"))
+          true
+        } else { false }
+        _ => false
+      }
+    } else { false }
+    None => false
+  }
+}
+
 fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
@@ -915,7 +938,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   value(l.body, false)
   close_scope(inner, known_type(l.body.ty))
   match l.acc {
-    Some(a) => if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty) }
+    Some(a) => if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty, l.body) }
     None => ()
   }
   Machine.count_up(k)
@@ -988,9 +1011,13 @@ fn parallel_over(ty: Ty, l: TLoop) needs Gen, Machine {
   Gen.set_depth(depth)
 }
 
-// Puts register 0 in a slot and releases what was there.
-fn replace_slot(slot: Int, t: Ty) needs Machine {
-  if is_boxed(t) {
+// A list update that took its list out of the destination slot left nothing there to release.
+fn replace_slot(slot: Int, t: Ty, e: TExpr) needs Gen, Machine {
+  let moved = match only(e).kind {
+    KCall(name, _, args) => (name == "set" || name == "push") && stays(args[0], slot)
+    _ => false
+  }
+  if is_boxed(t) && !moved {
     Machine.load_slot(1, slot)
     Machine.store_slot(slot, 0)
     Machine.copy(0, 1)
@@ -1183,7 +1210,7 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
     if slots[i] >= 0 || !stays(args[i], i) {
       argument(0, args[i], slots[i])
       let dead = held_at(holds, i, holds.len() - 1) < 0
-      if dead { Machine.store_slot(i, 0) } else { replace_slot(i, own.params[i].ty) }
+      if dead { Machine.store_slot(i, 0) } else { replace_slot(i, own.params[i].ty, args[i]) }
     }
   }
   if Gen.whole().live && !Gen.is_raw() && n <= 8 {
@@ -1207,7 +1234,15 @@ fn runtime_call(target: Str, sig: Sig, by: Map<Str, Ty>, args: List<TExpr>, orde
   arguments(args, order, 0)
   for i in 0..more.len() { Machine.address(args.len() + i, TypeKey(known_type(more[i])), 0) }
   let by_key = if target != "rt_put" { target } else { match known_type(args[1].ty) { TyInt => "rt_put_word", TyBool => "rt_put_word", TyStr => "rt_put_name", _ => target } }
-  Machine.call_piece(raw(by_key))
+  if target == "rt_set" && Gen.whole().target != "wasm" && !is_boxed(known_type(args[2].ty)) {
+    let slow = Machine.new_label()
+    let done = Machine.new_label()
+    Machine.store_item(slow)
+    Machine.jump(done)
+    Machine.place_label(slow)
+    Machine.call_piece(raw(target))
+    Machine.place_label(done)
+  } else { Machine.call_piece(raw(by_key)) }
 }
 
 // Splits `x + 8` into `x` and 8, so that a load or store can add the 8 itself.

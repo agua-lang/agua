@@ -282,6 +282,24 @@ fn rt_sized(t: Int, len: Int, room: Int, bytes: Int) -> Int {
 }
 fn rt_list(t: Int, len: Int, room: Int) -> Int { rt_sized(t, len, room, 32 + room * 8) }
 
+fn rt_filled_list(t: Int, n: Int, x: Int) -> Int {
+  let xs = rt_list(t, n, n)
+  // Every page will be written. At 4 MiB even an unaligned mapping spans a full 2 MiB page.
+  // madvise(MADV_HUGEPAGE) is only a hint. Never apply it to a shared arena.
+  let bytes = 32 + n * 8
+  if bytes >= 4194304 && rt_has_pages(xs, bytes) { let _ = rt_syscall(28, xs, bytes, 14, 0, 0, 0) }
+  let groups = rt_shr(n, 2)
+  for i in 0..groups {
+    let at = xs + 32 + i * 32
+    rt_store(at, x)
+    rt_store(at + 8, x)
+    rt_store(at + 16, x)
+    rt_store(at + 24, x)
+  }
+  for i in groups * 4..n { rt_store(xs + 32 + i * 8, x) }
+  xs
+}
+
 // ---- Text ----
 
 fn rt_is_short(s: Int) -> Bool { bit_and(s, 1) == 1 }

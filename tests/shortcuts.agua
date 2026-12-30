@@ -14,6 +14,11 @@ fn texts() -> List<Str> {
 }
 fn main() needs Console {
   for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)} ${n % 1024} ${n % 4611686018427387904}") }
+  // Fixed-size fills, shared updates, then an edit of the last element in the private copy.
+  let filled = for _ in 3..10 with xs = [] { xs.push(-9) }
+  let edited = filled.set(0, 42).set(6, 99)
+  let flags = for _ in 0..3 with xs = [] { xs.push(true) }
+  Console.print("${filled} ${edited} ${flags.set(1, false)}")
   let all = texts()
   for s in all {
     let bytes = empty_bytes().push_text(s)

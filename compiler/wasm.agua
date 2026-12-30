@@ -317,6 +317,7 @@ layer Wasm(
     let at = w_op(w_op(index, 124), 167)
     become code = w_set(if byte_wide { uleb(at.push_bytes(49, 2), 32) } else { w_load(at, 32) }, 0)
   }
+  fn store_item(_slow: Int) { trap("WebAssembly uses rt_set") }
   fn load_next(list: Int, index: Int, outside: Int) {
     let item = w_set(w_value(w_set(w_value(code, list, framed), 0), index, framed), 1)
     become code = w_op(w_op(w_load(w_place(w_get(item, 1), 0), 16), 90), 13)

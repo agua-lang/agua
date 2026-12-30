@@ -193,6 +193,8 @@ fn rt_windows_10(at: Int, n: Int, _access: Int) -> Int {
   let _ = rt_library("FlushInstructionCache", -1, at, n, 0, 0, 0)
   done
 }
+// Linux's MADV_HUGEPAGE hint is optional.
+fn rt_windows_28() -> Int { -38 }
 // munmap and mremap
 fn rt_windows_11(at: Int, _n: Int) -> Int { rt_win_done(rt_library("VirtualFree", at, 0, 32768, 0, 0, 0)) }
 fn rt_windows_25(at: Int, old: Int, n: Int) -> Int {
