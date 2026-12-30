@@ -275,6 +275,36 @@ fn discard(slot: Int, t: Ty) needs Gen, Machine {
 
 // ---- Expressions ----
 
+fn whole_view(slot: Int) needs Machine {
+  Machine.number(1, 0)
+  Machine.store_slot(slot, 1)
+  Machine.number(2, -1)
+  Machine.store_slot(slot + 1, 2)
+}
+
+// Transfer the source owner, never a pointer into it. Validate the range here,
+// before any intervening cleanup or evaluation in the caller.
+fn return_view(e: TExpr, slot: Int) needs Gen, Machine {
+  match e.kind {
+    KCall("slice", _, parts) => {
+      let depth = Gen.depth()
+      arguments(parts, turns(e), 1)
+      let source = Gen.new_slot()
+      Machine.store_slot(source, 1)
+      Machine.store_slot(slot, 2)
+      Machine.number(0, -1)
+      Machine.call_piece(raw("rt_push_slice"))
+      Machine.store_slot(slot + 1, 0)
+      Machine.load_slot(0, source)
+      Gen.set_depth(depth)
+    }
+    _ => {
+      value(e, false)
+      whole_view(slot)
+    }
+  }
+}
+
 fn value(e: TExpr, tail: Bool) needs Gen, Machine {
   if tail && Gen.returning() != AsValue {
     let slot = must(Gen.own()).params.len()
@@ -283,7 +313,10 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
       KIf(_, _, _) => ordinary_value(e, true)
       KMatch(_, _) => ordinary_value(e, true)
       KCatch(_, _) => ordinary_value(e, true)
-      KMake(tag, fields, _) => {
+      KMake(tag, fields, _) => if Gen.returning() == AsView {
+        if tag == 0 { Machine.number(0, 0); whole_view(slot) }
+        else { return_view(fields[0].value, slot) }
+      } else {
         if tag == 0 { Machine.number(0, 0) }
         else if Gen.returning() == AsSize { text_size(fields[0].value) }
         else { value(fields[0].value, false) }
@@ -291,7 +324,10 @@ fn value(e: TExpr, tail: Bool) needs Gen, Machine {
         Machine.store_slot(slot, 1)
       }
       _ => if option_call(e) {
-        if !call(e, true, Gen.returning()) { Machine.store_slot(slot, 1) }
+        if !call(e, true, Gen.returning()) {
+          Machine.store_slot(slot, 1)
+          if Gen.returning() == AsView { Machine.store_slot(slot + 1, 2) }
+        }
       } else {
         ordinary_value(e, false)
         if known_type(e.ty) != TyNever { unpack_option(known_type(e.ty), slot, Gen.returning()) }
@@ -537,7 +573,9 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     KBlock(stmts) => {
       let depth = Gen.depth()
       let count = Gen.held().len()
-      for i in 0..stmts.len() { value(stmts[i], tail && i + 1 == stmts.len()) }
+      for i in 0..stmts.len() {
+        if !bind_view(stmts, i) { value(stmts[i], tail && i + 1 == stmts.len()) }
+      }
       close_scope(count, ty)
       Gen.set_depth(depth)
     }
@@ -863,6 +901,29 @@ fn compare_slice(a: TExpr, b: TExpr) -> Bool needs Gen, Machine {
   }
 }
 
+// Only a literal default and an immediately readable other operand can be
+// loaded alongside the three return registers without moving another owner.
+fn compare_option(a: TExpr, b: TExpr) -> Bool needs Gen, Machine {
+  let right = is_moveless(a)
+  let candidate = if right { b } else { a }
+  let other = if right { a } else { b }
+  match candidate.kind {
+    KCall("or", _, args) => if is_moveless(other) && is_easy(args[1]) && option_call(args[0]) {
+      let depth = Gen.depth()
+      let left = if right { Some(look(a, false)) } else { None }
+      let _ = call(args[0], false, AsView)
+      let seen = match left { Some(x) => x, None => look(b, true) }
+      fetch(3, seen)
+      load_easy(4, args[1])
+      Machine.call_piece(raw("rt_compare_view"))
+      done_looking([seen])
+      Gen.set_depth(depth)
+      true
+    } else { false }
+    _ => false
+  }
+}
+
 // Compares two values and returns the condition under which `op` holds.
 fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
   let t = known_type(a.ty)
@@ -876,7 +937,7 @@ fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
       Machine.apply(OpCompare, two(a, b), None)
     }
     condition_of(op)
-  } else if t == TyStr && (op == "==" || op == "!=") && compare_slice(a, b) {
+  } else if t == TyStr && (op == "==" || op == "!=") && (compare_slice(a, b) || compare_option(a, b)) {
     Machine.apply(OpCompare, Num(0), None)
     opposite(condition_of(op))
   } else {
@@ -1366,7 +1427,7 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
-        let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form == AsSize) }
+        let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form) }
         let again = match Gen.own() {
           Some(own) => tail && own.name == name && own.targs == targs
           None => false
@@ -1808,9 +1869,54 @@ fn bits(op: Op, args: List<TExpr>) -> Bool needs Gen, Machine {
   true
 }
 
+// Even one use as a value (passing, storing or returning it) needs an ordinary text.
+fn only_bytes(e: TExpr, id: Int) -> Bool {
+  match e.kind {
+    KVar(x, _) => x != id
+    KCall("size", _, args) => reads_id(args[0], id) || only_bytes(args[0], id)
+    KCall("byte", _, args) => (reads_id(args[0], id) || only_bytes(args[0], id)) && only_bytes(args[1], id)
+    _ => for c in children(e) with ok = true { ok && only_bytes(c, id) }
+  }
+}
+
+// Hold the source in the enclosing block. Keep its range in two adjacent
+// slots so a loop can read it repeatedly without creating a substring.
+fn bind_view(stmts: List<TExpr>, i: Int) -> Bool needs Gen, Machine {
+  match stmts[i].kind {
+    KLet(id, e) => match e.kind {
+      KCall("or", _, args) => if known_type(e.ty) == TyStr && is_easy(args[1]) && option_call(args[0]) &&
+          (for j in i + 1..stmts.len() with ok = true { ok && only_bytes(stmts[j], id) }) {
+        let _ = call(args[0], false, AsView)
+        let some = Machine.new_label()
+        Machine.compare_argument(0, 0)
+        Machine.jump_if(if_unequal(), some)
+        load_easy(0, args[1])
+        Machine.place_label(some)
+        let slot = stash(TyStr)
+        Gen.set_view(id, slot)
+        Machine.store_slot(Gen.new_slot(), 1)
+        let sized = Machine.new_label()
+        Machine.compare_argument(2, -1)
+        Machine.jump_if(if_unequal(), sized)
+        read_text(None)
+        Machine.copy(2, 0)
+        Machine.place_label(sized)
+        Machine.store_slot(Gen.new_slot(), 2)
+        true
+      } else { false }
+      _ => false
+    }
+    _ => false
+  }
+}
+
 // A slice still checks its bounds and UTF-8 boundaries even when only its length escapes.
 fn text_size(e: TExpr) needs Gen, Machine {
   let done = match e.kind {
+    KVar(id, _) => match Gen.view_slot(id) {
+      Some(slot) => { Machine.load_slot(0, slot + 2); true }
+      None => false
+    }
     KCall("slice", _, parts) => {
       let depth = Gen.depth()
       let source = look(parts[0], is_moveless(parts[1]) && is_moveless(parts[2]))
@@ -1878,14 +1984,32 @@ fn read_short(outside: Option<Int>) needs Machine {
 
 fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
   let depth = Gen.depth()
-  let s = look(args[0], is_moveless(args[1]))
-  let i = look(args[1], true)
-  fetch(0, s)
-  fetch(1, i)
   let outside = Machine.new_label()
   Gen.add_cold(ColdBounds(outside, "rt_bad_byte"))
-  if text { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
-  done_looking([s])
+  match (match args[0].kind { KVar(id, _) => Gen.view_slot(id), _ => None }) {
+    Some(slot) => {
+      // Check against the view before adding the offset. A negative index
+      // must not reach a valid byte of the original prefix.
+      let bad = Machine.new_label()
+      Gen.add_cold(ColdBounds(bad, "rt_bad_view_byte"))
+      value(args[1], false)
+      Machine.load_slot(1, slot + 2)
+      Machine.apply(OpCompare, Second, None)
+      Machine.jump_if(if_unsigned_at_least(), bad)
+      Machine.apply(OpAdd, InSlot(slot + 1), None)
+      Machine.copy(1, 0)
+      Machine.load_slot(0, slot)
+      read_text(Some(outside))
+    }
+    None => {
+      let s = look(args[0], is_moveless(args[1]))
+      let i = look(args[1], true)
+      fetch(0, s)
+      fetch(1, i)
+      if text { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
+      done_looking([s])
+    }
+  }
   Gen.set_depth(depth)
   true
 }
@@ -2166,6 +2290,7 @@ fn unpack_option(t: Ty, slot: Int, form: ReturnForm) needs Machine {
   Machine.drop_owner(false)
   Machine.number(0, 0)
   Machine.place_label(done)
+  if form == AsView { whole_view(slot) }
 }
 
 fn immediate_option(e: TExpr) -> Option<SplitOption> needs Gen, Machine {

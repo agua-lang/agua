@@ -12,7 +12,7 @@ enum Operand { Num(Int), InSlot(Int), Second } // a number, a slot or register 1
 // What a piece is, which is also its name.
 enum Key {
   FuncKeyOf(Str, List<Ty>), // a function and its type arguments
-  OptionKey(Str, List<Ty>, Bool), // payload (or just its byte length) in register 0 and tag in 1
+  OptionKey(Str, List<Ty>, ReturnForm), // split Option, with a separate calling convention for each consumer
   PreKey(Str, List<Ty>), // the check of its `requires`
   WhereKey(Ty), // the check of a type's `where`
   LayerOpKey(Str, Int),
@@ -105,6 +105,7 @@ fn most_used(uses: List<Int>, free: List<Int>, kept: List<Int>, found: List<Home
 }
 
 // Conditions are numbered in pairs, so flipping the lowest bit negates one.
+fn if_unsigned_at_least() -> Int { 3 }
 fn if_equal() -> Int { 4 }
 fn if_unequal() -> Int { 5 }
 fn if_less() -> Int { 12 }
@@ -813,7 +814,7 @@ fn a_library(ready: Bytes) -> Bytes {
 }
 
 fn a_condition(condition: Int) -> Int {
-  match condition { 4 => 0, 5 => 1, 12 => 11, 13 => 10, 14 => 13, _ => 12 }
+  match condition { 2 => 3, 3 => 2, 4 => 0, 5 => 1, 12 => 11, 13 => 10, 14 => 13, _ => 12 }
 }
 
 // The number of a system call, given the one x86-64 uses.

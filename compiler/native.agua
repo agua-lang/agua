@@ -49,6 +49,8 @@ service Gen {
   fn need_extra(n: Int)
   fn var_slot(id: Int) -> Int
   fn set_var(id: Int, slot: Int)
+  fn view_slot(id: Int) -> Option<Int>
+  fn set_view(id: Int, slot: Int)
   fn lower_bound(id: Int) -> Option<Int>
   fn set_bound(id: Int, n: Int)
 
@@ -79,7 +81,7 @@ layer Generator(
   known: List<Option<Ty>>, last: Map<Int, Bool>,
   next: Int, most: Int, outgoing: Int, vars: Map<Int, Int>, holds: List<Hold>, region: Int, regions: Int,
   cold: List<Cold>, exits: Map<List<Hold>, Int>, replaced: Option<Int>, provided_states: List<State>,
-  expand: Option<Expansion>, form: ReturnForm, bounds: Map<Int, Int>,
+  expand: Option<Expansion>, form: ReturnForm, bounds: Map<Int, Int>, views: Map<Int, Int>,
 ) for Gen {
   fn whole() -> Whole { w }
   fn types() -> Map<Str, Ty> { by }
@@ -105,6 +107,8 @@ layer Generator(
   fn need_extra(n: Int) { if n > outgoing { become outgoing = n } }
   fn var_slot(id: Int) -> Int { must(vars.lookup(id)) }
   fn set_var(id: Int, slot: Int) { become vars = vars.put(id, slot) }
+  fn view_slot(id: Int) -> Option<Int> { views.lookup(id) }
+  fn set_view(id: Int, slot: Int) { become views = views.put(id, slot) }
   fn lower_bound(id: Int) -> Option<Int> { bounds.lookup(id) }
   fn set_bound(id: Int, n: Int) { become bounds = bounds.put(id, n) }
 
@@ -333,7 +337,9 @@ fn provides_layers(e: TExpr) -> Bool {
   }
 }
 
-enum ReturnForm { AsValue, AsOption, AsSize }
+// AsView returns an owned text (zero for None), start and checked length
+// in registers 0..2. A length of -1 denotes the entire text.
+enum ReturnForm { AsValue, AsOption, AsSize, AsView }
 
 // Places in the code count from the line of `at`.
 fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) needs Machine {
@@ -343,7 +349,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   let split = form != AsValue
   let body_form = if f.post == [] { form } else { AsValue }
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map()) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     let top = Machine.new_label()
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target)) }
     let body = if split { f.body } else { answer_early(f.body, inputs) }
@@ -356,8 +362,9 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
-    // Cleanup can clobber register 1. Save the tag just beyond the parameters until the frame closes.
+    // Keep the tag or view bounds beyond the parameters until cleanup finishes.
     if split { let _ = Gen.new_slot() }
+    if form == AsView { let _ = Gen.new_slot() }
     Machine.place_label(top)
     count_step()
     let ret = known_type(f.sig.ret)
@@ -375,6 +382,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     if known_type(f.body.ty) != TyNever {
       close_scope(0, ret)
       if split { Machine.load_slot(1, inputs.len()) }
+      if form == AsView { Machine.load_slot(2, inputs.len() + 1) }
       if g.fallible { Machine.number(1, 0) }
       Machine.leave_frame()
     }
@@ -502,7 +510,7 @@ fn receive(inputs: List<TInput>, first: Int, owned: Bool) needs Gen, Machine {
 // Borrows its arguments and returns the number of the first false condition, or -1.
 fn write_conditions(w: Whole, inputs: List<TInput>, by: Map<Str, Ty>, conds: List<TExpr>, at: Int, vars: List<Option<Ty>>) needs Machine {
   let g = generator(w, by, None, at, false, vars)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map()) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map(), map()) {
     Machine.open_frame(Some(raw("rt_overflow")), false)
     receive(inputs, 0, false)
     for i in 0..conds.len() {
@@ -528,7 +536,7 @@ fn write_where(w: Whole, t: Ty) needs Machine {
       let fields = subst_all(decl.variants[0].fields, by)
       let inv = must(decl.invariant)
       let g = generator(w, by, None, inv.cond.span.start, false, inv.vars)
-      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map()) {
+      provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map(), map()) {
         Machine.open_frame(Some(raw("rt_overflow")), false)
         for i in 0..fields.len() {
           let slot = Gen.new_slot()
@@ -616,7 +624,7 @@ fn load_arguments(n: Int, from: Int) needs Gen, Machine {
 fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machine {
   let types = types_of(f.sig.params)
   let g = generator(w, map(), None, f.sig.span.start, false, f.vars)
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map()) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map(), map()) {
     Machine.open_frame(None, false)
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
@@ -664,7 +672,7 @@ fn write_contract_case(w: Whole, name: Str, f: TFunc, asking: Bool) needs Machin
 
 fn write_test_case(w: Whole, t: TTest) needs Machine {
   let g = Fresh { ..generator(w, map(), None, t.span.start, false, t.vars), last: last_uses_in(t.body, map()) }
-  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map()) {
+  provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, AsValue, map(), map()) {
     Machine.open_frame(Some(raw("rt_overflow")), provides_layers(t.body))
     let from = Gen.new_slot()
     Machine.store_slot(from, 0)
@@ -906,7 +914,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
           write_conditions(w, inputs_of(f, by), by, f.pre, f.sig.span.start, f.vars)
         }
         FuncKeyOf(_, targs) => write_function(w, name, f, targs, f.sig.span.start, false, AsValue)
-        OptionKey(_, targs, size) => write_function(w, name, f, targs, f.sig.span.start, false, if size { AsSize } else { AsOption })
+        OptionKey(_, targs, form) => write_function(w, name, f, targs, f.sig.span.start, false, form)
         CaseKey(_, asking) => write_contract_case(w, name, f, asking)
         _ => trap("a function has no such piece")
       }

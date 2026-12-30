@@ -104,6 +104,25 @@ fn main() needs Console {
   }
   let xs = [say(10), say(11)]
   let saved = pick(xs, 0)
+  let expected = xs[0]
+  let suffix = paths::extension(paths::Unix, "name.${expected}").or("missing") == expected
+  let alias = expected != prefix(expected, 8).or("")
+  let stored = shared(saved).or("") == expected
+  let absent = prefix(expected, -1).or("missing") == "missing"
+  let empty = prefix(expected, 0).or("missing") == ""
+  let short = "é" == prefix("é!", 2).or("")
+  assert suffix && alias && stored && absent && empty && short
+  for i in 0..expected.size() + 1 {
+    let part = expected.slice(0, i)
+    let path = "a.${part}"
+    let same = paths::extension(paths::Unix, path).or("?") == part
+    let ext = paths::extension(paths::Unix, path).or("?")
+    assert same && ext.size() == i
+    for j in 0..i { assert ext.byte(j) == expected.byte(j) }
+  }
+  let missing = prefix(expected, -1).or("é!")
+  let intact = shared(saved).or("")
+  assert missing.size() == 3 && missing.byte(2) == 33 && intact.byte(4) == 32
   for i in [-1, 0, 2, 10] {
     let text = "é" ++ xs[0]
     Console.print("${prefix(text, i).or("é!").size()} ${prefix(text, i).or("")} ${shared(saved).or("").size()}")

@@ -266,7 +266,7 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
     CaseKey(i, asking) => b.push_bytes(16, 1).push_bytes(i, 4).push_bytes(if asking { 1 } else { 0 }, 1)
     TestsKey => b.push_bytes(17, 1)
     LibraryKey(name) => b.push_bytes(18, 1).put_text(name)
-    OptionKey(name, targs, size) => b.push_bytes(19, 1).put_text(name).put_types(targs).push_bytes(if size { 1 } else { 0 }, 1)
+    OptionKey(name, targs, form) => b.push_bytes(19, 1).put_text(name).put_types(targs).push_bytes(match form { AsView => 2, AsSize => 1, _ => 0 }, 1)
   }
 }
 
@@ -403,7 +403,7 @@ fn read_key() -> Key needs Reading {
     19 => {
       let name = Reading.text()
       let types = read_types()
-      OptionKey(name, types, Reading.number(1) == 1)
+      OptionKey(name, types, match Reading.number(1) { 2 => AsView, 1 => AsSize, _ => AsOption })
     }
     _ => LibraryKey(Reading.text())
   }
@@ -1161,7 +1161,7 @@ test "names survive being written and read" {
   let keys = [
     FuncKeyOf("f", [TyInt, t]), PreKey("g", []), WhereKey(t), LayerOpKey("L", 3), HostOpKey("H", 300), EntryKey, ReleaseKey,
     TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
-    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"), OptionKey("get", [t], false), OptionKey("get", [TyStr], true),
+    ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"), OptionKey("get", [t], AsOption), OptionKey("get", [TyStr], AsSize), OptionKey("get", [TyStr], AsView),
   ]
   for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
 }

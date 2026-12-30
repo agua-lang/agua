@@ -759,8 +759,9 @@ fn rt_out_of(what: Int, i: Int, middle: Int, n: Int) -> Int {
 fn rt_bad_index(xs: Int, i: Int, at: Int) {
   rt_trap(rt_out_of(rt_ptr("index "), i, rt_ptr(" is outside a list of "), rt_load(xs + 16)), at)
 }
-fn rt_bad_byte(s: Int, i: Int) {
-  let message = rt_out_of(rt_ptr("byte "), i, rt_ptr(" is outside a text of "), rt_size(s))
+fn rt_bad_byte(s: Int, i: Int) { rt_bad_view_byte(i, rt_size(s)) }
+fn rt_bad_view_byte(i: Int, size: Int) {
+  let message = rt_out_of(rt_ptr("byte "), i, rt_ptr(" is outside a text of "), size)
   rt_stop(message, rt_ptr("a call to `byte`"))
 }
 fn rt_bad_call(texts: Int, i: Int, at: Int) { rt_trap(rt_load(texts + i * 8), at) }
@@ -1055,6 +1056,26 @@ fn rt_slice(s: Int, from: Int, to: Int) -> Int { rt_push_slice(0, s, from, to) }
 fn rt_same_slice(s: Int, from: Int, to: Int, other: Int) -> Bool {
   let n = rt_push_slice(-1, s, from, to)
   n == rt_size(other) && rt_same_bytes(rt_at(s) + from, rt_at_too(other), n)
+}
+
+// Consume the view's owner. The other operand and literal fallback are borrowed.
+fn rt_compare_view(s: Int, from: Int, n: Int, other: Int, fallback: Int) -> Bool {
+  if s == 0 { rt_same_text(fallback, other) } else {
+    let same = if n == -1 { rt_same_text(s, other) }
+    else if n != rt_size(other) { false }
+    else if n == 0 { true }
+    else if n >= 8 { rt_same_letters(s + 32 + from, other + 32, n) }
+    else {
+      // A short source lives in the word itself. For a long one the header
+      // makes it safe to read the word ending at the checked upper bound.
+      let shift = 64 - n * 8
+      let word = if rt_is_short(s) { rt_shl(rt_shr(s, 8 + from * 8), shift) }
+      else { rt_load(s + 24 + from + n) }
+      rt_shr(word, shift) == rt_shr(other, 8)
+    }
+    rt_rel(s)
+    same
+  }
 }
 
 // A zero destination returns a text. A buffer receives the bytes directly. With -1 the caller
