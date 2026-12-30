@@ -1,6 +1,7 @@
-Tests and vectors adapted from Chrono 0.4.31 and Chrono-TZ 0.8.3.
-Copyright (c) 2014–2017 Kang Seonghoon and contributors
+Tests and vectors adapted from Chrono 0.4.31 and 0.4.46 and Chrono-TZ 0.8.3 and 0.10.4.
+Copyright (c) 2014–2026 Kang Seonghoon and contributors
 Copyright (c) 2016 Djzin
+Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers
 
 The MIT License (MIT)
 

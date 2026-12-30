@@ -1,10 +1,10 @@
-// Chrono 0.4.31, MIT (LICENSE.txt). All distinct strings from test_rfc3339,
+// Chrono 0.4.46, MIT (LICENSE.txt). All distinct strings from test_rfc3339,
 // test_datetime_rfc3339 and test_rfc3339_opts. The quoted input preserves whitespace.
 // Expected seconds, nanos, offset minutes and AutoSi text come from Chrono itself.
 // `stricter` marks its extensions: space, Unicode minus, truncation and leap seconds.
 test "Chrono RFC 3339 corpus" {
   let rows = (embed "rfc3339.txt").trim().split("\n")
-  assert rows.len() == 82
+  assert rows.len() == 87
   for row in rows {
     let parts = row.split("|")
     let s = parts[1].slice(1, parts[1].size() - 1)
@@ -125,6 +125,10 @@ test "Chrono doomsday, date fields and ordinal inverses over every supported dat
         let d = time::add_days(first, count + i)?
         assert d.year == y && d.month == m + 1 && d.day == i + 1
         assert time::days_between(first, d) == count + i && time::weekday(d) == (count + i + 5) % 7 + 1
+        assert time::ordinal(d) == count + i - n + 1
+        assert time::from_ordinal(y, count + i - n + 1)? == d
+        assert time::epoch_days(d) == count + i - 719528
+        assert time::from_epoch_days(count + i - 719528)? == d
       }
       count + lengths[m]
     }

@@ -6,9 +6,20 @@ pub struct Timestamp { seconds: Int, nanos: Int }
 pub fn milliseconds(ms: Int) -> Duration
   ensures result.nanos >= 0 && result.nanos < 1000000000
 {
-  let part = ms % 1000
-  if part < 0 { Duration { seconds: ms / 1000 - 1, nanos: (part + 1000) * 1000000 } }
-  else { Duration { seconds: ms / 1000, nanos: part * 1000000 } }
+  fraction(ms, 1000)
+}
+
+pub fn microseconds(us: Int) -> Duration { fraction(us, 1000000) }
+pub fn nanoseconds(ns: Int) -> Duration { fraction(ns, 1000000000) }
+
+fn fraction(value: Int, scale: Int) -> Duration
+  requires scale == 1000 || scale == 1000000 || scale == 1000000000
+{
+  let part = value % scale
+  let seconds = value / scale
+  let step = 1000000000 / scale
+  if part < 0 { Duration { seconds: seconds - 1, nanos: (part + scale) * step } }
+  else { Duration { seconds, nanos: part * step } }
 }
 
 // Leave a day at each end so every four-digit local year fits at every RFC 3339 offset.
@@ -38,8 +49,8 @@ pub struct Date { year: Int, month: Int, day: Int } where valid_date(year, month
 
 pub fn leap(year: Int) -> Bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
 
-fn valid_date(year: Int, month: Int, day: Int) -> Bool {
-  let last = match month {
+fn month_length(year: Int, month: Int) -> Int {
+  match month {
     2 => if leap(year) { 29 } else { 28 }
     4 => 30
     6 => 30
@@ -47,7 +58,10 @@ fn valid_date(year: Int, month: Int, day: Int) -> Bool {
     11 => 30
     _ => 31
   }
-  year >= 0 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= last
+}
+
+fn valid_date(year: Int, month: Int, day: Int) -> Bool {
+  year >= 0 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= month_length(year, month)
 }
 
 pub fn date(year: Int, month: Int, day: Int) -> Date fails Str {
@@ -64,7 +78,7 @@ fn day_number(year: Int, month: Int, day: Int) -> Int {
   y * 365 + shift_right(y, 2) - century + shift_right(century, 2) + shift_right((153 * m + 2) * 3277, 14) + day - 1 - 865565
 }
 
-fn days(d: Date) -> Int { day_number(d.year, d.month, d.day) }
+pub fn epoch_days(d: Date) -> Int { day_number(d.year, d.month, d.day) }
 
 // Neri and Schneider: divide four times the day number into centuries, then years.
 // Pack year, month and day so the formatter need not allocate a Date. For positive
@@ -83,20 +97,69 @@ fn calendar_fields(n: Int) -> Int fails Str {
   if m > 12 { fields + 65536 - 12 * 256 } else { fields }
 }
 
-fn calendar(n: Int) -> Date fails Str {
+pub fn from_epoch_days(n: Int) -> Date fails Str {
   let d = calendar_fields(n)?
   Date { year: shift_right(d, 16), month: bit_and(shift_right(d, 8), 255), day: bit_and(d, 255) }
 }
 
 pub fn add_days(d: Date, count: Int) -> Date fails Str {
   if count < -3652424 || count > 3652424 { fail "date out of range" }
-  calendar(days(d) + count)?
+  from_epoch_days(epoch_days(d) + count)?
 }
 
-pub fn days_between(start: Date, end: Date) -> Int { days(end) - days(start) }
+pub fn days_between(start: Date, end: Date) -> Int { epoch_days(end) - epoch_days(start) }
 
 // Monday is 1, Sunday is 7.
-pub fn weekday(d: Date) -> Int ensures result >= 1 && result <= 7 { ((days(d) + 3) % 7 + 7) % 7 + 1 }
+pub fn weekday(d: Date) -> Int ensures result >= 1 && result <= 7 { weekday_of(epoch_days(d)) }
+
+fn weekday_of(n: Int) -> Int { ((n % 7 + 10) % 7) + 1 }
+
+pub fn add_months(d: Date, count: Int) -> Date fails Str {
+  let index = d.year * 12 + d.month - 1
+  if count < -index || count >= 120000 - index { fail "date out of range" }
+  let year = (index + count) / 12
+  let month = (index + count) % 12 + 1
+  let last = month_length(year, month)
+  date(year, month, if d.day > last { last } else { d.day })?
+}
+
+pub fn nth_weekday(year: Int, month: Int, weekday_number: Int, n: Int) -> Date fails Str {
+  if weekday_number < 1 || weekday_number > 7 || n < 1 || n > 5 { fail "invalid weekday or occurrence" }
+  let first = weekday(date(year, month, 1)?)
+  date(year, month, 1 + (weekday_number + 7 - first) % 7 + (n - 1) * 7)?
+}
+
+pub fn ordinal(d: Date) -> Int ensures result >= 1 && result <= 366 {
+  epoch_days(d) - day_number(d.year, 1, 1) + 1
+}
+
+pub fn from_ordinal(year: Int, day: Int) -> Date fails Str {
+  if day < 1 || day > 366 || (day == 366 && !leap(year)) { fail "invalid day of year" }
+  add_days(date(year, 1, 1)?, day - 1)?
+}
+
+// The week containing January 4 starts ISO week one. January 1 of year 0
+// belongs to week 52 of year -1, even though its calendar year is in range.
+pub struct IsoWeek { year: Int, week: Int }
+
+fn first_monday(year: Int) -> Int {
+  let fourth = day_number(year, 1, 4)
+  fourth + 1 - weekday_of(fourth)
+}
+
+pub fn iso_week(d: Date) -> IsoWeek ensures result.week >= 1 && result.week <= 53 {
+  let n = epoch_days(d)
+  let year = if n < first_monday(d.year) { d.year - 1 }
+    else if n >= first_monday(d.year + 1) { d.year + 1 } else { d.year }
+  IsoWeek { year, week: (n - first_monday(year)) / 7 + 1 }
+}
+
+pub fn from_iso_week(year: Int, week: Int, weekday_number: Int) -> Date fails Str {
+  if year < -1 || year > 9999 || week < 1 || week > 53 || weekday_number < 1 || weekday_number > 7 { fail "invalid ISO week date" }
+  let day = first_monday(year) + (week - 1) * 7 + weekday_number - 1
+  if day >= first_monday(year + 1) { fail "week 53 does not exist in this year" }
+  from_epoch_days(day)?
+}
 
 pub struct Local { date: Date, hour: Int, minute: Int, second: Int, nanos: Int }
   where valid_time(hour, minute, second, nanos)
@@ -120,7 +183,7 @@ fn epoch_seconds(day: Int, hour: Int, minute: Int, second: Int, offset: Int) -> 
 
 pub fn at(local: Local, offset_minutes: Int) -> Timestamp fails Str {
   check_offset(offset_minutes)?
-  let seconds = epoch_seconds(days(local.date), local.hour, local.minute, local.second, offset_minutes)
+  let seconds = epoch_seconds(epoch_days(local.date), local.hour, local.minute, local.second, offset_minutes)
   Timestamp { seconds, nanos: local.nanos }
 }
 
@@ -128,6 +191,6 @@ pub fn local(t: Timestamp, offset_minutes: Int) -> Local fails Str {
   check_offset(offset_minutes)?
   let seconds = t.seconds + offset_minutes * 60
   let within = (seconds % 86400 + 86400) % 86400
-  let date = calendar((seconds - within) / 86400)?
+  let date = from_epoch_days((seconds - within) / 86400)?
   Local { date, hour: within / 3600, minute: within / 60 % 60, second: within % 60, nanos: t.nanos }
 }

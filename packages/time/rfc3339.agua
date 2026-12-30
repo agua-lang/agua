@@ -6,6 +6,17 @@ fn pair(s: Str, i: Int) -> Int fails Str {
   a * 10 + b
 }
 
+pub fn parse_date(s: Str) -> Date fails Str {
+  if s.size() != 10 || s.byte(4) != 45 || s.byte(7) != 45 { fail "expected YYYY-MM-DD such as " ++ "2000-02-29" }
+  date(pair(s, 0)? * 100 + pair(s, 2)?, pair(s, 5)?, pair(s, 8)?)?
+}
+
+pub fn format_date(d: Date) -> Str ensures result.size() == 10 {
+  let year = two(d.year / 100) + shift_left(two(d.year % 100), 16)
+  let month = 45 + shift_left(two(d.month), 8) + shift_left(45, 24)
+  empty_bytes().push_bytes(year, 4).push_bytes(month, 4).push_bytes(two(d.day), 2).copy_text(0, 10)
+}
+
 // Return the instant. Even -00:00 specifies UTC time, though the local offset is unknown.
 pub fn parse(s: Str) -> Timestamp fails Str {
   let n = s.size()

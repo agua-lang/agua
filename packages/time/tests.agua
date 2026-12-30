@@ -52,6 +52,14 @@ test "a signed duration reverses a difference" (ms: Int, offset: Int) {
   assert parse(format(t, offset % 1440)?)? == t
 }
 
+test "date text and ISO weeks preserve calendar days" (n: Int) {
+  let d = from_epoch_days((n % 3652425 + 3652425) % 3652425 - 719528)?
+  assert parse_date(format_date(d))? == d
+  let w = iso_week(d)
+  assert from_iso_week(w.year, w.week, weekday(d))? == d
+  assert nth_weekday(d.year, d.month, weekday(d), (d.day - 1) / 7 + 1)? == d
+}
+
 test "overflow fails before adding" {
   let t = from_unix_ms(12345)?
   let zero = from_unix_ms(0)?

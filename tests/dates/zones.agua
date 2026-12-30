@@ -1,4 +1,4 @@
-// Chrono-TZ 0.8.3 src/lib.rs and tests/numberphile.rs (MIT, see LICENSE.txt).
+// Chrono-TZ 0.8.3 and 0.10.4 src/lib.rs and tests/numberphile.rs (MIT, see LICENSE.txt).
 fn wall(s: Str) -> Int fails Str { time::parse(s ++ "Z")?.seconds }
 
 fn instant(name: Str, s: Str) -> Int fails Str {
@@ -58,6 +58,26 @@ test "Chrono-TZ missing, ambiguous and unique hours" {
   assert instant("Europe/Moscow", "2014-10-26T02:00:00")? == wall("2014-10-25T23:00:00")?
   let t = instant("US/Eastern", "2019-11-03T00:00:00")?
   assert tzdata::resolve(tzdata::zone("US/Eastern")?, wall("2019-11-03T01:00:00")?)? == [t + 3600, t + 7200]
+}
+
+test "Chrono-TZ gap_info boundaries, numeric names and Casey transition" {
+  for row in ["Europe/London 2024-03-31T01:00:00 3600", "Europe/Dublin 2024-03-31T01:00:00 3600",
+    "Australia/Adelaide 2024-10-06T02:00:00 3600", "Pacific/Apia 2011-12-30T00:00:00 86400", "Libya 2013-03-29T01:00:00 3600"] {
+    let p = row.split(" ")
+    let z = tzdata::zone(p[0])?
+    let start = wall(p[1])?
+    let end = start + p[2].parse_int().or(0)
+    assert tzdata::resolve(z, start - 1)?.len() == 1 && tzdata::resolve(z, end)?.len() == 1
+    for t in start..end { assert tzdata::resolve(z, t)? == [] }
+  }
+  let version = tzdata::version()
+  assert version.size() == 5 && version.slice(0, 4).parse_int() != None && version.byte(4) >= 97 && version.byte(4) <= 122
+  assert wall("2024-05-01T00:00:00")? - instant("America/Scoresbysund", "2024-05-01T00:00:00")? == -3600
+  assert wall("2022-11-01T00:00:00")? - instant("Antarctica/Casey", "2022-11-01T00:00:00")? == 39600
+  assert wall("1937-02-01T00:00:00")? - instant("Africa/Addis_Ababa", "1937-02-01T00:00:00")? == 9900
+  let casey = tzdata::zone("Antarctica/Casey")?
+  assert tzdata::offset_seconds(casey, wall("2012-02-21T16:59:59")?) == 39600
+  assert tzdata::offset_seconds(casey, wall("2012-02-21T17:00:00")?) == 28800
 }
 
 test "Chrono-TZ Noumea monotonicity" {

@@ -288,6 +288,17 @@ fn main() needs Console fails Str {
 - `date(year, month, day)?` checks a Gregorian date in years 0000 through 9999. `leap(year)` tests the leap-year rule.
   `weekday(date)` counts Monday as 1 through Sunday as 7. `add_days(date, n)?` shifts a date by calendar days.
   `days_between(start, end)` counts days from start to end, negative when end comes first.
+- `parse_date(text)?` and `format_date(date)` read and write exactly `YYYY-MM-DD`. `add_months(date, n)?` keeps
+  the day when possible and otherwise uses the last day of the destination month. January 31 plus one month
+  lands on February 28 or 29. `nth_weekday(year, month, weekday, n)?` finds, for example, the second Tuesday
+  with weekday 2 and n = 2. It fails if the requested occurrence does not exist.
+- `epoch_days(date)` counts days since 1970-01-01. `ordinal(date)` counts from January 1 as day 1.
+  Convert back with `from_epoch_days(days)?` or `from_ordinal(year, day)?`. `iso_week(date)` returns an
+  `IsoWeek` with `year` and `week`. Weeks start on Monday, and week 1 contains January 4. Use
+  `from_iso_week(year, week, weekday)?` to get the date. The ISO year can differ from the calendar year:
+  0000-01-01 is Saturday of week 52 of ISO year −1.
+- `milliseconds(n)`, `microseconds(n)` and `nanoseconds(n)` make signed durations. For example,
+  `nanoseconds(-1)` has `seconds` −1 and `nanos` 999999999.
 - `from_unix_ms(Clock.now_ms())?` makes a `Timestamp`. `unix_ms(t)` rounds down to milliseconds, even before 1970.
   `between(start, end)` gives a signed `Duration`. Both types store whole `seconds` rounded down and `nanos` from
   0 through 999999999. `add(t, duration)?` fails outside the timestamp range, which includes one extra UTC day at
