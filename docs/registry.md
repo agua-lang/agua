@@ -135,6 +135,7 @@ notices if anything before it changes.
 
 ```sh
 agua build registry --worker -o build/registry
+sh tools/highlight.sh
 cd build/registry
 cp -r ../../registry/migrations migrations
 npx wrangler d1 migrations apply registry --local
@@ -143,6 +144,10 @@ npx wrangler dev
 
 The site is a gota of the registry that may use no services, so nothing in it can reach accounts or releases. After a change to
 it, run `agua lock registry`.
+
+`sh tools/highlight.sh` uses `build/agua` and `jq` to add the browser lexer and its loader as static assets.
+In changelog entries, wrap escaped Agua source in `<code class="language-agua">` inside a `<pre class="panel" tabindex="0">`
+or inline. The text stays readable without JavaScript. Leave shell commands and output unmarked.
 
 It needs these settings, for example in `.dev.vars`. Emails come from `gotas@` and the name of the server.
 

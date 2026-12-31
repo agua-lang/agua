@@ -1,0 +1,60 @@
+// Use the compiler's lexer, but keep comments and recover at the next character
+// when an excerpt isn't a complete token. Only send byte ranges to the browser.
+fn color(tok: Tok, call: Bool) -> Str {
+  match tok {
+    TokWord(_) => "keyword"
+    TokLower(name) => {
+      if !call && ["process", "capacity", "send", "cancel", "restarts", "deadline", "embed"].contains(name) {
+        "keyword"
+      } else if call { "call" } else { "" }
+    }
+    TokUpper(_) => "type"
+    TokInt(_) => "number"
+    TokFloat(_) => "number"
+    TokStr(_) => "string"
+    _ => ""
+  }
+}
+
+fn highlight(text: Str, i: Int) needs Console {
+  if i < text.size() {
+    let c = text.byte(i)
+    if is_blank(c) {
+      highlight(text, i + 1)
+    } else if text.has_at(i, "//") {
+      let end = line_end(text, i)
+      Console.print("${i} ${end} comment")
+      highlight(text, end)
+    } else {
+      let token = token_at(text, 0, i, c) catch { _ =>
+        Token { tok: TokEnd, span: span(i, char_end(text, i)), fresh: false }
+      }
+      let end = token.span.end
+      let kind = color(token.tok, text.has_at(end, "("))
+      if kind != "" { Console.print("${i} ${end} ${kind}") }
+      highlight(text, end)
+    }
+  }
+}
+
+fn read_source(lines: List<Str>) -> Str needs Console {
+  match Console.read_line() {
+    Some(line) => read_source(lines.push(line))
+    None => lines.join("\n")
+  }
+}
+
+fn main() needs Console { highlight(read_source([]), 0) }
+
+layer Ranges(lines: List<Str>) for Console {
+  fn print(line: Str) { become lines = lines.push(line) }
+  fn print_error(line: Str) { trap(line) }
+  fn read_line() -> Option<Str> { None }
+}
+
+test "ranges use source bytes even after comments, strings and incomplete syntax" {
+  provide Ranges([]) {
+    highlight("// café\nlet x = \"水\" @ Audit.send(1.5)", 0)
+    assert Ranges.lines == ["0 8 comment", "9 12 keyword", "17 22 string", "25 30 type", "31 35 call", "36 39 number"]
+  }
+}

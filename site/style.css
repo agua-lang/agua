@@ -24,6 +24,12 @@ code, samp { font-size: .92em; font-weight: 500 }
 pre { font-size: clamp(13.5px, 1.05vw, 15px); line-height: 1.6; overflow-x: auto }
 pre code { font-size: 1em; font-weight: inherit }
 pre b { font-weight: 700; color: var(--cobalt) }
+.language-agua .keyword { color: var(--cobalt); font-weight: 700 }
+.language-agua .type { color: #67349a }
+.language-agua .call { color: var(--night); font-weight: 700 }
+.language-agua .string { color: #006352 }
+.language-agua .number { color: #994015 }
+.language-agua .comment { color: var(--soft) }
 .soft { color: var(--soft) }
 .whole { white-space: nowrap }
 

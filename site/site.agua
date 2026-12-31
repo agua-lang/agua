@@ -62,7 +62,10 @@ fn page(path: Str, query: Str) -> Option<Page> {
 
 fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
   let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
-  let html = (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(p.head).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
+  let head = if p.body.find_text("language-agua", 0) == None { p.head } else {
+    p.head ++ "<script type=\"module\" src=\"/highlight.js\"></script>\n"
+  }
+  let html = (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(head).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: html }
 }
 

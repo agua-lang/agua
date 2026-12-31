@@ -1,7 +1,7 @@
 <p>A server in Agua is a function from a request to a response:</p>
-<pre class="panel" tabindex="0"><b>fn</b> respond(request: Request) -&gt; Response {
+<pre class="panel" tabindex="0"><code class="language-agua">fn respond(request: Request) -&gt; Response {
   Response { status: 200, headers: [], body: "hello" }
-}</pre>
+}</code></pre>
 <p>Agua compiles it to WebAssembly and writes a folder that Cloudflare’s own tool puts online:</p>
 <pre class="panel" tabindex="0">agua build server.agua --worker -o server
 cd server

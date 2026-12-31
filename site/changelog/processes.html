@@ -1,3 +1,8 @@
-<p>A layer can now own a bounded mailbox. Inside <code>provide process Log([]) capacity 32</code>, a successful <code>send Audit.record("opened")?</code> means the message is queued. A call to <code>Audit.entries()</code> waits behind it. A full mailbox returns <code>MailboxFull</code> instead of growing.</p>
-<p>Leaving the block normally drains its queue. <code>cancel Audit</code> discards pending work and closes nested processes. A trap stops the program by default. For disposable state, set a restart limit to restore the initial state after a queued message traps. Agua never retries that message.</p>
+<p>A layer can now own a bounded mailbox. Here, <code class="language-agua">send</code> queues a message and <code class="language-agua">Audit.entries()</code> waits behind it.</p>
+<pre class="panel" tabindex="0"><code class="language-agua">provide process Log([]) capacity 32 {
+  send Audit.record("opened")?
+  assert Audit.entries() == ["opened"]
+}</code></pre>
+<p>A full mailbox returns <code class="language-agua">MailboxFull</code> instead of growing. Leaving the block normally drains its queue. <code class="language-agua">cancel Audit</code> discards pending work and closes nested processes.</p>
+<p>A trap stops the program by default. For disposable state, set a restart limit to restore the initial state after a queued message traps. Agua never retries that message.</p>
 <p>Native processes share the async owner and run one handler at a time. Deadlines count execution steps, not milliseconds. Tests vary the order of ready mailboxes and shrink failing schedules with the input. WebAssembly and live reload do not yet support process layers.</p>
