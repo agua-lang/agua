@@ -288,12 +288,11 @@ fn return_view(e: TExpr, slot: Int) needs Gen, Machine {
   match e.kind {
     KCall("slice", _, parts) => {
       let depth = Gen.depth()
-      arguments(parts, turns(e), 1)
+      arguments(parts, turns(e), 0)
       let source = Gen.new_slot()
-      Machine.store_slot(source, 1)
-      Machine.store_slot(slot, 2)
-      Machine.number(0, -1)
-      Machine.call_piece(raw("rt_push_slice"))
+      Machine.store_slot(source, 0)
+      Machine.store_slot(slot, 1)
+      Machine.call_piece(raw("rt_checked_length"))
       Machine.store_slot(slot + 1, 0)
       Machine.load_slot(0, source)
       Gen.set_depth(depth)
@@ -2607,10 +2606,9 @@ fn text_size(e: TExpr) needs Gen, Machine {
     KCall("slice", _, parts) => {
       let depth = Gen.depth()
       let source = look(parts[0], is_moveless(parts[1]) && is_moveless(parts[2]))
-      arguments([parts[1], parts[2]], [0, 1], 2)
-      fetch(1, source)
-      Machine.number(0, -1)
-      Machine.call_piece(raw("rt_push_slice"))
+      arguments([parts[1], parts[2]], [0, 1], 1)
+      fetch(0, source)
+      Machine.call_piece(raw("rt_checked_length"))
       done_looking([source])
       Gen.set_depth(depth)
       true

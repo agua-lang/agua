@@ -1204,70 +1204,87 @@ fn rt_slice(s: Int, from: Int, to: Int) -> Int { rt_push_slice(0, s, from, to) }
 
 // Both strings stay with the caller. Check the range even on a length mismatch.
 fn rt_same_slice(s: Int, from: Int, to: Int, other: Int) -> Bool {
-  let n = rt_push_slice(-1, s, from, to)
+  let n = rt_checked_length(s, from, to)
   n == rt_size(other) && rt_same_bytes(rt_at(s) + from, rt_at_too(other), n)
 }
 
 // Consume the view's owner. The other operand and literal fallback are borrowed.
 fn rt_compare_view(s: Int, from: Int, n: Int, other: Int, fallback: Int) -> Bool {
-  if s == 0 { rt_same_text(fallback, other) } else {
+  if s == 0 { rt_same_text(fallback, other) }
+  else if bit_and(s, 1) == 1 {
+    // Packed text owns no memory. Compare just the selected low bytes,
+    // discarding any source bytes past the end of the view.
+    if n == -1 { s == other }
+    else if n * 2 + 1 != bit_and(other, 255) { false }
+    else { n == 0 || rt_shl(bit_xor(rt_shr(s, 8 + from * 8), rt_shr(other, 8)), 64 - n * 8) == 0 }
+  } else {
     let same = if n == -1 { rt_same_text(s, other) }
     else if n != rt_size(other) { false }
     else if n == 0 { true }
-    else if n >= 8 { rt_same_letters(s + 32 + from, other + 32, n) }
-    else {
-      // A short source lives in the word itself. For a long one the header
-      // makes it safe to read the word ending at the checked upper bound.
-      let shift = 64 - n * 8
-      let word = if rt_is_short(s) { rt_shl(rt_shr(s, 8 + from * 8), shift) }
-      else { rt_load(s + 24 + from + n) }
-      rt_shr(word, shift) == rt_shr(other, 8)
+    else if n >= 8 {
+      // Components often share a prefix. Compare the last word first;
+      // up to 16 bytes, the first word covers everything left over.
+      let a = s + 32 + from
+      let b = other + 32
+      if rt_load(a + n - 8) != rt_load(b + n - 8) { false }
+      else if n <= 16 { rt_load(a) == rt_load(b) }
+      else { rt_same_letters(a, b, n - 8) }
+    } else {
+      // The header makes it safe to read the word ending at the checked upper bound.
+      rt_shr(rt_load(s + 24 + from + n), 64 - n * 8) == rt_shr(other, 8)
     }
     rt_rel(s)
     same
   }
 }
 
-// A zero destination returns a text. A buffer receives the bytes directly. With -1 the caller
-// lends the text and needs only the length, still checked at both character boundaries.
-fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
+// Check a borrowed range without unpacking short text into scratch memory.
+fn rt_checked_length(s: Int, from: Int, to: Int) -> Int {
   let n = rt_size(s)
-  let at = if rt_is_short(s) { rt_at(s) } else { s + 32 }
   if from < 0 || to < from || to > n {
     let start = rt_out_of(rt_ptr("bytes "), from, rt_ptr(" to "), to)
     rt_stop(rt_show_int(rt_say(start, rt_ptr(" are outside a text of ")), n), rt_ptr("a call to `slice`"))
   }
-  if from < n && bit_and(rt_load_byte(at + from), 192) == 128 || to < n && bit_and(rt_load_byte(at + to), 192) == 128 {
+  let split = if bit_and(s, 1) == 1 {
+    from < n && bit_and(rt_shr(s, 8 + from * 8), 192) == 128 || to < n && bit_and(rt_shr(s, 8 + to * 8), 192) == 128
+  } else {
+    from < n && bit_and(rt_load_byte(s + 32 + from), 192) == 128 || to < n && bit_and(rt_load_byte(s + 32 + to), 192) == 128
+  }
+  if split {
     rt_stop(rt_ptr("this cuts a character in two"), rt_ptr("a call to `slice`"))
   }
-  let len = to - from
-  if b == -1 { len } else {
-    // For a short slice of a long text, read the word ending at `to`.
-    // The header supplies any bytes before the start, which shift away.
-    let out = if len > 0 && len < 8 && !rt_is_short(s) {
-      let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
-      if b == 0 { rt_shl(word, 8) + len * 2 + 1 } else {
-        let used = rt_load(b + 16)
-        let dest = if rt_load(b) == 1 && used + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
-        rt_store(dest + 32 + used, word)
-        rt_store(dest + 16, used + len)
-        dest
-      }
-    } else if b != 0 {
-      rt_add_long(b, at + from, len)
-    } else if len == n { s }
-    else if len >= 8 {
-      // Reuse a unique buffer unless a small slice would keep a large allocation alive.
-      let dest = if rt_load(s) == 1 && rt_load(s + 24) <= len * 4 + 63 { s }
-      else { rt_sized(rt_text_type(), len, len, 33 + len) }
-      if dest != s || from != 0 { rt_copy(dest + 32, at + from, len) }
-      rt_store_byte(dest + 32 + len, 0)
-      rt_store(dest + 16, len)
+  to - from
+}
+
+// A zero destination returns a text. A buffer receives the bytes directly.
+fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
+  let len = rt_checked_length(s, from, to)
+  let at = if rt_is_short(s) { rt_at(s) } else { s + 32 }
+  // For a short slice of a long text, read the word ending at `to`.
+  // The header supplies any bytes before the start, which shift away.
+  let out = if len > 0 && len < 8 && !rt_is_short(s) {
+    let word = rt_shr(rt_load(at + to - 8), 64 - len * 8)
+    if b == 0 { rt_shl(word, 8) + len * 2 + 1 } else {
+      let used = rt_load(b + 16)
+      let dest = if rt_load(b) == 1 && used + 8 <= rt_load(b + 24) { b } else { rt_bytes_room(b, 8) }
+      rt_store(dest + 32 + used, word)
+      rt_store(dest + 16, used + len)
       dest
-    } else { rt_text(at + from, len) }
-    if out != s { rt_rel(s) }
-    out
-  }
+    }
+  } else if b != 0 {
+    rt_add_long(b, at + from, len)
+  } else if len == rt_size(s) { s }
+  else if len >= 8 {
+    // Reuse a unique buffer unless a small slice would keep a large allocation alive.
+    let dest = if rt_load(s) == 1 && rt_load(s + 24) <= len * 4 + 63 { s }
+    else { rt_sized(rt_text_type(), len, len, 33 + len) }
+    if dest != s || from != 0 { rt_copy(dest + 32, at + from, len) }
+    rt_store_byte(dest + 32 + len, 0)
+    rt_store(dest + 16, len)
+    dest
+  } else { rt_text(at + from, len) }
+  if out != s { rt_rel(s) }
+  out
 }
 
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }

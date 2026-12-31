@@ -73,29 +73,69 @@ fn trim_end(s: Str, end: Int, root: Int, win: Bool, verbatim: Bool) -> Int {
   }
 }
 
-// Scan back to the separator. Only a dot or another separator can require further trimming.
-fn before_name(s: Str, i: Int, root: Int, win: Bool, verbatim: Bool) -> Option<Str> {
+// Skip whole words without a slash. For extensions, clearing the low bit
+// makes '.' and '/' equal. Masking off high bits keeps subtraction in range;
+// verify candidates byte by byte (including any non-ASCII lookalikes).
+// The masks repeat 127 or 126, and the patterns repeat 47 or 46. Subtract
+// one per byte, then resume at the last pair with a possible zero byte.
+fn skip_name(s: Str, i: Int, mask: Int, pattern: Int) -> Int {
+  if i < 7 { i } else {
+    let start = i - 7
+    let word = empty_bytes().push_text(s).number_at(start, 8)
+    let x = bit_xor(bit_and(word, mask), pattern)
+    let hits = bit_and(x - 72340172838076673, -9187201950435737472)
+    if hits == 0 {
+      skip_name(s, i - 8, mask, pattern)
+    } else if shift_right(hits, 32) == 0 {
+      if bit_and(hits, 4294901760) == 0 { i - 6 } else { i - 4 }
+    } else if shift_right(hits, 48) == 0 { i - 2 } else { i }
+  }
+}
+
+// Only inspect the root when the scan reaches it or trailing components
+// need trimming. A leading slash survives even when the rest trims away.
+fn unix_parent(s: Str, i: Int) -> Option<Str> {
+  if i <= 0 { if s.byte(0) == 47 { Some("/") } else { Some("") } }
+  else if s.byte(i) != 47 { unix_parent(s, i - 1) }
+  else if bit_and(s.byte(i - 1), 254) != 46 { Some(s.slice(0, i)) }
+  else {
+    let root = if s.byte(0) == 47 { 1 } else { 0 }
+    Some(s.slice(0, trim_end(s, i, root, false, false)))
+  }
+}
+
+fn windows_parent(s: Str, i: Int, root: Int, verbatim: Bool) -> Option<Str> {
   if i <= root { Some(s.slice(0, root)) } else {
     let c = s.byte(i)
-    if c == 47 && !verbatim || c == 92 && win {
+    if c == 47 && !verbatim || c == 92 {
       let prev = s.byte(i - 1)
-      let cut = if prev == 46 || prev == 47 || win && prev == 92 { trim_end(s, i, root, win, verbatim) } else { i }
+      let cut = if prev == 46 || prev == 47 || prev == 92 { trim_end(s, i, root, true, verbatim) } else { i }
       Some(s.slice(0, cut))
-    } else { before_name(s, i - 1, root, win, verbatim) }
+    } else { windows_parent(s, i - 1, root, verbatim) }
   }
 }
 
 pub fn parent(style: Style, path: Str) -> Option<Str> {
-  let win = match style { Unix => false, Windows => true }
-  let v = if win { volume(path) } else { 0 }
-  let verbatim = v >= 4 && path.starts_with("\\\\?\\")
   let n = path.size()
-  let root = if v < n && (path.byte(v) == 47 || win && path.byte(v) == 92) { v + 1 } else { v }
-  if n <= root { None } else {
-    let last = path.byte(n - 1)
-    let end = if last == 46 || last == 47 || win && last == 92 { trim_end(path, n, root, win, verbatim) } else { n }
-    // The last byte of a nonempty component cannot be its preceding separator.
-    if end == root { None } else { before_name(path, end - 2, root, win, verbatim) }
+  match style {
+    Unix => if n == 0 { None } else {
+      let end = if bit_and(path.byte(n - 1), 254) == 46 { trim_end(path, n, 0, false, false) } else { n }
+      // The last byte of a nonempty component cannot be its preceding separator.
+      if end == 0 { None } else {
+        let i = if end >= 9 { skip_name(path, end - 2, 9187201950435737471, 3399988123389603631) } else { end - 2 }
+        unix_parent(path, i)
+      }
+    }
+    Windows => {
+      let v = volume(path)
+      let verbatim = v >= 4 && path.starts_with("\\\\?\\")
+      let root = if v < n && (path.byte(v) == 47 || path.byte(v) == 92) { v + 1 } else { v }
+      if n <= root { None } else {
+        let last = path.byte(n - 1)
+        let end = if bit_and(last, 254) == 46 || last == 92 { trim_end(path, n, root, true, verbatim) } else { n }
+        if end == root { None } else { windows_parent(path, end - 2, root, verbatim) }
+      }
+    }
   }
 }
 
@@ -113,17 +153,38 @@ fn suffix(s: Str, v: Int, i: Int, end: Int, win: Bool, verbatim: Bool) -> Option
   }
 }
 
+// For a Unix name ending in an ordinary byte, only a slash or dot can
+// stop the search. Neither a trailing dot nor a final '..' is possible.
+fn unix_suffix(s: Str, i: Int, end: Int) -> Option<Str> {
+  if i <= 0 { None } else {
+    let c = s.byte(i)
+    if bit_and(c, 254) != 46 { unix_suffix(s, i - 1, end) }
+    else if c == 47 || s.byte(i - 1) == 47 { None }
+    else { Some(s.slice(i + 1, end)) }
+  }
+}
+
 pub fn extension(style: Style, path: Str) -> Option<Str> {
-  let win = match style { Unix => false, Windows => true }
-  let v = if win { volume(path) } else { 0 }
-  let verbatim = v >= 4 && path.starts_with("\\\\?\\")
   let n = path.size()
-  if n <= v { None } else {
-    let last = path.byte(n - 1)
-    if last == 46 || last == 47 || win && last == 92 {
-      let end = trim_end(path, n, v, win, verbatim)
-      suffix(path, v, end - 1, end, win, verbatim)
-    } else { suffix(path, v, n - 2, n, win, verbatim) }
+  match style {
+    Unix => if n < 2 { None } else if bit_and(path.byte(n - 1), 254) != 46 {
+      let i = if n >= 9 { skip_name(path, n - 2, 9114861777597660798, 3327647950551526958) } else { n - 2 }
+      unix_suffix(path, i, n)
+    } else {
+      let end = trim_end(path, n, 0, false, false)
+      suffix(path, 0, end - 1, end, false, false)
+    }
+    Windows => {
+      let v = volume(path)
+      let verbatim = v >= 4 && path.starts_with("\\\\?\\")
+      if n <= v { None } else {
+        let last = path.byte(n - 1)
+        if bit_and(last, 254) == 46 || last == 92 {
+          let end = trim_end(path, n, v, true, verbatim)
+          suffix(path, v, end - 1, end, true, verbatim)
+        } else { suffix(path, v, n - 2, n, true, verbatim) }
+      }
+    }
   }
 }
 

@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "path-extraction", title: "Faster parent and extension lookups", date: "2026-12-31", version: "0.24.1",
+      summary: "Agua scans Unix paths eight bytes at a time and compares borrowed path components directly.",
+      body: embed "changelog/path-extraction.html",
+    },
+    Update {
       slug: "mock-fixtures", title: "Reuse console, clock and service mocks", date: "2026-12-31", version: "0.24.0",
       summary: "Check console events in order, advance time without sleeping and script replies for your own services.",
       body: embed "changelog/mock-fixtures.html",

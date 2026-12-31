@@ -1,0 +1,2 @@
+<p>When you call <code>paths::parent</code> or <code>paths::extension</code> on a Unix path, Agua can skip eight bytes at a time as it searches backward through the filename. It checks possible separators against the original bytes, so a character like <code>®</code> cannot masquerade as a dot.</p>
+<p>Native builds also compare borrowed components faster for both path styles. Windows paths still use a byte-by-byte search to respect drive, share and verbatim path rules.</p>

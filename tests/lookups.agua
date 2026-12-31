@@ -112,6 +112,11 @@ fn main() needs Console {
   let empty = prefix(expected, 0).or("missing") == ""
   let short = "é" == prefix("é!", 2).or("")
   assert suffix && alias && stored && absent && empty && short
+  // Matching ends must not hide a difference before or between the two words.
+  assert prefix("a123456789!", 10).or("") != "b123456789"
+  assert prefix("12345678a12345678!", 17).or("") != "12345678b12345678"
+  assert paths::parent(paths::Unix, "x/abc¯defghijklmnop").or("?") == "x"
+  assert paths::extension(paths::Unix, "x.abc®defghijklmnop").or("?") == "abc®defghijklmnop"
   for i in 0..expected.size() + 1 {
     let part = expected.slice(0, i)
     let path = "a.${part}"
