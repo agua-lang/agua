@@ -9,7 +9,7 @@
 // while it runs. `cases` is what to test, if the program is one that tests.
 struct Whole {
   target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool>,
-  cases: Option<List<Case>>, roots: Int,
+  cases: Option<List<Case>>, roots: Int, json_tests: Bool,
 }
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
@@ -818,13 +818,14 @@ fn with_literals(all: Literals, source: Source, item: Item) -> Literals {
   }
 }
 
-// In words: how many cases there are, then the cases. Each of those has its name, its place, whether it is a contract, how
+// In words: case count, JSON flag, then the cases. Each has its name, its place, whether it is a contract, how
 // many inputs it takes, the check of its `requires` or 0, the code that runs it, the types of its inputs, how many numbers
 // to try and the numbers, and the same for texts. One that is known to hold has no code and no types, and for how many
 // inputs it held is where the check would be.
 fn tests_piece(w: Whole) -> Piece {
   let cases = w.cases.or([])
-  for i in 0..cases.len() with p = word(no_data(), cases.len()) {
+  let header = word(word(no_data(), cases.len()), if w.json_tests { 1 } else { 0 })
+  for i in 0..cases.len() with p = header {
     let c = cases[i]
     let head = match c.item {
       FuncItem(f) => case_head(w, p, f.name, f.span.start, true, c.types.len())
@@ -847,7 +848,9 @@ fn case_head(w: Whole, p: Piece, name: Str, at: Int, contract: Bool, n: Int) -> 
   let line = line_at(w.source.lines, at)
   let column = w.source.text.slice(w.source.lines[line], at).chars().len() + 1
   let place = line * 1024 + (if column > 1023 { 1023 } else { column })
-  word(word(word(text_word(p, name), place), if contract { 1 } else { 0 }), n)
+  // Only TestsKey uses the output format. The case code and its result mark stay the same.
+  let label = if w.json_tests { test_fields(w.source, name, at, if contract { "contract" } else { "test" }) } else { name }
+  word(word(word(text_word(p, label), place), if contract { 1 } else { 0 }), n)
 }
 
 // On other systems, the linker says where the globals are.

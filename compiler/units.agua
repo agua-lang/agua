@@ -696,8 +696,10 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
 }
 
 // What a program that tests needs to know: how many inputs to try, and what held before.
-enum TestMode { RunTests, ExplainTests, ListAffected }
-struct Testing { runs: Str, held: Map<Mark, Int>, mode: TestMode }
+enum TestMode { RunTests, ExplainTests, ListAffected, ListTests }
+struct Testing { runs: Str, held: Map<Mark, Int>, mode: TestMode, json: Bool }
+
+fn listing(mode: TestMode) -> Bool { mode == ListTests || mode == ListAffected }
 
 // `compiler` stands for the compiler itself, since any change to it can change every unit. With `testing`, the program
 // searches for counterexamples instead of running `main`.
@@ -746,7 +748,7 @@ fn build_declared(
   let named = by_name(items)
   let changed = if live != None { live_items(named) } else if testing { test_items(named) } else { named }
   let cases = if testing { Some(cases_of(items, names, source)) } else { None }
-  let w = Whole { target, live: live != None, names, items: changed, source, layered, cases, roots: 0 }
+  let w = Whole { target, live: live != None, names, items: changed, source, layered, cases, roots: 0, json_tests: testing && must(tests).json }
 
   let alike = steady && cache.base == base
   let shape = mark_of(for t in texts with b = given.put_mark(files) { b.put_mark(t.head) })
@@ -809,10 +811,10 @@ fn build_declared(
         // What each case runs has to be known before the program that runs them can be put together.
         let judged = for t in listed(tests) with all = [] {
           // Only the quick plan's todo list consists of actual source edits.
-          let edits = if alike && t.mode == ExplainTests { plan.todo } else { [] }
+          let edits = if alike && (t.mode == ExplainTests || t.mode == ListAffected && t.json) { plan.todo } else { [] }
           judge(w, first, items, numbers, t, given, edits)
         }
-        if testing && must(tests).mode == ListAffected {
+        if testing && listing(must(tests).mode) {
           Built { program: empty_bytes(), diags: [], kept: None, loaded: None, judged }
         } else {
           let all = if testing {

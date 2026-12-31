@@ -9,8 +9,10 @@ fn usage() -> Str {
     "  agua dev   FILE [ARGS..]        run `main`, and load every edit into the running program",
     "  agua eval  FILE EXPRESSION      print a value from the program that `agua dev` runs",
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
+    "             [--list]             list all tests and contract searches without running them",
     "             [--affected]         list only the cases that would run, without running them",
     "             [--explain]          show which cases run and which reuse a passing result",
+    "             [--json]             write one JSON object per line in any test mode",
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         with --target wasm, let wasm-opt optimize it: smaller and faster, but slower to build",
@@ -87,14 +89,18 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process, Async, 
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" {
-    let mode = if args.contains("--affected") { ListAffected } else if args.contains("--explain") { ExplainTests } else { RunTests }
-    let rest = for a in without_first(args) with out = [] { if a == "--affected" || a == "--explain" { out } else { out.push(a) } }
-    if args.len() != rest.len() + (if mode == RunTests { 1 } else { 2 }) { fail "choose only one of --affected and --explain" }
+    let modes = map().put("--affected", ListAffected).put("--explain", ExplainTests).put("--list", ListTests)
+    let chosen = for a in args with out = [] { out ++ listed(modes.lookup(a)) }
+    if chosen.len() > 1 { fail "choose only one of --list, --affected and --explain" }
+    let mode = chosen.get(0).or(RunTests)
+    let json = args.contains("--json")
+    let rest = for a in without_first(args) with out = [] { if a == "--json" || modes.has(a) { out } else { out.push(a) } }
+    if args.len() != rest.len() + chosen.len() + (if json { 2 } else { 1 }) { fail "give --json only once" }
     if rest.get(0).or("").starts_with("--") { fail usage() }
     if rest.len() == 1 {
-      search(host_path(rest[0]), "500", mode)?
+      search(host_path(rest[0]), "500", mode, json)?
     } else if rest.len() == 3 && rest[1] == "--runs" && rest[2].parse_int().or(0) > 0 {
-      search(host_path(rest[0]), rest[2], mode)?
+      search(host_path(rest[0]), rest[2], mode, json)?
     } else { fail usage() }
   } else if worker && (args.len() == 2 || args.len() == 4 && args[2] == "-o") {
     write_worker(file, without_slash(host_path(args.get(3).or("${without_extension(without_slash(file))}-worker"))))?
@@ -563,20 +569,58 @@ fn write_native(file: Str, out: Str, target: Str) needs Files, Process, Async, n
   Files.write_program(out, to_program(file, target, true)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
-fn selection_name(source: Source, item: Item) -> Str {
-  let p = place(source, extent(item).start)
+fn json_string(text: Str) -> Str {
+  if text.scan_ascii("\"\\", 0) == text.size() {
+    "\"${text}\""
+  } else {
+    let quoted = for c in text.chars() with out = "\"" {
+      // File names need not be UTF-8. chars groups a leading byte with all following continuation bytes.
+      let first = c.byte(0)
+      let second = if c.size() > 1 { c.byte(1) } else { 0 }
+      let valid = if first < 128 { c.size() == 1 }
+        else if first < 224 { first >= 194 && c.size() == 2 }
+        else if first < 240 { c.size() == 3 && (first != 224 || second >= 160) && (first != 237 || second < 160) }
+        else { first <= 244 && c.size() == 4 && (first != 240 || second >= 144) && (first != 244 || second < 144) }
+      if !valid { out ++ "�" }
+      else if c == "\"" || c == "\\" { out ++ "\\" ++ c }
+      else if first < 32 { out ++ "\\u" ++ hex(first, 4) }
+      else { out ++ c }
+    }
+    quoted ++ "\""
+  }
+}
+
+fn test_fields(source: Source, name: Str, at: Int, kind: Str) -> Str {
+  let p = place(source, at)
+  let location = "{\"path\":${json_string(p.path)},\"line\":${p.line},\"column\":${p.column}}"
+  "\"kind\":\"${kind}\",\"name\":${json_string(name)},\"source\":${location}"
+}
+
+fn selection_name(source: Source, item: Item, json: Bool, dependency: Bool) -> Str {
+  let at = extent(item).start
   let name = match item {
     FuncItem(f) => f.name
-    TestItem(n, _, _) => "test " ++ n.name.split("\n").join("\\n")
+    TestItem(n, _, _) => n.name
     LayerItem(n, _, _, _) => n.name
     _ => trap("only functions, tests and layers have compiled bodies")
   }
-  "${name} (${p.path}:${p.line}:${p.column})"
+  let kind = match item {
+    TestItem(_, _, _) => "test"
+    LayerItem(_, _, _, _) => "layer"
+    _ => if dependency { "function" } else { "contract" }
+  }
+  if json {
+    test_fields(source, name, at, kind)
+  } else {
+    let p = place(source, at)
+    let label = if kind == "test" { "test " ++ name.split("\n").join("\\n") } else { name }
+    "${label} (${p.path}:${p.line}:${p.column})"
+  }
 }
 
 // Runs the tests, except for those that held before and cannot turn out differently now. What a failure looks like is never
 // kept, so it is always seen again.
-fn search(file: Str, runs: Str, mode: TestMode) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn search(file: Str, runs: Str, mode: TestMode, json: Bool) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   let source = load(file, true)?
   let compiler = this_compiler()
   let slot = if compiler.b == 0 { "" } else { cache_file(file, "${Process.platform()} test").or("") }
@@ -584,25 +628,34 @@ fn search(file: Str, runs: Str, mode: TestMode) -> Int needs Console, Files, Pro
   let before = if slot == "" { empty_bytes() } else { Files.read_bytes("${slot}.held") catch { _ => empty_bytes() } }
   let held = read_held(before)
   let items = parse_all(source)?
-  let built = build_program(items, source, Process.platform(), compiler, read_cache(old, compiler), None, Some(Testing { runs, held, mode }))
+  let built = build_program(items, source, Process.platform(), compiler, read_cache(old, compiler), None, Some(Testing { runs, held, mode, json }))
   reject(built.diags, source)?
   if mode != RunTests {
     for j in built.judged {
-      if mode == ExplainTests || j.case.held == None {
-        let label = selection_name(source, j.case.item)
-        if mode == ListAffected {
-          Console.print(label)
-        } else if j.case.held != None {
-          Console.print("reuse ${label}: matching pass")
+      let reuse = j.case.held != None
+      if mode != ListAffected || !reuse {
+        let label = selection_name(source, j.case.item, json, false)
+        if mode == ListTests || !json && mode == ListAffected {
+          Console.print(if json { "{\"event\":\"case\",${label}}" } else { label })
         } else {
-          let reason = if slot == "" { "cache disabled" } else if before.byte_count() == 0 { "no previous results" } else { "no matching pass" }
-          Console.print("run   ${label}: ${reason}")
-          for i in j.edits { Console.print("      edited: ${selection_name(source, items[i])}") }
+          let reason = if reuse { "matching_pass" } else if slot == "" { "cache_disabled" }
+            else if before.byte_count() == 0 { "no_previous_results" } else if j.edits != [] { "dependency_changed" }
+            else { "no_matching_pass" }
+          if json {
+            let edits = for i in j.edits with out = [] { out.push("{${selection_name(source, items[i], true, true)}}") }
+            let action = if reuse { "reuse" } else { "run" }
+            let decision = "\"selection\":\"${action}\",\"reason\":\"${reason}\""
+            Console.print("{\"event\":\"selection\",${label},${decision},\"changed_dependencies\":[${edits.join(",")}]}")
+          } else {
+            let prefix = if reuse { "reuse" } else { "run  " }
+            Console.print("${prefix} ${label}: ${reason.split("_").join(" ")}")
+            for i in j.edits { Console.print("      edited: ${selection_name(source, items[i], false, true)}") }
+          }
         }
       }
     }
   }
-  if mode == ListAffected {
+  if listing(mode) {
     0
   } else {
     let folder = Process.temp_dir()

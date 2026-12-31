@@ -2921,10 +2921,16 @@ fn rt_live_next_edit(seen: Int) -> Int {
 // case, 7 how many of its inputs exist, 8 and 9 the numbers and texts of its code, 10 and 11 how many of both the input already
 // has, 12 the tape, 13 how many tries shrinking has left, 14 the stack limit, 15 the address of `rt_attempt`, 16.. and 48..
 // numbers and texts in the input, 80.. the inputs. Using those again makes lookups hit and duplicates appear.
+// Word 144 holds the comparison fields of the last JSON failure, empty for any other trap. 145 selects JSON.
+
+// In JSON mode the compiler puts each case's JSON fields in its name slot.
+fn rt_json_tests() -> Bool { rt_load(rt_load(rt_global(127)) + 1160) != 0 }
 
 fn rt_run_tests(tests: Int, attempt: Int) -> Int {
-  let s = rt_alloc(1160)
+  let s = rt_alloc(1176)
   for i in 0..145 { rt_store(s + i * 8, 0) }
+  rt_store(s + 1160, rt_load(tests + 8))
+  rt_store(s + 1168, rt_ptr(""))
   rt_store(rt_global(127), s)
   rt_store(s + 16, rt_ptr(""))
   rt_store(s + 24, rt_ptr(""))
@@ -2934,12 +2940,18 @@ fn rt_run_tests(tests: Int, attempt: Int) -> Int {
   let limit = 0 - rt_parse(runs, rt_c_size(runs, 0), 0)
   let n = rt_load(tests)
   if n == 0 {
-    host_Console_print(rt_ptr("nothing to test: write a `test`, or give a function a `requires` or `ensures`"))
+    host_Console_print(if rt_json_tests() { rt_ptr("{\"event\":\"summary\",\"passed\":0,\"failed\":0,\"error\":\"nothing_to_test\"}") }
+      else { rt_ptr("nothing to test: write a `test`, or give a function a `requires` or `ensures`") })
     1
   } else {
-    let failed = rt_run_cases(tests + 8, n, limit, rt_alloc(32792), rt_alloc(32792), 0, rt_ptr(""))
-    let passed = rt_say(rt_show_int(rt_ptr("\n"), n - failed), rt_ptr(" passed, "))
-    host_Console_print(rt_say(rt_show_int(passed, failed), rt_ptr(" failed")))
+    let failed = rt_run_cases(tests + 16, n, limit, rt_alloc(32792), rt_alloc(32792), 0, rt_ptr(""))
+    if rt_json_tests() {
+      let passed = rt_show_int(rt_ptr("{\"event\":\"summary\",\"passed\":"), n - failed)
+      host_Console_print(rt_say(rt_show_int(rt_say(passed, rt_ptr(",\"failed\":")), failed), rt_ptr("}")))
+    } else {
+      let passed = rt_say(rt_show_int(rt_ptr("\n"), n - failed), rt_ptr(" passed, "))
+      host_Console_print(rt_say(rt_show_int(passed, failed), rt_ptr(" failed")))
+    }
     if failed == 0 { 0 } else { 1 }
   }
 }
@@ -2975,7 +2987,7 @@ fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries:
     let out = rt_try(c, tape)
     if out == 1 {
       if rt_load(c + 24) > 0 { rt_shrink(c, tape, spare) }
-      rt_report(c)
+      rt_report(c, passed + 1)
       -1
     } else {
       let took = rt_most_steps(c) - rt_load(rt_global(126))
@@ -2983,19 +2995,27 @@ fn rt_search_case(c: Int, limit: Int, tape: Int, spare: Int, passed: Int, tries:
     }
   } else if passed == 0 {
     let all = rt_ptr("none of the inputs tried could be checked: they broke `requires`, returned a failure or ran too long")
-    rt_say_failed(c, if rt_load(c + 24) == 0 { rt_ptr("ran too long") } else { all }, rt_place(rt_load(c + 8)))
+    let message = if rt_load(c + 24) == 0 { rt_ptr("ran too long") } else { all }
+    let place = rt_place(rt_load(c + 8))
+    if rt_json_tests() { rt_json_failure(c, 0, message, place) } else { rt_say_failed(c, message, place) }
+    rt_rel(place)
     -1
   } else {
     rt_say_held(c, passed, limit)
   }
 }
 fn rt_say_held(c: Int, passed: Int, limit: Int) -> Int {
-  let named = rt_say(rt_ptr("ok    "), rt_load(c))
-  if rt_load(c + 24) == 0 {
-    host_Console_print(named)
+  if rt_json_tests() {
+    let line = rt_json_result(c, passed)
+    host_Console_print(rt_say(line, rt_ptr(",\"status\":\"passed\"}")))
   } else {
-    let held = rt_say(rt_show_int(rt_say(named, rt_ptr(": held for ")), passed), rt_ptr(" inputs"))
-    host_Console_print(if passed < limit { rt_say(held, rt_ptr(" (few inputs got that far)")) } else { held })
+    let named = rt_say(rt_ptr("ok    "), rt_load(c))
+    if rt_load(c + 24) == 0 {
+      host_Console_print(named)
+    } else {
+      let held = rt_say(rt_show_int(rt_say(named, rt_ptr(": held for ")), passed), rt_ptr(" inputs"))
+      host_Console_print(if passed < limit { rt_say(held, rt_ptr(" (few inputs got that far)")) } else { held })
+    }
   }
   passed
 }
@@ -3009,10 +3029,12 @@ fn rt_say_reason(message: Int, place: Int) {
   let start = rt_say(rt_ptr("  "), message)
   host_Console_print(rt_say(rt_say(start, rt_ptr("\n    at ")), place))
 }
-fn rt_report(c: Int) {
+fn rt_report(c: Int, inputs: Int) {
   let s = rt_load(rt_global(127))
   let n = rt_load(c + 24)
-  if n == 0 {
+  if rt_json_tests() {
+    rt_json_failure(c, inputs, rt_load(s + 16), rt_load(s + 24))
+  } else if n == 0 {
     rt_say_failed(c, rt_load(s + 16), rt_load(s + 24))
   } else {
     host_Console_print(rt_say(rt_ptr("FAIL  "), rt_load(c)))
@@ -3025,13 +3047,84 @@ fn rt_report(c: Int) {
   if rt_on("processes") {
     let tape = rt_tape()
     let start = rt_load(s + 1152)
-    if start < rt_load(tape + 8) {
-      let choices = for i in start..rt_load(tape + 8) with b = rt_ptr("  schedule draws: ") {
-        rt_show_int(rt_comma(b, i - start), rt_load(tape + 24 + 8 * i))
-      }
-      host_Console_print(choices)
+    if !rt_json_tests() && start < rt_load(tape + 8) {
+      host_Console_print(rt_schedule_draws(rt_ptr("  schedule draws: "), tape, start))
     }
   } else { () }
+}
+
+fn rt_schedule_draws(prefix: Int, tape: Int, start: Int) -> Int {
+  for i in start..rt_load(tape + 8) with b = prefix {
+    rt_show_int(rt_comma(b, i - start), rt_load(tape + 24 + 8 * i))
+  }
+}
+
+// Quote a borrowed string. Agua's display syntax (including its escape for a dollar sign) isn't JSON.
+fn rt_json_string(b: Int, text: Int) -> Int {
+  let at = rt_at_too(text)
+  rt_json_bytes(rt_say(b, rt_ptr("\"")), at, at + rt_size(text))
+}
+
+fn rt_json_bytes(b: Int, start: Int, end: Int) -> Int {
+  let ones = 72340172838076673
+  let at = rt_scan_words(start, end, 34 * ones, 92 * ones)
+  let out = rt_add(b, start, at - start)
+  if at == end {
+    rt_say(out, rt_ptr("\""))
+  } else {
+    let byte = rt_load_byte(at)
+    if byte < 32 {
+      let hex = rt_ptr("0123456789abcdef") + 32
+      let escaped = rt_add(rt_add(rt_say(out, rt_ptr("\\u00")), hex + byte / 16, 1), hex + byte % 16, 1)
+      rt_json_bytes(escaped, at + 1, end)
+    } else if byte < 128 {
+      rt_json_bytes(rt_add(if byte == 127 { out } else { rt_say(out, rt_ptr("\\")) }, at, 1), at + 1, end)
+    } else {
+      // A trap can report arbitrary bytes, even the invalid input that caused it.
+      let width = if byte < 224 { 2 } else if byte < 240 { 3 } else { 4 }
+      let second = if at + 1 < end { rt_load_byte(at + 1) } else { 0 }
+      let valid = byte >= 194 && byte <= 244 && at + width <= end && rt_char_size(at, width, 1) == width
+        && (byte != 224 || second >= 160) && (byte != 237 || second < 160)
+        && (byte != 240 || second >= 144) && (byte != 244 || second < 144)
+      if valid { rt_json_bytes(rt_add(out, at, width), at + width, end) }
+      else { rt_json_bytes(rt_say(out, rt_ptr("�")), at + 1, end) }
+    }
+  }
+}
+
+fn rt_json_value(b: Int, value: Int, t: Int) -> Int {
+  let text = rt_show(rt_ptr(""), value, t)
+  let out = rt_json_string(b, text)
+  rt_rel(text)
+  out
+}
+
+fn rt_json_result(c: Int, inputs: Int) -> Int {
+  let name = rt_say(rt_ptr("{\"event\":\"result\","), rt_load(c))
+  let cached = rt_say(name, if rt_load(c + 40) == 0 { rt_ptr(",\"cached\":true") } else { rt_ptr(",\"cached\":false") })
+  rt_show_int(rt_say(cached, rt_ptr(",\"inputs\":")), inputs)
+}
+
+fn rt_json_failure(c: Int, inputs: Int, message: Int, place: Int) {
+  let s = rt_load(rt_global(127))
+  let line = rt_say(rt_json_result(c, inputs), rt_ptr(",\"status\":\"failed\",\"failure\":{\"message\":"))
+  let reason = rt_json_string(rt_say(rt_json_string(line, message), rt_ptr(",\"at\":")), place)
+  // No checked input means no counterexample. The last trap may belong to another case.
+  let failure = if inputs == 0 { reason } else { rt_say(reason, rt_load(s + 1168)) }
+  let shown = if inputs == 0 || rt_load(c + 24) == 0 { failure } else {
+    let args = for i in 0..rt_load(c + 24) with b = rt_say(failure, rt_ptr(",\"counterexample\":[")) {
+      rt_json_value(rt_comma(b, i), rt_load(s + 640 + i * 8), rt_load(c + 48 + i * 8))
+    }
+    rt_say(args, rt_ptr("]"))
+  }
+  let report = if rt_on("processes") {
+    let tape = rt_tape()
+    let start = rt_load(s + 1152)
+    if inputs > 0 && start < rt_load(tape + 8) {
+      rt_say(rt_schedule_draws(rt_say(shown, rt_ptr(",\"schedule\":[")), tape, start), rt_ptr("]"))
+    } else { shown }
+  } else { shown }
+  host_Console_print(rt_say(report, rt_ptr("}}")))
 }
 
 // Runs a case on the input that a tape describes: 0 when it passed, 1 when it failed and 2 when there was nothing to check.
@@ -3094,9 +3187,27 @@ fn rt_test_too_long() { rt_leave_test(2) }
 // This one takes the place of `rt_stop`.
 fn rt_test_stop(message: Int, at: Int) {
   if rt_on("processes") { rt_process_trap(message, at) } else { () }
+  rt_test_failure(message, at, rt_ptr(""))
+}
+fn rt_test_unequal(a: Int, b: Int, t: Int, message: Int, at: Int, op: Int) {
+  if rt_json_tests() {
+    let place = rt_place(at)
+    if rt_on("processes") { rt_process_trap(message, place) } else { () }
+    let equal = op == rt_ptr("==")
+    let operator = rt_json_string(rt_ptr(",\"operator\":"), op)
+    let left = rt_json_value(rt_say(operator, if equal { rt_ptr(",\"actual\":") } else { rt_ptr(",\"left\":") }), a, t)
+    let fields = rt_json_value(rt_say(left, if equal { rt_ptr(",\"expected\":") } else { rt_ptr(",\"right\":") }), b, t)
+    rt_test_failure(message, place, fields)
+  } else {
+    rt_unequal(a, b, t, message, at)
+  }
+}
+fn rt_test_failure(message: Int, at: Int, fields: Int) {
   let s = rt_load(rt_global(127))
   rt_rel(rt_load(s + 16))
   rt_rel(rt_load(s + 24))
+  rt_rel(rt_load(s + 1168))
+  rt_store(s + 1168, fields)
   rt_store(s + 16, message)
   rt_store(s + 24, at)
   rt_leave_test(1)

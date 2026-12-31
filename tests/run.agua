@@ -104,7 +104,10 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
   let said = failing.status == 1 && has_text(failing.output, "this failed with \"no\"")
   let processes = Files.read("tests/processes.agua")?
   let race = program(under, "test", processes.split("let seen = Audit.entries()").join("let seen = Audit.entries(); assert seen[0] == \"c\""))?
-  let shrunk = race.status == 1 && has_text(race.output, "counterexample: (\"\")") && has_text(race.output, "schedule draws: 0")
+  let scheduled = race.status == 1 && has_text(race.output, "counterexample: (\"\")") && has_text(race.output, "schedule draws: 0")
+  let trace = agua(under, ["test", "${under.folder}/program.agua", "--json"])?
+  let replay = trace.status == 1 && has_text(trace.output, "\"schedule\":[0") && has_text(trace.output, "\"expected\":")
+    && !has_text(trace.output, "schedule draws:")
   let file = "${under.folder}/selection.agua"
   let text = [
     "fn leaf() -> Int { 1 }",
@@ -121,6 +124,12 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
   let more = agua(under, ["test", file, "--affected", "--runs", "4"])?
   Files.write(file, text.split("{ 1 }").join("{ 2 }"))?
   let preview = agua(under, affected)?
+  let json = run.push("--json")
+  let inventory = agua(under, json.push("--list"))?
+  let changes = agua(under, json.push("--affected"))?
+  let listed = inventory.status == 0 && inventory.output.trim().split("\n").len() == 2
+    && has_text(inventory.output, "\"kind\":\"contract\"") && has_text(inventory.output, "\"name\":\"through middle\"")
+    && changes.status == 0 && changes.output.trim().split("\n").len() == 1 && has_text(changes.output, "\"name\":\"leaf\"")
   let explain = agua(under, run.push("--explain"))?
   let again = agua(under, affected)?
   let selected = first.status == 0 && moved.status == 0 && moved.output == "" && more.status == 0 && has_text(more.output, "positive")
@@ -128,12 +137,25 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
     && again.status == 0 && again.output == preview.output
   let explained = explain.status == 1 && has_text(explain.output, "reuse positive") && has_text(explain.output, "edited: leaf")
     && has_text(explain.output, "FAIL  through middle")
+  let events = agua(under, json.push("--explain"))?
+  let reported = events.status == 1 && events.output.trim().split("\n").len() == 5
+    && has_text(events.output, "\"selection\":\"reuse\"") && has_text(events.output, "\"cached\":true")
+    && has_text(events.output, "\"actual\":\"2\"") && has_text(events.output, "\"expected\":\"1\"")
+    && has_text(events.output, "\"failed\":1")
+  Files.write(file, "test \"line\\nbreak\" (x: Int) { assert x != x }\ntest \"bytes\" { trap(empty_bytes().push_bytes(255, 1).copy_text(0, 1)) }")?
+  let shrunk = agua(under, json)?
+  let escaped = shrunk.status == 1 && shrunk.output.trim().split("\n").len() == 3
+    && has_text(shrunk.output, "\"counterexample\":[\"0\"]") && has_text(shrunk.output, "\"message\":\"�\"")
   missed + verdict("a contract nothing could check does not pass", ok, vacuous)
-    + verdict("the search shrinks process schedules with their inputs", shrunk, race)
+    + verdict("the search shrinks process schedules with their inputs", scheduled, race)
+    + verdict("JSON keeps the schedule with the failed comparison", replay, trace)
     + verdict("a test that does not end is stopped, and the next one runs", ended, endless)
     + verdict("a test reports a failure that it passes on", said, failing)
     + verdict("preview selects transitive changes and keeps failures selected", selected, preview)
     + verdict("explain runs the affected test and names the edited dependency", explained, explain)
+    + verdict("JSON lists all cases and previews only the edited dependency's test", listed, changes)
+    + verdict("JSON reports cached passes and comparison operands", reported, events)
+    + verdict("JSON keeps a minimized counterexample and invalid bytes on separate lines", escaped, shrunk)
 }
 
 // A function or test, and what `agua prove` must say about it: "proved", "can stop" when it is proved but a check in it can

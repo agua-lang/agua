@@ -532,6 +532,31 @@ If declarations changed, Agua can still select cases without knowing which sourc
 Both flags use the [same cache](design.md#how-results-are-cached) as an ordinary run, not a Git diff. Use the same
 `--runs N` for the preview and the run. Without cached passes, Agua selects everything. Failures always run again.
 
+### JSON Lines for test tools
+
+Add `--json` to write one JSON object per line on stdout. Read `event` to tell the records apart. Each case has a
+`kind` (`test` or `contract`), `name` and `source` with `path`, `line` and `column` starting at one.
+
+| Command | Events in order |
+|---|---|
+| `agua test examples/bank.agua --list --json` | One `case` per test or contract, including cached passes. No execution. |
+| `agua test examples/bank.agua --affected --json` | One `selection` per case that would run. No execution. |
+| `agua test examples/bank.agua --explain --json` | A `selection` for every case, then the normal JSON results. |
+| `agua test examples/bank.agua --json` | One `result` per case, then a `summary` with `passed` and `failed` counts. |
+
+`selection` is `run` or `reuse`. The `reason` is `cache_disabled`, `no_previous_results`, `no_matching_pass`,
+`dependency_changed` or `matching_pass`. `changed_dependencies` lists reachable edits when Agua can identify them.
+
+A `result` gives `status` (`passed` or `failed`), `cached` and `inputs`. The count includes the failing input, excludes
+shrinking attempts and comes from the original run for a cached pass. A `failure` gives `message` and `at`, plus a
+`counterexample` array for a minimized input. Comparison assertions include `operator`. For `==`, `actual` is the left
+operand and `expected` the right. Other comparisons use `left` and `right`. Operands and arguments are strings in
+Agua's display format, so even large integers keep their digits. Invalid UTF-8 is replaced with `�`.
+
+An empty listing prints nothing. Running an empty suite returns 1 with `error: "nothing_to_test"` in the summary.
+Test failures return 1. Usage and compilation errors return 2 with diagnostics on stderr. A missing summary on a run
+means the run did not finish normally.
+
 ## Servers
 
 A server is a program with `respond` instead of `main`. It is a function like any other, so tests call it and

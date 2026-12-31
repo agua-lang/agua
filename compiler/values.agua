@@ -1726,7 +1726,12 @@ fn check_assert(cond: TExpr, at: Span) needs Gen, Machine {
       Machine.address(2, TypeKey(t), 0)
       load_text(3, text)
       put_place(4, place_of(at))
-      Machine.call_piece(raw("rt_unequal"))
+      if Gen.whole().cases != None {
+        load_text(5, op)
+        Machine.call_piece(raw("rt_test_unequal"))
+      } else {
+        Machine.call_piece(raw("rt_unequal"))
+      }
       Machine.place_label(fine)
       done_looking([x, y])
       Gen.set_depth(depth)
