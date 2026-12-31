@@ -1354,7 +1354,9 @@ fn in_sig(sig: Sig, out: Map<Str, Bool>) -> Map<Str, Bool> {
 // The names in an item. Those in the operations of a layer do not matter, since the prover does not follow them.
 fn named_by(item: Item, whole: Program) -> List<Str> {
   let names = match item {
-    FuncItem(f) => {
+    FuncItem(f) => if f.body == None {
+      in_sig(must(whole.sigs.lookup(f.name)), map())
+    } else {
       let typed = must(whole.funcs.lookup(f.name))
       for e in typed.pre ++ typed.post ++ [typed.body] with out = in_sig(typed.sig, map()) { in_code(e, typed.vars, out) }
     }
