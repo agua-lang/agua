@@ -224,6 +224,7 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     Mistake { code: "unused_need", text: "fn a() needs Clock { }" },
     Mistake { code: "unused_need", text: "service S { fn go() } layer Fake for S needs Clock { fn go() {} }" },
     Mistake { code: "missing_provider", text: "service S { fn go() } layer Fake for S needs Clock { fn go() { Clock.pause(1) } } test \"t\" { provide Fake { S.go() } }" },
+    Mistake { code: "invalid_layer", text: "service A { fn a() } service B { fn b() } layer X for A needs B { fn a() { B.b() } } layer Y for B { fn b() {} } test \"t\" { provide Y { provide process X capacity 1 { A.a() } } }" },
     Mistake { code: "invalid_layer", text: "service A { fn a() } service B { fn b() } layer X for A needs B { fn a() { B.b() } } layer Y for B needs A { fn b() { A.a() } }" },
     Mistake { code: "missing_provider", text: "test \"t\" { Console.print(\"\") }" },
     Mistake { code: "missing_provider", text: "service Db { fn q() }\nfn main() needs Db { Db.q() }" },

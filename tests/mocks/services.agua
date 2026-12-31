@@ -1,28 +1,44 @@
 service Directory { fn find(key: Str) -> Str fails Str }
 
-layer Fake(plan: mock::Script<Str, Option<Str>>) for Directory needs mock::History {
+layer Fake(steps: List<mock::Step<Str, Option<Str>>>, used: Int) for Directory needs mock::History {
   fn find(key: Str) -> Str fails Str {
     mock::History.record("find")
-    let turn = mock::take(plan, key)
-    become plan = turn.rest
-    match turn.reply { Some(value) => value, None => fail key }
+    let reply = mock::reply(steps, used, key)
+    become used = used + 1
+    match reply { Some(value) => value, None => fail key }
   }
 }
 
 test "a failed call consumes one step before the pause and retry" (key: Str) {
-  let plan = mock::script([mock::Step { call: key, reply: Some("first") },
-    mock::Step { call: "absent", reply: None }, mock::Step { call: key, reply: Some("last") }])
+  let steps = [mock::Step { call: key, reply: Some("first") },
+    mock::Step { call: "absent", reply: None }, mock::Step { call: key, reply: Some("last") }]
   provide mock::Recorder([]) {
-    provide Fake(plan) {
+    provide Fake(steps, 0) {
       provide mock::PauseLog {
         assert Directory.find(key)? == "first"
         assert (Directory.find("absent") catch { e => e }) == "absent"
         Clock.pause(17)
         assert Directory.find(key)? == "last"
-        mock::verify(Fake.plan)
+        mock::verify(steps, Fake.used)
       }
     }
     assert mock::Recorder.events == ["find", "find", "pause 17", "find"]
+  }
+}
+
+test "nested fakes replay the same steps independently" {
+  let steps = [mock::Step { call: "k", reply: Some("first") }, mock::Step { call: "k", reply: Some("last") }]
+  provide mock::Recorder([]) {
+    provide Fake(steps, 0) {
+      assert Directory.find("k")? == "first"
+      provide Fake(steps, 0) {
+        assert Directory.find("k")? == "first"
+        assert Directory.find("k")? == "last"
+        mock::verify(steps, Fake.used)
+      }
+      assert Directory.find("k")? == "last"
+      mock::verify(steps, Fake.used)
+    }
   }
 }
 
@@ -44,5 +60,27 @@ test "inner pauses leave the outer clock alone" {
     assert Clock.now_ms() == 103
     assert Clock.monotonic_ms() == 10
     assert mock::ManualClock.pauses == [3]
+  }
+}
+
+service Progress { fn wait() fn report() }
+layer Tracked for Progress needs Console, Clock {
+  fn wait() { Clock.pause(7) }
+  fn report() { Console.print("done") }
+}
+
+test "each operation keeps the providers captured by its layer" {
+  provide mock::Capture([], 0, []) {
+    provide mock::ManualClock(0, 0, []) {
+      provide Tracked {
+        provide mock::ManualClock(9, 9, []) {
+          Progress.wait()
+          Progress.report()
+          assert Clock.now_ms() == 9
+        }
+      }
+      assert Clock.now_ms() == 7
+    }
+    assert mock::Capture.events == [mock::Out("done")]
   }
 }

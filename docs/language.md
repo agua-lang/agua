@@ -545,22 +545,23 @@ test "reading a blank line is different from reaching EOF" {
 order. `provide mock::ManualClock(100, 7, [])` starts wall time at 100 ms and monotonic time at 7 ms. Each
 nonnegative pause advances both without sleeping and appends its duration to `mock::ManualClock.pauses`.
 
-For a fixed reply, a small layer that records calls is often enough. For a sequence of replies, turn a list of
-`mock::Step` values into a `mock::Script` with `mock::script(steps)`. Check the arguments with `mock::take`.
-Save `turn.rest` before returning or failing. Wrong and extra calls stop the test immediately. Call `mock::verify`
-to catch missing calls. Agua does not run this check automatically.
+For a fixed reply, a small layer that records calls is often enough. For a sequence of replies, give the layer a
+list of `mock::Step` values and a count starting at zero. `mock::reply(steps, used, call)` checks the call and
+returns its reply. Advance `used` once before returning or failing. Only the count changes, so nested fakes can
+replay the same list independently. Wrong and extra calls stop the test immediately. Call `mock::verify` to
+catch missing calls. Agua does not run this check automatically.
 
 To check ordering across services, give the layers one `mock::Recorder`. Separate lists cannot tell you whether
 a pause came before or after the next call. `mock::PauseLog` records pauses as `"pause N"` and rejects time reads.
 
 ```rust
 service Queue { fn poll(id: Int) -> Bool }
-layer Fake(plan: mock::Script<Int, Bool>) for Queue needs mock::History {
+layer Fake(steps: List<mock::Step<Int, Bool>>, used: Int) for Queue needs mock::History {
   fn poll(id: Int) -> Bool {
     mock::History.record("poll")
-    let turn = mock::take(plan, id)
-    become plan = turn.rest
-    turn.reply
+    let reply = mock::reply(steps, used, id)
+    become used = used + 1
+    reply
   }
 }
 
@@ -568,10 +569,10 @@ test "wait between polls" {
   let steps = [mock::Step { call: 4, reply: false }, mock::Step { call: 4, reply: true }]
   provide mock::Recorder([]) {
     provide mock::PauseLog {
-      provide Fake(mock::script(steps)) {
+      provide Fake(steps, 0) {
         if !Queue.poll(4) { Clock.pause(5) }
         assert Queue.poll(4)
-        mock::verify(Fake.plan)
+        mock::verify(Fake.steps, Fake.used)
       }
     }
     assert mock::Recorder.events == ["poll", "pause 5", "poll"]
