@@ -121,7 +121,7 @@ service Machine {
   fn enter_program(globals: Int, limit: Int)
   // A nonreturning worker gets its own zeroed globals as the first argument.
   fn enter_worker(cloned: Bool, windows: Bool)
-  // Before the frame: compares an argument with a number that takes less than 13 bits, and returns.
+  // Compares an argument register with a number that takes less than 13 bits.
   fn compare_argument(reg: Int, n: Int)
   fn return_early()
   // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
@@ -174,6 +174,7 @@ service Machine {
   fn negate(overflow: Option<Int>)
   // Register 0 by 1.
   fn divide(remainder: Bool)
+  fn floating(name: Str)
   fn shift(left: Bool)
   fn shift_by(left: Bool, n: Int)
   fn rotate_left(n: Int)
@@ -548,6 +549,21 @@ layer X64(
     // cqo; idiv rcx; mov rax, rdx
     become code = code.push_bytes(39240, 2).push_bytes(16381768, 3)
     if remainder { become code = x_regs(code, 139, 1, 0, 2) }
+  }
+  fn floating(name: Str) {
+    // Keep binary64 in the ordinary word ABI. Only the operation uses xmm0/1.
+    // cvtsi2sd preserves the upper lane. Clear it to break a dependency
+    // on the previous iteration's result.
+    if name == "to_float" { become code = code.push_bytes(3236892518, 4).push_bytes(825339365618, 5) } else {
+      become code = code.push_bytes(826480216166, 5)
+      if name == "fp_trunc" { become code = code.push_bytes(825372920050, 5) }
+      else if name == "fp_sqrt" { become code = code.push_bytes(3226537970, 4) }
+      else {
+        let op = match name { "fp_add" => 88, "fp_sub" => 92, "fp_mul" => 89, _ => 94 }
+        become code = code.push_bytes(865134921830, 5).push_bytes(4082, 2).push_bytes(op, 1).push_bytes(193, 1)
+      }
+    }
+    if name != "fp_trunc" { become code = code.push_bytes(826748651622, 5) }
   }
   fn sum_text() {
     // Zero xmm0 and the running sum xmm1. Skip empty ranges and split off inline texts.
@@ -1256,6 +1272,19 @@ layer Arm64(
       // sum: fmov d0,x0; uaddlv h0,v0.8b; umov w1,v0.h[0]; add x16,x16,x1; done: mov x0,x16
       2657550336, 774912000, 235027457, 2332099088, 2853176288,
     ] with out = code { a_word(out, word) }
+  }
+  fn floating(name: Str) {
+    // fmov d0,x0; fmov d1,x1; operation; fmov x0,d0
+    if name == "to_float" { become code = a_word(code, 2657222656) } else {
+      become code = a_word(code, 2657550336)
+      if name == "fp_trunc" { become code = a_word(code, 2658664448) }
+      else if name == "fp_sqrt" { become code = a_word(code, 509722624) }
+      else {
+        let op = match name { "fp_add" => 509683712, "fp_sub" => 509687808, "fp_mul" => 509675520, _ => 509679616 }
+        become code = a_word(a_word(code, 2657550369), op)
+      }
+    }
+    if name != "fp_trunc" { become code = a_word(code, 2657484800) }
   }
   fn shift(left: Bool) { become code = a_regs(code, if left { 2596282368 } else { 2596283392 }, 0, 0, 1) }
   fn shift_by(left: Bool, n: Int) {

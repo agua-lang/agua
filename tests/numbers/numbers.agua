@@ -1,0 +1,122 @@
+// Exercise the word ABI, including nested values, through all backends.
+fn main() needs Console {
+  let root = math::sqrt(2.0) catch { _ => trap("sqrt") }
+  let x = decimal::parse("-2.30e+4") catch { _ => trap("parse") }
+  let y = decimal::round(x, 2, decimal::Exact) catch { _ => trap("round") }
+  Console.print("${[root, 0.1 + 0.2, 5e-324, 1.7976931348623157e308, to_float(-3) / 4.0]} ${decimal::format(y)}")
+  Console.print("${map().put(-0.0, 3).lookup(0.0)} ${-3.25 < -2.0} ${-1.5 * 3.0}")
+}
+
+// Go go1.24.0 src/math/all_test.go, vf and each corresponding result
+// vector (LICENSE-Go.txt). Both signs of zero become zero in Agua.
+test "Go math vectors" {
+  let rows = (embed "go.txt").trim().split("\n")
+  assert rows.len() == 10
+  for row in rows {
+    let v = for s in row.split(" ") with out = [] { out.push(math::parse(s)?) }
+    let x = v[0]
+    assert math::abs(math::sin(x)? - v[1]) <= 4e-16 * math::abs(v[1])
+    assert math::abs(math::cos(x)? - v[2]) <= 4e-16 * math::abs(v[2])
+    assert math::abs(math::exp(x)? - v[3]) <= 4e-16 * v[3]
+    assert math::log(math::abs(x))? == v[4]
+    assert math::sqrt(math::abs(x))? == v[5]
+    assert math::floor(x) == v[6] && math::ceil(x) == v[7]
+    assert to_float(math::trunc(x)?) == v[8] && math::round(x) == v[9]
+  }
+}
+
+// shopspring/decimal v1.4.0 decimal_test.go (LICENSE-decimal.txt).
+// TestDecimal_{Add,Sub,Mul} tables and BankRoundAndStringFixed for
+// nonnegative places. Two products need 19 digits and must fail here.
+test "shopspring decimal vectors" {
+  let rows = (embed "decimal.txt").trim().split("\n")
+  assert rows.len() == 43
+  for row in rows {
+    let p = row.split(" ")
+    let a = decimal::parse(p[1])?
+    let b = decimal::parse(p[2])?
+    if p[0] == "Mul" && p[3].size() >= 19 {
+      assert (decimal::multiply(a, b) catch { decimal::OutOfRange => a, _ => b }) == a
+    } else {
+      let expected = decimal::parse(p[3])?
+      let got = match p[0] {
+        "Add" => decimal::add(a, b)?
+        "Sub" => decimal::subtract(a, b)?
+        "Mul" => decimal::multiply(a, b)?
+        "Round" => {
+          let places = b.coefficient
+          let neg = decimal::parse("-${p[1]}")?
+          assert decimal::round(neg, places, decimal::HalfEven)? == decimal::parse("-${p[3]}")?
+          decimal::round(a, places, decimal::HalfEven)?
+        }
+        _ => trap("unknown decimal case")
+      }
+      assert got == expected && decimal::format(got) == p[3]
+    }
+  }
+}
+
+test "binary64 boundaries, ties, signs and domain errors" {
+  assert float_bits(5e-324) == 1 && float_bits(2.2250738585072014e-308) == 4503599627370496
+  assert float_bits(1.7976931348623157e308) == 9218868437227405311
+  assert 9007199254740993.0 == to_float(9007199254740992) && 9007199254740995.0 == to_float(9007199254740996)
+  assert 0.1 + 0.2 != 0.3 && 1.0 / 2.0 == 0.5
+  assert map().put(-5e-324 / 2.0, 17).lookup(0.0) == Some(17)
+  assert -2.5 < -2.0 && math::round(-2.5) == -3.0 && math::round(0.49999999999999994) == 0.0
+  assert math::pow(-2.0, -3)? == -0.125 && math::pow(1.0, -9223372036854775807 - 1)? == 1.0
+  assert (math::sqrt(-1.0) catch { math::Domain => 1.0, _ => 2.0 }) == 1.0
+  assert (math::log(0.0) catch { math::Domain => 1.0, _ => 2.0 }) == 1.0
+  assert (math::trunc(9223372036854775808.0) catch { math::OutOfRange => 3, _ => 4 }) == 3
+  assert math::trunc(-9223372036854775808.0)? == -9223372036854775807 - 1
+  assert math::log(5e-324)? == -744.4400719213812 && math::exp(-745.0)? == 5e-324
+  for s in ["NaN", "Inf", "1e309", "1e-", "1.2.3", "1.0💧"] {
+    assert (math::parse(s) catch { _ => 7.0 }) == 7.0
+  }
+}
+
+test "decimal division rounds once, only when requested" {
+  let one = decimal::parse("1.000")?
+  let three = decimal::parse("3")?
+  assert decimal::add(decimal::parse("0.1")?, decimal::parse("0.2")?)? == decimal::parse("0.3")?
+  assert decimal::divide(one, three, 18, decimal::HalfEven)? == decimal::parse("0.333333333333333333")?
+  assert decimal::divide(one, decimal::parse("0.08")?, 0, decimal::HalfEven)? == decimal::parse("12")?
+  assert decimal::divide(decimal::parse("-0.07501")?, three, 2, decimal::HalfEven)? == decimal::parse("-0.03")?
+  assert decimal::divide(decimal::parse("-0.07501")?, three, 2, decimal::TowardZero)? == decimal::parse("-0.02")?
+  assert decimal::multiply(decimal::parse("400000000000000000")?, decimal::parse("0.25")?)? == decimal::parse("1e17")?
+  assert (decimal::divide(one, three, 3, decimal::Exact) catch { decimal::Inexact => one, _ => three }) == one
+  assert (decimal::divide(one, decimal::parse("0")?, 3, decimal::Exact) catch { decimal::DivisionByZero => one, _ => three }) == one
+  assert decimal::parse("-0.10E+02")? == decimal::make(-10, 0)?
+}
+
+test "JSON keeps the source even when conversion rounds or fails" {
+  for s in ["-0", "-0.10E+02", "9007199254740993", "1e309"] {
+    let value = json::value(json::parse(s)?)
+    assert value == json::Number(s)
+    match value {
+      json::Number(digits) => {
+        if s == "9007199254740993" {
+          assert decimal::format(decimal::parse(digits)?) == s
+          assert math::parse(digits)? == to_float(9007199254740992)
+        } else if s == "1e309" {
+          assert (math::parse(digits) catch { _ => 7.0 }) == 7.0
+        }
+      }
+      _ => trap("expected number")
+    }
+    assert json::write(value)? == s
+  }
+}
+
+test "decimal text preserves value" (n: Int, scale: Int) {
+  let x = decimal::make(n % 1000000000000000000, bit_and(scale, 31) % 19)?
+  assert decimal::parse(decimal::format(x))? == x
+}
+
+test "printed floats recover their bits" (x: Float) {
+  assert float_bits(math::parse("${x}")?) == float_bits(x)
+}
+
+test "external numbers never trap" (s: Str) {
+  let _ = decimal::parse(s) catch { _ => decimal::make(0, 0)? }
+  let _ = math::parse(s) catch { _ => 0.0 }
+}

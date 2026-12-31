@@ -502,7 +502,12 @@ fn rt_digits(at: Int, n: Int) {
 
 fn rt_show(b: Int, v: Int, t: Int) -> Int {
   let kind = rt_load(t)
-  if kind == 0 {
+  if kind == -1 {
+    let text = rt_call_at(rt_load(t + 8), v)
+    let result = rt_say(b, text)
+    rt_rel(text)
+    result
+  } else if kind == 0 {
     rt_show_int(b, v)
   } else if kind == 1 {
     rt_say(b, if v != 0 { rt_ptr("true") } else { rt_ptr("false") })
@@ -2960,6 +2965,10 @@ fn rt_make_entries(m: Int, t: Int, left: Int, depth: Int) -> Int {
 fn rt_make(t: Int, depth: Int) -> Int {
   if depth > 40 { rt_leave_test(2) }
   match rt_load(t) {
+    -1 => {
+      let bits = rt_draw(9218868437227405312)
+      if bits != 0 && rt_draw(2) == 1 { bit_or(bits, rt_shl(1, 63)) } else { bits }
+    }
     0 => rt_make_int()
     1 => rt_draw(2)
     2 => 0

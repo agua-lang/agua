@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/numbers", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -128,6 +128,7 @@ fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
     Claim { answer: "can stop", text: "fn f(a: Int, b: Int) -> Int ensures b != 0 { a / b }" },
     Claim { answer: "can stop", text: "fn f(xs: List<Int>) -> Int ensures xs != [] { xs[0] }" },
     // None of these are true.
+    Claim { answer: "not proved", text: "fn f() -> Float ensures result == 0.3 { 0.1 + 0.2 }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result > n { if n == 4242 { n } else { n + 1 } }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { n % 5 }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { bit_and(n, -2) }" },
@@ -157,6 +158,9 @@ struct Mistake { code: Str, text: Str }
 
 fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
+    Mistake { code: "type_mismatch", text: "fn f(x: Float) -> Float { x + 1 }" },
+    Mistake { code: "invalid_number", text: "fn f() -> Float { 1e309 }" },
+    Mistake { code: "unknown_name", text: "fn f() -> Float { fp_value(9218868437227405312) }" },
     Mistake { code: "missing_need", text: "fn a() needs Console { Console.print(\"\") }\nfn b() { a() }" },
     Mistake { code: "unused_need", text: "fn a() needs Clock { }" },
     Mistake { code: "missing_provider", text: "test \"t\" { Console.print(\"\") }" },
@@ -205,6 +209,10 @@ struct Trap { body: Str, message: Str }
 
 fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
+    Trap { body: "let n = 1.0 / -0.0", message: "division by zero\n  at " },
+    Trap { body: "let n = 0.0 / 0.0", message: "division by zero\n  at " },
+    Trap { body: "let n = 1.0 / 5e-324", message: "Float overflow\n  at " },
+    Trap { body: "let n = 1e308 * 2.0", message: "Float overflow\n  at " },
     Trap { body: "let n = 9223372036854775807; let m = n + 1", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = next(9223372036854775807).or(0)", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = 9223372036854775807; let one = bit_and(n, 1); let m = n + one + -1", message: "integer overflow in `+`\n  at " },
@@ -252,7 +260,7 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   Files.write(source, "fn main() {}")?
   let overwrite = agua(under, ["build", path, "-o", path])?
   let refused = optimize + verdict("build leaves the source alone", overwrite.status == 2 && Files.read(source)? == "fn main() {}", overwrite)
-  for path in ["tests/runtime.agua", "tests/random.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
+  for path in ["tests/runtime.agua", "tests/numbers", "tests/random.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
     let exe = "${under.folder}/program.exe"
     let native = agua(under, ["build", path, "-o", exe])?
     let reference = "cross/${path.split("/")[1]}.txt"
@@ -324,7 +332,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let node = Under { ..under, agua: "node" }
   let wrong = "fn main() needs Console { let big = 9223372036854775807; Console.print(\"\${big - 1}\"); Console.print(\"\${big * 2}\") }"
   Files.write("${under.folder}/wrong.agua", wrong)?
-  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/random.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
+  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/numbers", "tests/random.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
   let failed = for path in paths with failed = 0 {
     let exe = "${under.folder}/program"
     let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?

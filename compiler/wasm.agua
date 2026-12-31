@@ -175,7 +175,7 @@ layer Wasm(
   fn enter_program(_globals: Int, _limit: Int) {}
   fn enter_worker(_cloned: Bool, _windows: Bool) { trap("WebAssembly has no native threads") }
   // The host notices when the stack is used up.
-  fn compare_argument(_reg: Int, _n: Int) { trap("WebAssembly returns only at the end") }
+  fn compare_argument(reg: Int, n: Int) { become compared = Some(Compared { left: reg, right: Num(n) }) }
   fn return_early() { trap("WebAssembly returns only at the end") }
   fn open_frame(_overflow: Option<Key>, provides: Bool) { become framed = provides }
   fn count_step(_stop: Key) { trap("WebAssembly cannot search for counterexamples yet") }
@@ -297,6 +297,16 @@ layer Wasm(
   }
   fn double_plus(n: Int) { become code = w_set(w_op(w_number(w_op(w_get(w_get(code, 0), 0), 124), n), 124), 0) }
   fn divide(remainder: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if remainder { 129 } else { 127 }), 0) }
+  fn floating(name: Str) {
+    let a = w_op(w_get(code, 0), if name == "to_float" { 185 } else { 191 })
+    let result = match name {
+      "to_float" => a
+      "fp_trunc" => w_op(a, 176)
+      "fp_sqrt" => w_op(a, 159)
+      _ => w_op(w_op(w_get(a, 1), 191), match name { "fp_add" => 160, "fp_sub" => 161, "fp_mul" => 162, _ => 163 })
+    }
+    become code = w_set(if name == "fp_trunc" { result } else { w_op(result, 189) }, 0)
+  }
   fn shift(left: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if left { 134 } else { 136 }), 0) }
   fn sum_text() { trap("WebAssembly uses the ordinary byte loop") }
   fn shift_by(left: Bool, n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), if left { 134 } else { 136 }), 0) }

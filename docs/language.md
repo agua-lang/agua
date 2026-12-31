@@ -9,6 +9,8 @@ ends a statement, and `;` does too.
 | Type | Example |
 |---|---|
 | `Int` | `42`, `1_000`, `-7` (64 bits; overflow stops the program) |
+| `Float` | `0.25`, `-2.3e+4`, `5e-324` (finite binary64) |
+| `decimal::Decimal` | `decimal::parse("19.95")?` (exact base ten, up to 18 digits) |
 | `Bool` | `true` |
 | `Str` | `"hi ${name}"` (`\$` writes a dollar) |
 | `List<T>` | `[1, 2]`, `xs[0]`, `xs ++ ys` |
@@ -27,9 +29,54 @@ let p = Point { x: 1, y: 2 }
 let q = Point { ..p, y: 5 }
 ```
 
-`==`, `!=` and `"${..}"` work on every type. `<`, `<=`, `>` and `>=` work on `Int` and `Str`. `++` joins texts or lists.
+`==`, `!=` and `"${..}"` work on every type. `<`, `<=`, `>` and `>=` work on `Int`, `Float` and `Str`. `++` joins texts or lists.
 
 `embed "notes.txt"` is the text of a file next to the source, read when the program is compiled.
+
+### Fractions and math
+
+`1 / 2` is still `0`. `1.0 / 2.0` is `0.5`. Mixing `Int` and `Float` is a type error. `to_float(n)` rounds an integer
+to the nearest binary64 value, so above 2^53 adjacent integers can coincide. `math::trunc(x)?` discards the fraction
+toward zero and fails with `math::OutOfRange` outside the range of `Int`.
+
+`+`, `-`, `*` and `/` on floats round to nearest, ties to even. Overflow and division by zero stop the program at the
+expression. There are no infinities or NaNs. Underflow can produce a subnormal or zero. Both signs of zero give the
+same bits, including as map keys. `float_bits(x)` gives those bits as an `Int`. Interpolation writes up to 17 significant
+digits so that `math::parse` can recover them. For example, `0.1 + 0.2` prints `0.30000000000000004`.
+
+`math::abs`, `floor`, `ceil` and `round` return floats. `round` takes ties away from zero. `math::pi()` and `math::e()`
+return constants. The following functions in `math` return `Float` and declare `fails math::Problem`:
+
+- `sqrt(x)` rejects negatives and `log(x)` takes the natural logarithm of a positive number. Both report `Domain`.
+- `pow(x, n)` takes an `Int` exponent. Zero to a negative power fails with `Domain`. A zero exponent gives `1.0`.
+  The repeated multiplications and reciprocal have the usual overflow checks.
+- `exp(x)` reports `OutOfRange` on overflow. `sin(x)` and `cos(x)` take radians and report `OutOfRange` at
+  magnitudes of 536870912 or more, where the current angle reduction loses precision.
+- `parse(s)` accepts decimal digits with an optional minus, fraction and signed `e` or `E` exponent. It rejects malformed
+  text, more than 1024 bytes before the exponent and overflow with `InvalidNumber`.
+
+### Exact decimals
+
+```rust
+fn total() -> Str fails decimal::Problem {
+  let a = decimal::parse("0.10")?
+  let b = decimal::parse("0.20")?
+  decimal::format(decimal::add(a, b)?) // "0.3"
+}
+```
+
+`decimal::make(coefficient, scale)?` divides the integer coefficient by ten raised to `scale` (0 to 36), removing
+trailing fractional zeros. The result must fit 18 coefficient digits and 0 to 18 fractional places. `decimal::parse`
+accepts the same decimal notation as `math::parse`, plus a leading point as in `.5`. It never rounds. `decimal::format`
+writes ordinary decimal digits without an exponent. Equal values have one representation, so `1.00` and `1` are one key.
+
+`decimal::add`, `subtract` and `multiply` are exact. `decimal::divide(a, b, places, mode)?` and
+`decimal::round(a, places, mode)?` take 0 to 18 fractional places. Choose `decimal::Exact` to reject discarded nonzero
+digits, `decimal::HalfEven` for nearest with ties to even or `decimal::TowardZero` to truncate. Failures are
+`decimal::InvalidNumber`, `OutOfRange`, `Inexact` or `DivisionByZero`.
+
+JSON still keeps the text of `json::Number(s)`. Choose `decimal::parse(s)?` for exact prices or `math::parse(s)?` for
+approximate measurements. Keep `s` to reproduce the original spelling, including `-0` and trailing zeros.
 
 ## Functions
 
@@ -487,8 +534,8 @@ fn title(id: Int) -> Option<worker::Value> needs worker::Database fails worker::
 
 - All of them have `fails worker::Problem`, except `random` and `sha256`. The problem is `Conflict(message)` when a rule of
   the database refuses a change, such as `UNIQUE`, and `Failed(message)` otherwise.
-- A `worker::Value` is `Null`, `Number(Int)`, `Text(Str)` or `Data(Bytes)`. D1 cannot pass whole numbers beyond 2^53, and Agua
-  has no fractions, so a query with one of those fails instead of rounding.
+- A `worker::Value` is `Null`, `Number(Int)`, `Text(Str)` or `Data(Bytes)`. The D1 adapter still accepts only whole
+  numbers within the safe integer range. Other numbers fail instead of rounding.
 - `Database.change` makes all of its changes or none. `Bucket.create` writes only if the key is new, and says whether it did.
 - `Bucket.list` returns some of the keys after `after`. Ask again with the last one until the list is empty.
 - `Http.send` does not follow redirects.

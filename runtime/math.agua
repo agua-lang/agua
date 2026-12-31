@@ -1,0 +1,134 @@
+pub enum Problem { Domain, OutOfRange, InvalidNumber }
+
+pub fn parse(s: Str) -> Float fails Problem {
+  let start = if s.size() > 0 && s.byte(0) == 45 { 1 } else { 0 }
+  if s.size() > start && s.size() - start <= 15 { short_number(s, start, start, 0, 0)? }
+  else { full_number(s)? }
+}
+
+// Up to 15 digits, both the integer and its divisor are exact in binary64.
+// One division then rounds exactly as the full decimal conversion would.
+fn short_number(s: Str, start: Int, i: Int, n: Int, scale: Int) -> Float fails Problem {
+  if i == s.size() {
+    let x = to_float(if start == 0 { n } else { -n })
+    if scale == 0 { x } else { x / to_float(scale) }
+  } else {
+    let c = s.byte(i)
+    if c >= 48 && c <= 57 { short_number(s, start, i + 1, n * 10 + c - 48, scale * 10)? }
+    else if c == 46 && i > start && i + 1 < s.size() && scale == 0 { short_number(s, start, i + 1, n, 1)? }
+    else { full_number(s)? }
+  }
+}
+
+fn full_number(s: Str) -> Float fails Problem {
+  match fraction_bits(s) { Some(n) => fp_value(n), None => fail InvalidNumber }
+}
+
+pub fn sqrt(x: Float) -> Float fails Problem {
+  if float_bits(x) < 0 { fail Domain }
+  fp_sqrt(x)
+}
+
+pub fn trunc(x: Float) -> Int fails Problem {
+  if x < -9223372036854775808.0 || x >= 9223372036854775808.0 { fail OutOfRange }
+  fp_trunc(x)
+}
+
+pub fn pi() -> Float { 3.141592653589793 }
+pub fn e() -> Float { 2.718281828459045 }
+pub fn abs(x: Float) -> Float ensures result >= 0.0 { if x < 0.0 { -x } else { x } }
+
+fn integral(x: Float) -> Float {
+  if abs(x) >= 4503599627370496.0 { x } else { to_float(fp_trunc(x)) }
+}
+
+pub fn floor(x: Float) -> Float ensures result <= x {
+  let i = integral(x)
+  if x < i { i - 1.0 } else { i }
+}
+
+pub fn ceil(x: Float) -> Float ensures result >= x {
+  let i = integral(x)
+  if x > i { i + 1.0 } else { i }
+}
+
+// Nearest integer, ties away from zero. Adding 0.5 first would round twice.
+pub fn round(x: Float) -> Float {
+  let i = integral(x)
+  if abs(x - i) < 0.5 { i } else if x < 0.0 { i - 1.0 } else { i + 1.0 }
+}
+
+pub fn pow(x: Float, n: Int) -> Float fails Problem {
+  if x == 0.0 && n < 0 { fail Domain }
+  power(if n < 0 { 1.0 / x } else { x }, n, 1.0)
+}
+
+fn power(x: Float, n: Int, product: Float) -> Float {
+  let next = if n % 2 == 0 { product } else { product * x }
+  if n / 2 == 0 { next } else { power(x * x, n / 2, next) }
+}
+
+// Adapted from Go 1.24 math/log.go, exp.go and sin.go. Copyright 2009,
+// 2011 The Go Authors. All rights reserved. See tests/numbers/LICENSE-Go.txt.
+// Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+pub fn log(x: Float) -> Float fails Problem {
+  if x <= 0.0 { fail Domain }
+  let tiny = float_bits(x) < 4503599627370496
+  let bits = float_bits(if tiny { x * 18014398509481984.0 } else { x })
+  let m = fp_value(bit_or(bit_and(bits, 4503599627370495), 4607182418800017408))
+  let halve = m >= 1.4142135623730951
+  let k = to_float(shift_right(bits, 52) - (if tiny { 1077 } else { 1023 }) + (if halve { 1 } else { 0 }))
+  let f = (if halve { m * 0.5 } else { m }) - 1.0
+  let s = f / (2.0 + f)
+  let z = s * s
+  let w = z * z
+  let a = z * (0.6666666666666735 + w * (0.2857142874366239 + w * (0.1818357216161805 + w * 0.14798198605116586)))
+  let b = w * (0.3999999999940942 + w * (0.22222198432149784 + w * 0.15313837699209373))
+  let h = 0.5 * f * f
+  k * 0.6931471803691238 - ((h - (s * (h + (a + b)) + k * 1.9082149292705877e-10)) - f)
+}
+
+pub fn exp(x: Float) -> Float fails Problem {
+  if x > 709.782712893384 { fail OutOfRange }
+  if x < -745.1332191019411 { 0.0 } else {
+    let k = round(x * 1.4426950408889634)
+    let hi = x - k * 0.6931471803691238
+    let lo = k * 1.9082149292705877e-10
+    let r = hi - lo
+    let t = r * r
+    let p = -1.6533902205465252e-6 + t * 4.1381367970572385e-8
+    let c = r - t * (0.16666666666666666 + t * (-0.0027777777777015593 + t * (6.613756321437934e-5 + t * p)))
+    let y = 1.0 - ((lo - r * c / (2.0 - c)) - hi)
+    let n = fp_trunc(k)
+    if n == 1024 { y * 2.0 * fp_value(shift_left(2046, 52)) }
+    else if n < -1022 { y * fp_value(shift_left(n + 1077, 52)) * 5.551115123125783e-17 }
+    else { y * fp_value(shift_left(n + 1023, 52)) }
+  }
+}
+
+// Cephes Math Library Release 2.8: June, 2000.
+// Copyright 1984, 1987, 1989, 1992, 2000 by Stephen L. Moshier.
+// What you see here may be used freely but it comes with no support or guarantee.
+// Beyond this range the split pi/2 reduction loses bits. Refuse rather
+// than silently returning a value in the wrong quadrant.
+fn wave(x: Float, phase: Int) -> Float fails Problem {
+  if abs(x) >= 536870912.0 { fail OutOfRange }
+  let n = round(x * 0.6366197723675814)
+  let q = bit_and(fp_trunc(n) + phase, 3)
+  let z = ((x - n * 1.570796251296997) - n * 7.549789415861596e-8) - n * 5.390302858158119e-15
+  let t = z * z
+  let v = if q % 2 == 0 {
+    let a = (1.5896230157654657e-10 * t - 2.5050747762857807e-8) * t + 2.7557313621385725e-6
+    z + z * t * (((a * t - 0.00019841269829589539) * t + 0.008333333333322119) * t - 0.1666666666666663)
+  } else {
+    let a = (-1.1358536521387682e-11 * t + 2.0875700841974732e-9) * t - 2.755731417929674e-7
+    (1.0 - 0.5 * t) + t * t * (((a * t + 2.4801587288851705e-5) * t - 0.0013888888888873056) * t + 0.041666666666666595)
+  }
+  if q >= 2 { -v } else { v }
+}
+
+pub fn sin(x: Float) -> Float fails Problem { wave(x, 0)? }
+pub fn cos(x: Float) -> Float fails Problem { wave(x, 1)? }

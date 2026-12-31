@@ -6,6 +6,7 @@ struct Expr { kind: Kind, span: Span }
 
 enum Kind {
   AnInt(Int),
+  AFloat(Int),
   ABool(Bool),
   AUnit,
   AStr(List<StrPart>),
@@ -142,6 +143,7 @@ fn unexpected(wanted: Str) -> Diag needs Cursor {
     TokEnd => "the end of the file"
     TokStr(_) => "a string"
     TokInt(n) => "`${n}`"
+    TokFloat(_) => "a Float"
     TokLower(s) => "`${s}`"
     TokUpper(s) => "`${s}`"
     TokWord(s) => "`${s}`"
@@ -666,6 +668,10 @@ fn primary() -> Expr needs Cursor fails Diag {
     TokInt(n) => {
       Cursor.advance()
       since(start, AnInt(n))
+    }
+    TokFloat(n) => {
+      Cursor.advance()
+      since(start, AFloat(n))
     }
     TokStr(parts) => {
       Cursor.advance()

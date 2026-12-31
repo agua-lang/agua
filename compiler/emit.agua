@@ -194,6 +194,7 @@ fn hold(t: Ty, value: Str) -> Str needs Writing {
 fn type_desc(t: Ty) -> Str needs Writing {
   match t {
     TyInt => "&Ty_Int"
+    TyFloat => "&Ty_Float"
     TyBool => "&Ty_Bool"
     TyStr => "&Ty_Str"
     TyNamed("Bytes", _) => "&Ty_Bytes"
@@ -936,7 +937,8 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
             _ => out.push(values[i])
           }
         }
-        Some("rt_${name}(${words.push(ret).join(", ")})")
+        let last = if ["fp_add", "fp_sub", "fp_mul", "fp_div"].contains(name) { spot(e.span) } else { ret }
+        Some("rt_${name}(${words.push(last).join(", ")})")
       }
     }
     KOp(name, op, args) => {

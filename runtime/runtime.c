@@ -31,7 +31,7 @@ typedef Obj *P;
 typedef struct { I err; I v; } R; // what a function with `fails` returns
 
 typedef struct { const char *name; I n; const char *const *fields; Type *const *types; } Variant;
-enum { T_INT, T_BOOL, T_UNIT, T_STR, T_LIST, T_DATA, T_MAP, T_BYTES };
+enum { T_FLOAT = -1, T_INT, T_BOOL, T_UNIT, T_STR, T_LIST, T_DATA, T_MAP, T_BYTES };
 struct Type { int kind; const char *name; Type *elem; I nvars; const Variant *vars; I (*inv)(P); Type *val; };
 
 typedef struct { Obj h; I tag; I f[]; } Data;
@@ -40,7 +40,7 @@ typedef struct { Obj h; I len, cap; char b[]; } Str;
 // Keys and values alternate in `kv`, in insertion order. `slots` maps a hash to an entry's number plus one.
 typedef struct { Obj h; I len, cap, *kv, n_slots; int32_t *slots; } Map;
 
-static Type Ty_Int = {T_INT}, Ty_Bool = {T_BOOL}, Ty_Unit = {T_UNIT}, Ty_Str = {T_STR}, Ty_Bytes = {T_BYTES}, Ty_StrList = {T_LIST, .elem = &Ty_Str};
+static Type Ty_Float = {T_FLOAT}, Ty_Int = {T_INT}, Ty_Bool = {T_BOOL}, Ty_Unit = {T_UNIT}, Ty_Str = {T_STR}, Ty_Bytes = {T_BYTES}, Ty_StrList = {T_LIST, .elem = &Ty_Str};
 
 #define D(p) ((Data *)(p))
 #define L(p) ((List *)(p))
@@ -94,6 +94,32 @@ static inline I divi(I a, I b, const char *pos) {
 static inline I modi(I a, I b, const char *pos) {
   if (b == 0) trap("division by zero", pos);
   return b == -1 ? 0 : a % b;
+}
+
+static double unpack(I n) { double x; memcpy(&x, &n, 8); return x; }
+static I pack(double x, const char *pos) {
+  if (!__builtin_isfinite(x)) trap("Float overflow", pos);
+  I n; memcpy(&n, &x, 8); return x == 0 ? 0 : n;
+}
+static I rt_fp_add(I a, I b, const char *pos) { return pack(unpack(a) + unpack(b), pos); }
+static I rt_fp_sub(I a, I b, const char *pos) { return pack(unpack(a) - unpack(b), pos); }
+static I rt_fp_mul(I a, I b, const char *pos) { return pack(unpack(a) * unpack(b), pos); }
+static I rt_fp_div(I a, I b, const char *pos) {
+  if (!b) trap("division by zero", pos);
+  return pack(unpack(a) / unpack(b), pos);
+}
+static I rt_fp_value(I a, Type *t) { return a; }
+static I rt_float_bits(I a, Type *t) { return a; }
+static I rt_to_float(I a, Type *t) { return pack((double)a, "to_float"); }
+static I rt_fp_trunc(I a, Type *t) { return (I)unpack(a); }
+static I rt_fp_sqrt(I a, Type *t) {
+  double x = unpack(a);
+  if (x < 0) trap("negative square root", "sqrt");
+#if __has_builtin(__builtin_elementwise_sqrt)
+  return pack(__builtin_elementwise_sqrt(x), "sqrt");
+#else
+  return pack(__builtin_sqrt(x), "sqrt");
+#endif
 }
 
 // ---- Memory ----
@@ -212,6 +238,7 @@ static void show(Buf *b, I v, const Type *t) {
   char num[32];
   switch (t->kind) {
   case T_INT: buf_add(b, num, snprintf(num, sizeof num, "%lld", (long long)v)); return;
+  case T_FLOAT: buf_add(b, num, snprintf(num, sizeof num, "%.17g", unpack(v))); return;
   case T_BOOL: buf_c(b, v ? "true" : "false"); return;
   case T_UNIT: buf_c(b, "()"); return;
   case T_STR:
@@ -1454,6 +1481,10 @@ static I gen(Type *t, Tape *tape, I depth) {
   switch (t->kind) {
   case T_UNIT: return 0;
   case T_BOOL: return draw(tape, 2);
+  case T_FLOAT: {
+    I bits = draw(tape, INT64_C(9218868437227405312));
+    return bits && draw(tape, 2) ? bits | INT64_MIN : bits;
+  }
   case T_INT: {
     // However it was picked, the tape holds the number itself: 0, -1, 1, -2.. as 0, 1, 2, 3.., so it can shrink.
     I n = tape->replay ? 0 : pick_int();

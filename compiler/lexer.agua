@@ -8,6 +8,7 @@ enum Part {
 
 enum Tok {
   TokInt(Int),
+  TokFloat(Int),
   TokStr(List<Part>),
   TokLower(Str),
   TokUpper(Str),
@@ -175,7 +176,13 @@ fn token_at(text: Str, base: Int, i: Int, c: Int) -> Token fails Diag {
     Token { tok: TokStr(quoted.parts), span: span(base + i, base + quoted.end), fresh: false }
   } else if is_word(c) {
     // A name from a module, such as `web::route`, is one token.
-    let first = word_end(text, i)
+    let digits = if is_digit(c) { fraction_end(text, i) } else { i }
+    let dotted = digits > i && digits + 1 < text.size() && text.byte(digits) == 46 && is_digit(text.byte(digits + 1))
+    let power = if dotted { fraction_end(text, digits + 1) } else { digits }
+    let exp = digits > i && (text.has_at(power, "e") || text.has_at(power, "E"))
+    let first = if exp {
+      word_end(text, power + if text.has_at(power + 1, "-") || text.has_at(power + 1, "+") { 2 } else { 1 })
+    } else if dotted { word_end(text, power) } else { word_end(text, digits) }
     let qualified = first + 2 < text.size() && text.byte(first) == 58 && text.byte(first + 1) == 58 && is_word(text.byte(first + 2))
     let end = if qualified { word_end(text, first + 2) } else { first }
     let word = text.slice(i, end)
@@ -186,7 +193,12 @@ fn token_at(text: Str, base: Int, i: Int, c: Int) -> Token fails Diag {
     if qualified && text.has_at(end, "::") {
       fail oops("syntax_error", at, "modules do not nest, so a name has one `::` at most")
     }
-    let tok = if is_digit(c) {
+    let tok = if dotted || exp {
+      match fraction_bits(word) {
+        Some(n) => TokFloat(n)
+        None => fail oops("invalid_number", at, "expected a finite Float with at most 1024 characters before the exponent")
+      }
+    } else if is_digit(c) {
       match word.split("_").join("").parse_int() {
         Some(n) => TokInt(n)
         None => fail oops("invalid_number", at, "this is not a 64-bit integer")

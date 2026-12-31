@@ -374,7 +374,7 @@ fn declare_type_name(item: Item, names: Names) -> Names fails Diag {
 }
 
 fn add_type(names: Names, n: Named, tparams: List<Str>) -> Names fails Diag {
-  if ["Int", "Bool", "Str", "Unit", "List"].contains(bare(n.name)) || names.types.has(n.name) {
+  if ["Int", "Float", "Bool", "Str", "Unit", "List"].contains(bare(n.name)) || names.types.has(n.name) {
     fail oops("duplicate_name", n.span, "the type `${n.name}` already exists")
   }
   let decl = TypeDecl { tparams, variants: [], field_names: None, invariant: None }
@@ -467,6 +467,7 @@ fn is_builtin(name: Str) -> Bool {
     "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
     "find_text", "scan_ascii", "lookup", "has", "keys", "empty_bytes", "push_bytes", "set_bytes", "push_text", "push_all", "byte_count", "byte_at",
     "bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "copy_bytes", "copy_text", "number_at", "digest", "ask_host", "socket_io",
+    "fp_add", "fp_sub", "fp_mul", "fp_div", "fp_sqrt", "fp_trunc", "fp_value", "float_bits", "to_float",
     "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_size", "rt_text_type",
     "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_call_far", "rt_call_wide", "rt_syscall", "rt_library", "rt_library_long",
     "rt_on", "rt_worker_address", "rt_linux_thread",
@@ -505,6 +506,7 @@ fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
   let args = for a in t.args with out = [] { out.push(to_type(names, a, tparams)?) }
   let arity = match name {
     "Int" => 0
+    "Float" => 0
     "Bool" => 0
     "Str" => 0
     "Unit" => 0
@@ -525,6 +527,7 @@ fn to_type(names: Names, t: TypeExpr, tparams: List<Str>) -> Ty fails Diag {
   }
   match name {
     "Int" => TyInt
+    "Float" => TyFloat
     "Bool" => TyBool
     "Str" => TyStr
     "Unit" => TyUnit
@@ -856,6 +859,7 @@ fn infer_any(e: Expr) -> TExpr needs Checking fails Diag {
   let at = e.span
   match e.kind {
     AnInt(n) => typed(at, TyInt, KInt(n))
+    AFloat(bits) => typed(at, TyFloat, KInt(bits))
     ABool(b) => typed(at, TyBool, KBool(b))
     AUnit => typed(at, TyUnit, KUnit)
     AStr(parts) => infer_str(at, parts)?
@@ -878,7 +882,12 @@ fn infer_any(e: Expr) -> TExpr needs Checking fails Diag {
       typed(at, TyList(item), KList(xs))
     }
     ANot(a) => typed(at, TyBool, KNot(expect(a, TyBool)?))
-    ANeg(a) => typed(at, TyInt, KNeg(expect(a, TyInt)?))
+    ANeg(a) => {
+      let x = infer(a)?
+      if full(x.ty) == TyFloat {
+        typed(at, TyFloat, KCall("fp_sub", [], [typed(at, TyFloat, KInt(0)), x]))
+      } else { accept(x, TyInt)?; typed(at, TyInt, KNeg(x)) }
+    }
     ABin(op, a, b) => infer_bin(at, op, a, b)?
     AnIf(cond, then, other) => {
       let c = expect(cond, TyBool)?
@@ -1052,7 +1061,8 @@ fn infer_call(at: Span, short: Str, args: List<Expr>) -> TExpr needs Checking fa
         let names = Checking.names()
         // The runtime reaches the system without saying so, and is only there in native programs.
         let hidden = sig.span.start >= names.runtime || name == "ask_host" && !is_built_in(names.home) || name == "socket_io" && names.home != "net" ++ "::"
-        if hidden && at.start < names.user { fail oops("unknown_name", at, "there is no function `${name}`") }
+        let internal = name.starts_with("fp_") && sig.span.start >= names.user && names.home != "math" ++ "::"
+        if (hidden || internal) && at.start < names.user { fail oops("unknown_name", at, "there is no function `${name}`") }
         for n in sig.uses { use_service(n, at)? }
         let targs = fresh_types(sig.tparams)
         let by = zip_types(sig.tparams, targs)
@@ -1111,7 +1121,7 @@ fn infer_field(at: Span, object: Expr, field: Str) -> TExpr needs Checking fails
 fn infer_bin(at: Span, op: Str, a: Expr, b: Expr) -> TExpr needs Checking fails Diag {
   let x = infer(a)?
   let sums = ["+", "-", "*", "/", "%"].contains(op)
-  let want = if op == "&&" || op == "||" { TyBool } else if sums { TyInt } else { x.ty }
+  let want = if op == "&&" || op == "||" { TyBool } else if sums && full(x.ty) != TyFloat { TyInt } else { x.ty }
   if op == "+" && full(x.ty) == TyStr {
     let help = "join text with `++`, or write \"\${a}\${b}\""
     fail oops_help("type_mismatch", at, "`+` adds numbers", help)
@@ -1126,12 +1136,19 @@ fn infer_bin(at: Span, op: Str, a: Expr, b: Expr) -> TExpr needs Checking fails 
       _ => false
     }
   } else if ["<", "<=", ">", ">="].contains(op) {
-    operand == TyInt || operand == TyStr
+    operand == TyInt || operand == TyStr || operand == TyFloat
+  } else if op == "%" {
+    operand == TyInt
   } else {
     true
   }
   if !allowed { fail oops("type_mismatch", at, "`${op}` does not work on `${type_text(operand)}`") }
-  typed(at, if sums || op == "++" { operand } else { TyBool }, KBin(op, x, y))
+  if operand == TyFloat && sums {
+    let name = match op { "+" => "fp_add", "-" => "fp_sub", "*" => "fp_mul", _ => "fp_div" }
+    typed(at, TyFloat, KCall(name, [], [x, y]))
+  } else if operand == TyFloat && op != "==" && op != "!=" {
+    typed(at, TyBool, KBin(op, typed(a.span, TyInt, KCall("fp_order", [], [x])), typed(b.span, TyInt, KCall("fp_order", [], [y]))))
+  } else { typed(at, if sums || op == "++" { operand } else { TyBool }, KBin(op, x, y)) }
 }
 
 fn infer_block(at: Span, stmts: List<Expr>) -> TExpr needs Checking fails Diag {

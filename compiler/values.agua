@@ -1619,7 +1619,7 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         stream_value(must(own).params.len())
         false
       } else if !sig.has_body {
-        if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
+        if !instruction(name, args, e.span) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
         let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form) }
@@ -1792,7 +1792,41 @@ fn global_of(address: TExpr) -> Option<Int> {
 }
 
 // Writes a call to a small runtime function in place. Returns false if `name` is not one.
-fn instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
+fn instruction(name: Str, args: List<TExpr>, at: Span) -> Bool needs Gen, Machine {
+  if name.starts_with("fp_") || name == "float_bits" || name == "to_float" {
+    if args.len() == 1 {
+      value(args[0], false)
+      if name != "fp_value" && name != "float_bits" { Machine.floating(name) }
+    } else {
+      into_second(two(args[0], args[1]))
+      if name == "fp_div" {
+        Machine.compare_argument(1, 0)
+        Machine.jump_if(if_equal(), trap_label("division by zero", at))
+      }
+      Machine.floating(name)
+      // Dropping the sign maps either zero to zero. All ones in the
+      // exponent mean infinity or NaN, neither of which is a value.
+      let done = Machine.new_label()
+      Machine.copy(1, 0)
+      Machine.shift_by(true, 1)
+      // A sum or difference of canonical inputs cannot give minus zero.
+      if name == "fp_mul" || name == "fp_div" {
+        Machine.apply(OpCompare, Num(0), None)
+        Machine.jump_if(if_equal(), done)
+      }
+      Machine.shift_by(false, 53)
+      Machine.apply(OpCompare, Num(2047), None)
+      Machine.jump_if(if_equal(), trap_label("Float overflow", at))
+      Machine.copy(0, 1)
+      Machine.place_label(done)
+    }
+    true
+  } else {
+    other_instruction(name, args)
+  }
+}
+
+fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
   match name {
     "rt_load" => {
       match global_of(args[0]) {

@@ -876,6 +876,7 @@ fn text_piece(s: Str) -> Piece {
 fn type_piece(w: Whole, t: Ty) -> Piece {
   match t {
     TyInt => word(no_data(), 0)
+    TyFloat => pointer(word(no_data(), -1), raw("fp_text"), 0)
     TyBool => word(no_data(), 1)
     TyStr => word(no_data(), 3)
     TyList(e) => pointer(word(no_data(), 4), TypeKey(e), 0)

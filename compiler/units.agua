@@ -232,6 +232,7 @@ fn put_text(b: Bytes, s: Str) -> Bytes { b.push_bytes(s.size(), 4).push_text(s) 
 fn put_type(b: Bytes, t: Ty) -> Bytes {
   match t {
     TyInt => b.push_bytes(0, 1)
+    TyFloat => b.push_bytes(8, 1)
     TyBool => b.push_bytes(1, 1)
     TyStr => b.push_bytes(2, 1)
     TyUnit => b.push_bytes(3, 1)
@@ -350,6 +351,7 @@ layer Reader(data: Bytes, at: Int) for Reading {
 fn read_type() -> Ty needs Reading {
   match Reading.number(1) {
     0 => TyInt
+    8 => TyFloat
     1 => TyBool
     2 => TyStr
     3 => TyUnit

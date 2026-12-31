@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "fractions", title: "Choose floats or exact decimals", date: "2026-12-31", version: "0.22.0",
+      summary: "Use Float for measurements and math, or decimal for prices and quantities that must add up exactly.",
+      body: embed "changelog/fractions.html",
+    },
+    Update {
       slug: "randomness", title: "Get secure bytes or replay a seed", date: "2026-12-31", version: "0.21.0",
       summary: "Ask the system for secure bytes on every target. For tests, replay the same sequence across Agua releases.",
       body: embed "changelog/randomness.html",

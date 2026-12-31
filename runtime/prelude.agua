@@ -139,6 +139,63 @@ fn ask_host(request: Bytes) -> Bytes
 // Only net's system layers can reach the host sockets.
 fn socket_io(op: Int, id: Int, limit: Int, host: Str, data: Bytes) -> Bytes
 
+fn to_float(n: Int) -> Float
+fn float_bits(x: Float) -> Int
+fn fp_value(bits: Int) -> Float
+fn fp_add(x: Float, y: Float) -> Float
+fn fp_sub(x: Float, y: Float) -> Float
+fn fp_mul(x: Float, y: Float) -> Float
+fn fp_div(x: Float, y: Float) -> Float
+fn fp_sqrt(x: Float) -> Float
+fn fp_trunc(x: Float) -> Int
+
+fn fp_order(x: Float) -> Int {
+  let bits = float_bits(x)
+  if bits < 0 { -bit_and(bits, 9223372036854775807) } else { bits }
+}
+
+// Print 17 significant digits, ties to even, like %.17g. Expand the exact
+// integer mantissa in groups of nine before rounding, even for subnormals.
+fn fp_scale(xs: List<Int>, power: Int) -> List<Int> {
+  if power == 0 { xs } else {
+    let step = if power >= 29 { 29 } else if power <= -12 { -12 } else if power > 0 { 1 } else { -1 }
+    let factor = if step > 0 { shift_left(1, step) } else if step == -12 { 244140625 } else { 5 }
+    let out = for i in 0..xs.len() with digits = [0] {
+      let n = xs[i] * factor + digits[i]
+      digits.set(i, n % 1000000000).push(n / 1000000000)
+    }
+    fp_scale(out, power - step)
+  }
+}
+
+fn fp_text(bits: Int) -> Str {
+  if bits == 0 { "0" } else {
+    let e = bit_and(shift_right(bits, 52), 2047)
+    let m = bit_and(bits, 4503599627370495) + if e == 0 { 0 } else { 4503599627370496 }
+    let power = if e == 0 { -1074 } else { e - 1075 }
+    let groups = fp_scale([m % 1000000000, m / 1000000000], power)
+    let digits = for g in groups.reverse() with s = "" {
+      if s == "" { if g == 0 { s } else { "${g}" } } else { s ++ "${1000000000 + g}".slice(1, 10) }
+    }
+    let padded = digits ++ "000000000000000000"
+    let n = padded.slice(0, 17).parse_int().or(0)
+    let more = for i in 18..digits.size() with any = n % 2 == 1 { any || digits.byte(i) != 48 }
+    let up = padded.byte(17) > 53 || padded.byte(17) == 53 && more
+    let rounded = "${if up { n + 1 } else { n }}"
+    let exp = digits.size() - 1 + (if power < 0 { power } else { 0 }) + rounded.size() - 17
+    let end = for i in 1..rounded.size() with last = 1 { if rounded.byte(i) != 48 { i + 1 } else { last } }
+    let d = rounded.slice(0, end)
+    let zeros = "00000000000000000"
+    let sign = if bits < 0 { "-" } else { "" }
+    sign ++ if exp < -4 || exp >= 17 {
+      let suffix = if exp < 0 { if exp > -10 { "-0${-exp}" } else { "${exp}" } } else { "+${exp}" }
+      (if end == 1 { d } else { d.slice(0, 1) ++ "." ++ d.slice(1, end) }) ++ "e${suffix}"
+    } else if exp < 0 { "0." ++ zeros.slice(0, -exp - 1) ++ d }
+    else if exp + 1 >= end { d ++ zeros.slice(0, exp + 1 - end) }
+    else { d.slice(0, exp + 1) ++ "." ++ d.slice(exp + 1, end) }
+  }
+}
+
 fn bit_and(a: Int, b: Int) -> Int
 fn bit_or(a: Int, b: Int) -> Int
 fn bit_xor(a: Int, b: Int) -> Int

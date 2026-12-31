@@ -154,7 +154,7 @@ that does not mention `worker::` does not contain them.
 ## What is missing
 
 - Functions as values, which `map` and `filter` need
-- Floating-point numbers, and removing a key from a map
+- Removing a key from a map
 - Layers that use other services
 - A formatter and editor support
 

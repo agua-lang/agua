@@ -573,7 +573,7 @@ fn run(e: TExpr, w: Within, p: Path) -> List<End> needs Proving {
     []
   } else {
     match e.kind {
-      KInt(n) => [gives(p, int_val(n))]
+      KInt(n) => [gives(p, if e.ty == TyFloat { unknown("float", [int_val(n)], TyFloat) } else { int_val(n) })]
       KBool(b) => [gives(p, VBool(b))]
       KUnit => [gives(p, VUnit)]
       KStr(s) => [gives(p, VStr(s))]
@@ -1044,7 +1044,9 @@ fn run_builtin(name: Str, vals: List<Val>, ty: Ty, at: Span, p: Path) -> List<En
       }))
     }
     _ => {
-      // The other functions that can stop a program all read or write bytes.
+      if ["fp_add", "fp_sub", "fp_mul", "fp_div"].contains(name) {
+        Proving.doubt(Doubt { text: "`${Proving.quote(at)}` could give a non-finite Float", at, promised: false, trail: p.trail })
+      }
       if ["set_bytes", "number_at", "find_text"].contains(name) || name.starts_with("rt_") {
         Proving.doubt(Doubt { text: outside, at, promised: false, trail: p.trail })
       }

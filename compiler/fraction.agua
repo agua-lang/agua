@@ -1,0 +1,75 @@
+// Also compiled into math, so source literals and text use the same rounding.
+// Little-endian groups of nine decimal digits. Scaling by powers of two
+// multiplies by 2 or by 5 and moves the decimal point. Neither loses digits.
+fn scaled_digits(xs: List<Int>, factor: Int, i: Int, carry: Int) -> List<Int> {
+  if i == xs.len() { if carry == 0 { xs } else { xs.push(carry) } } else {
+    let n = xs[i] * factor + carry
+    scaled_digits(xs.set(i, n % 1000000000), factor, i + 1, n / 1000000000)
+  }
+}
+
+fn binary_digits(xs: List<Int>, point: Int, power: Int) -> Option<Int> {
+  let last = xs.len() - 1
+  let top = xs[last]
+  let width = "${top}".size()
+  let places = last * 9 + width + point
+  if places < 17 {
+    let step = if places < 9 { 29 } else { 3 }
+    binary_digits(scaled_digits(xs, shift_left(1, step), 0, 0), point, power - step)
+  } else if places > 18 {
+    let step = if places > 22 { 12 } else { 3 }
+    binary_digits(scaled_digits(xs, if step == 12 { 244140625 } else { 125 }, 0, 0), point - step, power + step)
+  } else {
+    let head = top * 1000000000 + xs.get(last - 1).or(0)
+    let extra = places - width - 9
+    let divisor = for _ in 0..(if extra < 0 { -extra } else { 9 - extra }) with n = 1 { n * 10 }
+    let next = xs.get(last - 2).or(0)
+    let n = if extra < 0 { head / divisor } else { head * (1000000000 / divisor) + next / divisor }
+    let tail = if extra < 0 { head % divisor != 0 || next != 0 } else { next % divisor != 0 }
+    let sticky = for i in 0..last - 2 with any = tail { any || xs[i] != 0 }
+    rounded_binary(n, power, sticky)
+  }
+}
+
+fn rounded_binary(n: Int, power: Int, sticky: Bool) -> Option<Int> {
+  if n >= 18014398509481984 || power < -1075 {
+    rounded_binary(n / 2, power + 1, sticky || n % 2 != 0)
+  } else if power > 970 { None } else {
+    // Round once, ties to even, including at the subnormal boundary.
+    let value = n / 2 + if n % 2 == 1 && (sticky || n % 4 == 3) { 1 } else { 0 }
+    let bits = shift_left(power + 1075, 52) + value
+    if bits >= 9218868437227405312 { None } else { Some(bits) }
+  }
+}
+
+fn fraction_end(s: Str, i: Int) -> Int {
+  if i < s.size() && s.byte(i) >= 48 && s.byte(i) <= 57 { fraction_end(s, i + 1) } else { i }
+}
+
+fn fraction_bits(s: Str) -> Option<Int> {
+  let start = if s.starts_with("-") { 1 } else { 0 }
+  let whole = fraction_end(s, start)
+  let dot = s.has_at(whole, ".")
+  let end = if dot { fraction_end(s, whole + 1) } else { whole }
+  let exponent = s.has_at(end, "e") || s.has_at(end, "E")
+  let minus = s.has_at(end + 1, "-")
+  let first = end + if minus || s.has_at(end + 1, "+") { 2 } else { 1 }
+  if whole == start || dot && end == whole + 1 || end > 1024 ||
+      end != s.size() && (!exponent || first >= s.size() || fraction_end(s, first) != s.size()) { None } else {
+    let e = for i in first..s.size() with n = 0 { if n > 2000 { n } else { n * 10 + s.byte(i) - 48 } }
+    let point = (if minus { -e } else { e }) - (if dot { end - whole - 1 } else { 0 })
+    let digits = if dot { s.slice(start, whole) ++ s.slice(whole + 1, end) } else { s.slice(start, whole) }
+    let begin = for i in 0..digits.size() with at = 0 { if at == i && digits.byte(i) == 48 { i + 1 } else { at } }
+    let places = digits.size() - begin + point
+    if begin == digits.size() || places < -323 { Some(0) } else if places > 309 { None } else {
+      let groups = for i in 0..(digits.size() - begin + 8) / 9 with xs = [] {
+        let stop = digits.size() - 9 * i
+        xs.push(digits.slice(if stop - 9 < begin { begin } else { stop - 9 }, stop).parse_int().or(0))
+      }
+      match binary_digits(groups, point, 0) {
+        Some(bits) => Some(if start == 1 && bits != 0 { bit_or(bits, shift_left(1, 63)) } else { bits })
+        None => None
+      }
+    }
+  }
+}
