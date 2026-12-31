@@ -14,7 +14,7 @@
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
-// 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking and 17416 async completions.
+// 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking, 17416 async completions, 17417 Windows randomness.
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -1687,6 +1687,27 @@ fn rt_sink(items: Int, i: Int, gap: Int, x: Int) {
     rt_sink(items, i - gap, gap, x)
   } else {
     rt_store(items + i * 8, x)
+  }
+}
+
+fn host_SecureRandom_bytes(count: Int, t: Int, e: Int) -> Int fails Int {
+  if count < 0 || count > 16777216 { fail rt_load(e + 48) }
+  let b = rt_sized(t, count, count, 33 + count)
+  if !rt_random_fill(b + 32, count) {
+    rt_rel(b)
+    fail rt_load(e + 80)
+  }
+  rt_store_byte(b + 32 + count, 0)
+  b
+}
+
+// Each system returns a byte count or a negative error. Only Linux can interrupt a read.
+fn rt_random_fill(at: Int, left: Int) -> Bool {
+  if left == 0 { true } else {
+    let n = rt_syscall(318, at, left, 0, 0, 0, 0)
+    if n == -4 { rt_random_fill(at, left) }
+    else if n <= 0 || n > left { false }
+    else { rt_random_fill(at + n, left - n) }
   }
 }
 

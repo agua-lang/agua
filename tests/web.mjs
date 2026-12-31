@@ -67,5 +67,11 @@ if (verb === 'run') {
       const answer = await worker.fetch(new Request('http://agua/a', { method: 'POST', body: new Uint8Array(16 * 1024 * 1024 + more).fill(65) }), env)
       console.log(answer.status, (await answer.text()).length)
     }
+    const fill = crypto.getRandomValues.bind(crypto)
+    crypto.getRandomValues = bytes => {
+      if (bytes.length === 1) throw new Error('entropy unavailable')
+      return fill(bytes)
+    }
+    await ask('GET', '/unavailable')
   }
 }

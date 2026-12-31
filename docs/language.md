@@ -136,6 +136,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `FileSystem` | `start(request: FileRequest) -> Ticket`, `collect(ticket: Ticket) -> Option<FileResult>`, `cancel(ticket: Ticket)`; all `fails AsyncError` |
 | `Async` | `ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError` |
 | `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
+| `SecureRandom` | [`bytes(count) -> Bytes fails RandomError`](#randomness) |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
 | `Subprocess` | `start(commands, input, folder) -> Ticket fails SubprocessError`, `collect(ticket) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(ticket) fails AsyncError`, `stop(ticket) fails AsyncError` |
 | `Edits` | `loaded() -> Int`, `next(seen) -> Option<Int>` |
@@ -350,6 +351,37 @@ at EOF. `write` yields `Written` after sending all bytes. A mismatched or consum
 Collect before starting another operation on that handle or closing it, or you get `Busy`. Close each handle on
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
+
+## Randomness
+
+For a secret, ask the system for bytes. A gota needs permission to use `SecureRandom`.
+
+```rust
+fn token() -> Bytes needs SecureRandom fails RandomError {
+  SecureRandom.bytes(32)?
+}
+```
+
+`SecureRandom.bytes(count)` returns exactly `count` bytes. Zero returns empty bytes without a system call.
+Counts outside 0 through 16,777,216 (16 MiB) fail with `InvalidByteCount`. If the system cannot fill the whole
+request, the call fails with `RandomUnavailable`. It never substitutes a seeded generator or returns partial data.
+Agua uses `getrandom` on Linux and Android, `getentropy` on Apple systems, `ProcessPrng` on Windows and WASI
+`random_get` on WebAssembly. Workers supply `random_get` through Web Crypto.
+
+For repeatable tests and simulations, use the built-in `seeded` module. **Never use it for secrets.**
+
+```rust
+fn main() {
+  let first = seeded::xoshiro256pp(0)
+  let second = seeded::next(first)
+  assert seeded::value(first) == 5987356902031041503
+  assert seeded::value(second) == 7051070477665621255
+}
+```
+
+`value` reads the current word without advancing. `next` returns a new `seeded::Generator` and leaves the old one
+unchanged. The same `Int` seed gives the same sequence across targets and Agua releases. Four successive SplitMix64
+words initialize xoshiro256++. Seeds and outputs use all 64 bits, interpreted as signed `Int` in Agua.
 
 ## Dates and times
 

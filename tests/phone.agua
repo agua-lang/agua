@@ -1,7 +1,10 @@
 // What a program may count on when it runs on a phone: files, a deep stack, `parallel for`, and a trap at the end.
 fn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }
 fn slow(n: Int) -> Int { for i in 0..3000000 with t = n { (t * 31 + i) % 1000003 } }
-fn main() needs Clock, Console, Files, Process fails FileError {
+fn main() needs Clock, Console, Files, Process, SecureRandom fails FileError {
+  let bytes = SecureRandom.bytes(257) catch { _ => empty_bytes() }
+  assert bytes.byte_count() == 257
+  assert seeded::value(seeded::xoshiro256pp(0)) == 5987356902031041503
   let start = Clock.monotonic_ms()
   Clock.pause(5)
   assert Clock.monotonic_ms() >= start

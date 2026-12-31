@@ -1,0 +1,85 @@
+// Adapted from rust-random/getrandom 38e192ba, tests/mod.rs (zero, diff, small, huge)
+// and rust-random/rand 80a2baf8, src/rngs/xoshiro256plusplus.rs (both reference sequences).
+// Copyright (c) 2018-2026 The rust-random Project Developers
+// Copyright 2018 Developers of the Rand project
+// Copyright (c) 2014 The Rust Project Developers
+//
+// Permission is hereby granted, free of charge, to any
+// person obtaining a copy of this software and associated
+// documentation files (the "Software"), to deal in the
+// Software without restriction, including without
+// limitation the rights to use, copy, modify, merge,
+// publish, distribute, sublicense, and/or sell copies of
+// the Software, and to permit persons to whom the Software
+// is furnished to do so, subject to the following
+// conditions:
+//
+// The above copyright notice and this permission notice
+// shall be included in all copies or substantial portions
+// of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+// ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+// TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+// PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+// SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+// CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+// OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+// IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+
+fn matches(g: seeded::Generator, expected: List<Int>, i: Int) -> Bool requires i >= 0 && i <= expected.len() {
+  i == expected.len() || seeded::value(g) == expected[i] && matches(seeded::next(g), expected, i + 1)
+}
+
+test "advancing a copy preserves the original stream" (seed: Int) {
+  let g = seeded::xoshiro256pp(seed)
+  let after = seeded::next(g)
+  assert after != g
+  assert g == seeded::xoshiro256pp(seed)
+  assert after == seeded::next(seeded::xoshiro256pp(seed))
+}
+
+fn differences(size: Int) -> Int needs SecureRandom fails RandomError {
+  let a = SecureRandom.bytes(size)?
+  let b = SecureRandom.bytes(size)?
+  assert a.byte_count() == size && b.byte_count() == size
+  for i in 0..size with total = 0 {
+    let diff = bit_xor(a.byte_at(i), b.byte_at(i))
+    for j in 0..8 with bits = total { bits + bit_and(shift_right(diff, j), 1) }
+  }
+}
+
+fn accepts(size: Int) -> Bool needs SecureRandom fails RandomError {
+  let _ = SecureRandom.bytes(size)?
+  true
+}
+
+fn main() needs Console, SecureRandom fails RandomError {
+  // Interpret the same 64 bits as signed Int.
+  assert matches(seeded::Generator { a: 1, b: 2, c: 3, d: 4 }, [
+    41943041, 58720359, 3588806011781223, 3591011842654386, -9218127359498767411,
+    -8473074601504656454, -4435742961462588739, -6040557928525160809, -2597705026922659880, -7996720260207963616,
+  ], 0)
+  assert matches(seeded::xoshiro256pp(0), [
+    5987356902031041503, 7051070477665621255, 6633766593972829180, 211316841551650330, 9136120204379184874,
+    379361710973160858, -2633320696210193810, -2849859482894481063, 5439680534584881407, 1369371744833522710,
+  ], 0)
+  for invalid in [-1, 16777217, 9223372036854775807] {
+    let accepted = accepts(invalid) catch { InvalidByteCount => false, e => fail e }
+    assert !accepted
+  }
+  assert SecureRandom.bytes(0)? == empty_bytes()
+  let diff = differences(1000)?
+  assert diff > 3500 && diff < 4500
+  for size in 1..65 {
+    let rounds = (255 + size) / size
+    let bits = for i in 0..rounds with total = 0 { total + differences(size)? }
+    assert bits > 3 * size * rounds && bits < 5 * size * rounds
+  }
+  for size in [255, 256, 257, 65535, 65536, 65537, 100000] {
+    let data = SecureRandom.bytes(size)?
+    assert data.byte_count() == size
+  }
+  Console.print("random ok")
+}

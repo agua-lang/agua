@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "randomness", title: "Get secure bytes or replay a seed", date: "2026-12-31", version: "0.21.0",
+      summary: "Ask the system for secure bytes on every target. For tests, replay the same sequence across Agua releases.",
+      body: embed "changelog/randomness.html",
+    },
+    Update {
       slug: "shared-tickets", title: "Wait for files, network replies and subprocesses together", date: "2026-12-31", version: "0.20.0",
       summary: "Async.ready tells you which result you can collect. Subprocess pipes keep draining while you do other work.",
       body: embed "changelog/shared-tickets.html",

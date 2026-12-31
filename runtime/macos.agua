@@ -139,7 +139,10 @@ fn rt_system_228(clock: Int, time: Int) -> Int {
   rt_narrow(rt_library("clock_gettime", if clock == 1 { 6 } else { clock }, time, 0, 0, 0, 0))
 }
 // getrandom
-fn rt_system_318(at: Int, n: Int) -> Int { rt_narrow(rt_library("getentropy", at, n, 0, 0, 0, 0)) }
+fn rt_system_318(at: Int, n: Int) -> Int {
+  let size = if n > 256 { 256 } else { n }
+  if rt_narrow(rt_library("getentropy", at, size, 0, 0, 0, 0)) == 0 { size } else { -5 }
+}
 // ppoll. For standard input `poll` here never says that a named pipe has ended, but `select` does.
 fn rt_system_271(waits: Int, n: Int, time: Int) -> Int {
   if time == 0 { rt_narrow(rt_library("poll", waits, n, -1, 0, 0, 0)) } else { rt_select_input(time) }

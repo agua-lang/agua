@@ -1,0 +1,53 @@
+// Predictable by design. For secrets use SecureRandom.bytes instead.
+pub struct Generator { a: Int, b: Int, c: Int, d: Int } where a != 0 || b != 0 || c != 0 || d != 0
+
+// Give the operands opposite signs so the sum fits Int. Each changed sign bit toggles the high bit of the sum.
+fn add(x: Int, y: Int) -> Int {
+  let sign = shift_left(1, 63)
+  let sum = bit_and(x, 9223372036854775807) + bit_or(y, sign)
+  bit_xor(sum, bit_and(bit_xor(bit_xor(x, y), sign), sign))
+}
+
+// Three 22-bit limbs keep each partial product and its carry within a signed word.
+fn multiply(x: Int, y: Int) -> Int {
+  let a = bit_and(x, 4194303)
+  let b = bit_and(shift_right(x, 22), 4194303)
+  let c = shift_right(x, 44)
+  let d = bit_and(y, 4194303)
+  let e = bit_and(shift_right(y, 22), 4194303)
+  let f = shift_right(y, 44)
+  let low = a * d
+  let mid = a * e + b * d + shift_right(low, 22)
+  let high = a * f + b * e + c * d + shift_right(mid, 22)
+  bit_or(bit_and(low, 4194303), bit_or(shift_left(bit_and(mid, 4194303), 22), shift_left(high, 44)))
+}
+
+fn mix(x: Int) -> Int {
+  let y = multiply(bit_xor(x, shift_right(x, 30)), -4658895280553007687)
+  let z = multiply(bit_xor(y, shift_right(y, 27)), -7723592293110705685)
+  bit_xor(z, shift_right(z, 31))
+}
+
+// Four successive SplitMix64 outputs, including for seed zero. The bit sequence is stable.
+pub fn xoshiro256pp(seed: Int) -> Generator {
+  let step = -7046029254386353131
+  let a = add(seed, step)
+  let b = add(a, step)
+  let c = add(b, step)
+  let d = add(c, step)
+  Generator { a: mix(a), b: mix(b), c: mix(c), d: mix(d) }
+}
+
+pub fn value(g: Generator) -> Int {
+  let sum = add(g.a, g.d)
+  add(bit_or(shift_left(sum, 23), shift_right(sum, 41)), g.a)
+}
+
+pub fn next(g: Generator) -> Generator ensures result != g {
+  let c = bit_xor(g.c, g.a)
+  let d = bit_xor(g.d, g.b)
+  Generator {
+    a: bit_xor(g.a, d), b: bit_xor(g.b, c), c: bit_xor(c, shift_left(g.b, 17)),
+    d: bit_or(shift_left(d, 45), shift_right(d, 19)),
+  }
+}

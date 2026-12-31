@@ -21,6 +21,7 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #include <mach-o/dyld.h>
+#include <sys/random.h>
 #endif
 
 typedef int64_t I;
@@ -1031,6 +1032,19 @@ static R host_FileSystem_collect(P ticket, Type *t, Type *e) {
   c->id = 0;
   outstanding--;
   return answer;
+}
+static R host_SecureRandom_bytes(I count, Type *t, Type *e) {
+  if (count < 0 || count > 16777216) return (R){1, (I)mkdata(e, 0)};
+  Str *s = alloc(sizeof *s + count + 1);
+  *s = (Str){{1, t}, count, count};
+  for (I i = 0; i < count; i += 256) {
+    if (getentropy(s->b + i, count - i > 256 ? 256 : count - i)) {
+      rel((P)s);
+      return (R){1, (I)mkdata(e, 1)};
+    }
+  }
+  s->b[count] = 0;
+  return (R){0, (I)s};
 }
 static I host_Clock_now_ms(Type *t, Type *e) {
   struct timespec ts;

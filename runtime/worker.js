@@ -250,8 +250,10 @@ async function run(input, env) {
       return 0
     },
     random_get(at, n) {
-      crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))
-      return 0
+      try {
+        crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))
+        return 0
+      } catch { return 29 } // WASI EIO
     },
     args_sizes_get(count, size) { view().setUint32(count, 0, true); view().setUint32(size, 0, true); return 0 },
     environ_sizes_get(count, size) {

@@ -393,13 +393,13 @@ fn rt_windows_228(clock: Int, time: Int) -> Int {
   rt_store(time + 8, ticks % second * 1000000000 / second)
   0
 }
-// getrandom, which only names scratch files, so numbers that differ from others are enough
-fn rt_windows_318(at: Int, _n: Int) -> Int {
-  let _ = rt_library("QueryPerformanceCounter", at, 0, 0, 0, 0, 0)
-  let id = rt_win(rt_library("GetCurrentProcessId", 0, 0, 0, 0, 0, 0))
-  rt_store(at, (rt_load(at) + rt_shl(id, 40)) * (0 - 7046029254386353131))
-  rt_store(at, bit_xor(rt_load(at), rt_shr(rt_load(at), 29)))
-  0
+// getrandom. Load only from System32. Missing library, missing symbol and FALSE all fail.
+fn rt_windows_318(at: Int, n: Int) -> Int {
+  if rt_load(rt_global(17417)) == 0 {
+    rt_store(rt_global(17417), rt_library("LoadLibraryExA", rt_at(rt_ptr("bcryptprimitives.dll")), 0, 2048, 0, 0, 0))
+  }
+  let lib = rt_load(rt_global(17417))
+  if lib != 0 && rt_win(rt_net_func(lib, rt_ptr("ProcessPrng"), at, n, 0, 0, 0)) == 1 { n } else { -5 }
 }
 // ppoll, which only waits for the standard input
 fn rt_windows_271() -> Int {

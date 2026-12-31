@@ -201,7 +201,13 @@ fn with_modules(
       let grant = grant_for(grants, name)
       if !known && is_built_in("${name}::") {
         if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
-        let text = if name == "ui" { ui_module() } else if name == "net" { net_module() } else if name == "paths" { embed "../runtime/paths.agua" } else { worker_module() }
+        let text = match name {
+          "ui" => ui_module()
+          "net" => net_module()
+          "paths" => embed "../runtime/paths.agua"
+          "seeded" => embed "../runtime/seeded.agua"
+          _ => worker_module()
+        }
         let part = Written { path: "(${name})", home: "${name}::", text, gota: None }
         if name == "ui" { all.push(part).push(Written { ..part, path: "(ui/gpu)", text: gpu_part() }) } else { all.push(part) }
       } else if known || grant == None && !others.contains(name) {

@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -252,7 +252,7 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   Files.write(source, "fn main() {}")?
   let overwrite = agua(under, ["build", path, "-o", path])?
   let refused = optimize + verdict("build leaves the source alone", overwrite.status == 2 && Files.read(source)? == "fn main() {}", overwrite)
-  for path in ["tests/runtime.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
+  for path in ["tests/runtime.agua", "tests/random.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
     let exe = "${under.folder}/program.exe"
     let native = agua(under, ["build", path, "-o", exe])?
     let reference = "cross/${path.split("/")[1]}.txt"
@@ -275,6 +275,7 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
     let expected = match path {
       "tests/subprocess.agua" => mine == Ran { status: 0, output: "subprocess ok\n" }
       "tests/files.agua" => mine == Ran { status: 0, output: "files ok\n" }
+      "tests/random.agua" => mine == Ran { status: 0, output: "random ok\n" }
       _ => mine.output != ""
     }
     failed + verdict("clang agrees on ${path}", native.status == 0 && expected && agrees, mine)
@@ -323,7 +324,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let node = Under { ..under, agua: "node" }
   let wrong = "fn main() needs Console { let big = 9223372036854775807; Console.print(\"\${big - 1}\"); Console.print(\"\${big * 2}\") }"
   Files.write("${under.folder}/wrong.agua", wrong)?
-  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
+  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/random.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
   let failed = for path in paths with failed = 0 {
     let exe = "${under.folder}/program"
     let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?
@@ -332,11 +333,18 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
     failed + verdict("WebAssembly agrees on ${path}", built.status == 0 && ran == native, ran) + optimized_web(under, node, path, native)?
   }
   let server = [
-    "fn respond(request: Request) -> Response needs Clock {",
+    "fn respond(request: Request) -> Response needs Clock, SecureRandom {",
     "  if request.path == \"/trap\" { trap(\"asked to\") }",
-    "  let start = Clock.monotonic_ms()",
-    "  let status = if Clock.now_ms() > 0 && Clock.monotonic_ms() >= start { 201 } else { 200 }",
-    "  Response { status, headers: [Header { name: \"x-query\", value: request.query }], body: \"got \${request.body}\" }",
+    "  let data = SecureRandom.bytes(65537) catch { RandomUnavailable => empty_bytes(), _ => trap(\"wrong error\") }",
+    "  if request.path == \"/unavailable\" {",
+    "    assert data.byte_count() == 0",
+    "    Response { status: 503, headers: [], body: \"unavailable\" }",
+    "  } else {",
+    "    assert data.byte_count() == 65537",
+    "    let start = Clock.monotonic_ms()",
+    "    let status = if Clock.now_ms() > 0 && Clock.monotonic_ms() >= start { 201 } else { 200 }",
+    "    Response { status, headers: [Header { name: \"x-query\", value: request.query }], body: \"got \${request.body}\" }",
+    "  }",
     "}",
   ].join("\n")
   Files.write("${under.folder}/server.agua", server)?
@@ -344,6 +352,7 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "\n201 16777220\n413 17\n"), ran)
+    + verdict("a failed second random read returns no bytes", has_text(ran.output, "GET /unavailable 503 null unavailable"), ran)
     + waiting(under, node)?
 }
 

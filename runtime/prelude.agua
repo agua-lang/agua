@@ -49,6 +49,11 @@ service FileSystem {
   fn cancel(ticket: Ticket) fails AsyncError
 }
 
+enum RandomError { InvalidByteCount, RandomUnavailable }
+service SecureRandom {
+  fn bytes(count: Int) -> Bytes fails RandomError
+}
+
 service Clock {
   fn now_ms() -> Int
   fn monotonic_ms() -> Int
