@@ -587,7 +587,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         match minimum_value(inner) { Some(n) => Gen.set_bound(id, n), None => () }
       }
     }
-    KLoop(l) => if l.apart { parallel_over(ty, l) } else if !fill_list(ty, l) { loop_over(ty, l) }
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else if !fill_list(ty, l) && !sum_bytes(ty, l) { loop_over(ty, l) }
     KProvide(name, args, body) => provide_layer(ty, name, args, body)
     KAssert(cond) => check_assert(cond, e.span)
     KBecome(i, inner) => {
@@ -1014,6 +1014,54 @@ fn branch_apart(e: TExpr, wanted: Bool, label: Int) needs Gen, Machine {
   let around = Gen.open_region()
   branch(e, wanted, label)
   Gen.set_region(around)
+}
+
+// A full scan of the same immutable text cannot miss a bound. The sum fits
+// an unsigned word: native user addresses have at most 56 bits. As bytes are
+// nonnegative, wrapping past Int's maximum leaves a result below the seed.
+fn sum_bytes(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
+  if ty != TyInt || l.acc == None || constant(l.iter) != Some(0) || l.end == None || Gen.is_raw() ||
+      Gen.whole().cases != None || Gen.whole().live || Gen.whole().target == "wasm" { false } else {
+    let acc = must(l.acc)
+    let body = only(l.body)
+    let source = match must(l.end).kind {
+      KCall("size", _, args) => match args[0].kind { KVar(id, _) => Some(id), _ => None }
+      _ => None
+    }
+    let term = match body.kind {
+      KBin("+", a, b) => if reads_id(a, acc.id) { Some(b.kind) } else if reads_id(b, acc.id) { Some(a.kind) } else { None }
+      _ => None
+    }
+    match term {
+      Some(KCall("byte", _, args)) => if source != None && reads_id(args[0], must(source)) && reads_id(args[1], l.id) {
+        let id = must(source)
+        let depth = Gen.depth()
+        let initial = operand(acc.init)
+        let by = match initial { Some(o) => o, None => InSlot(waiting_value(acc.init)) }
+        match Gen.view_slot(id) {
+          Some(slot) => {
+            Machine.load_slot(0, slot)
+            Machine.load_slot(1, slot + 1)
+            Machine.load_slot(2, slot + 2)
+          }
+          None => {
+            Machine.load_slot(0, Gen.var_slot(id))
+            read_text(None)
+            Machine.copy(2, 0)
+            Machine.load_slot(0, Gen.var_slot(id))
+            Machine.number(1, 0)
+          }
+        }
+        Machine.sum_text()
+        if by != Num(0) { Machine.apply(OpAdd, by, None) }
+        Machine.apply(OpCompare, by, None)
+        Machine.jump_if(if_less(), trap_label("integer overflow in `+`", body.span))
+        Gen.set_depth(depth)
+        true
+      } else { false }
+      _ => false
+    }
+  }
 }
 
 // A counted loop that only appends a constant word can allocate once. Searches still count every step.
@@ -2002,7 +2050,12 @@ fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
       read_text(Some(outside))
     }
     None => {
-      let s = look(args[0], is_moveless(args[1]))
+      // Computing an offset like n - 1 from two plain integers cannot move the text.
+      let plain = match args[1].kind {
+        KBin(_, a, b) => is_easy(a) && is_easy(b)
+        _ => is_moveless(args[1])
+      }
+      let s = look(args[0], plain)
       let i = look(args[1], true)
       fetch(0, s)
       fetch(1, i)

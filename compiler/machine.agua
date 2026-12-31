@@ -188,6 +188,9 @@ service Machine {
   fn jump_if_short(label: Int)
   // As `load_item`, for a byte of a short text.
   fn load_short_byte(outside: Int)
+  // Sum a validated text range (owner, offset, length in 0, 1, 2).
+  // Work backwards: the header makes a partial first word safe to load.
+  fn sum_text()
   // The item of a list for a loop, which has the list and the index in slots.
   fn load_next(list: Int, index: Int, outside: Int)
   // Adds 1 to a slot, which cannot overflow.
@@ -537,6 +540,21 @@ layer X64(
     // cqo; idiv rcx; mov rax, rdx
     become code = code.push_bytes(39240, 2).push_bytes(16381768, 3)
     if remainder { become code = x_regs(code, 139, 1, 0, 2) }
+  }
+  fn sum_text() {
+    // Zero xmm0 and the running sum xmm1. Skip empty ranges and split off inline texts.
+    become code = code.push_bytes(3236892518, 4).push_bytes(3387887462, 4).push_bytes(13796680, 3).push_bytes(22900, 2).push_bytes(424, 2).push_bytes(13429, 2)
+    // lea rax,[rax+rcx+32]; sub rdx,8; jl rest
+    become code = code.push_bytes(137577663816, 5).push_bytes(149586760, 4).push_bytes(4988, 2)
+    // movq xmm2,[rax+rdx]; psadbw xmm2,xmm0; paddq xmm1,xmm2; sub rdx,8; jge loop
+    become code = code.push_bytes(69063282675, 5).push_bytes(3505786726, 4).push_bytes(3402895206, 4).push_bytes(149586760, 4).push_bytes(60797, 2)
+    // rest: if rdx != -8, shift away the -rdx bytes preceding the range.
+    become code = code.push_bytes(4177167176, 4).push_bytes(12660, 2).push_bytes(268733256, 4)
+    become code = code.push_bytes(53641, 2).push_bytes(55799, 2).push_bytes(254401, 3).push_bytes(15258440, 3).push_bytes(5355, 2)
+    // Inline: shift right past the tag and prefix, then left by 64 - length * 8.
+    become code = code.push_bytes(147655821, 7).push_bytes(15258440, 3).push_bytes(53641, 2).push_bytes(55799, 2).push_bytes(254401, 3).push_bytes(14734152, 3)
+    // movq xmm2,rax; psadbw xmm2,xmm0; paddq xmm1,xmm2; done: movq rax,xmm1
+    become code = code.push_bytes(895199692902, 5).push_bytes(3505786726, 4).push_bytes(3402895206, 4).push_bytes(861108389990, 5)
   }
   fn shift(left: Bool) { become code = code.push_bytes(if left { 14734152 } else { 15258440 }, 3) }
   fn shift_by(left: Bool, n: Int) {
@@ -1165,6 +1183,20 @@ layer Arm64(
     // sdiv x16, x0, x1; msub x0, x16, x1, x0
     become code = a_regs(code, 2596277248, 16, 0, 1)
     become code = if remainder { a_regs(code, 2600501248, 0, 16, 1) } else { a_regs(code, 2852126720, 0, 31, 16) }
+  }
+  fn sum_text() {
+    become code = for word in [
+      // mov x16,0; cbz x2,done; tbnz x0,0,inline; x0 += x1 + 32; subs x2,x2,8; b.lt rest
+      3531603984, 3019899746, 922747424, 2332098560, 2432729088, 4043317314, 1409286379,
+      // ldr d0,[x0,x2]; uaddlv h0,v0.8b; umov w1,v0.h[0]; add x16,x16,x1; subs x2,x2,8; b.ge loop
+      4234307584, 774912000, 235027457, 2332099088, 4043317314, 1426063210,
+      // rest: cmn x2,8; b.eq done; ldr x0,[x0,x2]; neg x1,x2,lsl 3; lsr x0,x0,x1; b sum
+      2969575519, 1409286592, 4167198720, 3405909985, 2596348928, 335544326,
+      // Inline: shift right past the tag and prefix, then left by 64 - length * 8.
+      3548246049, 2432704545, 2596348928, 3405909985, 2596347904,
+      // sum: fmov d0,x0; uaddlv h0,v0.8b; umov w1,v0.h[0]; add x16,x16,x1; done: mov x0,x16
+      2657550336, 774912000, 235027457, 2332099088, 2853176288,
+    ] with out = code { a_word(out, word) }
   }
   fn shift(left: Bool) { become code = a_regs(code, if left { 2596282368 } else { 2596283392 }, 0, 0, 1) }
   fn shift_by(left: Bool, n: Int) {

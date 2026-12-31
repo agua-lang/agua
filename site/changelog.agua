@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "byte-sums", title: "Sum text bytes eight at a time", date: "2026-12-31", version: "0.19.1",
+      summary: "Native builds can sum all the bytes of a string or a borrowed path component with vector instructions.",
+      body: embed "changelog/byte-sums.html",
+    },
+    Update {
       slug: "async-files", title: "Start file operations without waiting", date: "2026-12-30", version: "0.19.0",
       summary: "Read and write files in chunks, inspect a directory tree and check which operations have finished.",
       body: embed "changelog/async-files.html",

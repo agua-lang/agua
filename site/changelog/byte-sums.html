@@ -1,0 +1,2 @@
+<p>When you write <code>for i in 0..s.size() with total = 0 { total + s.byte(i) }</code>, native builds on x86-64 and ARM64 can sum eight bytes at a time. The same loop works on a borrowed parent or extension without copying the text.</p>
+<p>The compiler checks that the loop covers exactly the string it reads. Integer overflow still traps. Loops with other work in the body, WebAssembly, live reload and test searches keep the ordinary loop.</p>

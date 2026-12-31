@@ -12,6 +12,7 @@ fn texts() -> List<Str> {
     for i in 0..n with all = all.push(base.slice(0, n)) { all.push(base.slice(0, i) ++ "é" ++ base.slice(i + 1, n)) }
   }
 }
+fn middle(s: Str) -> Option<Str> { Some(s.slice(1, s.size() - 1)) }
 fn main() needs Console {
   for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)} ${n % 1024} ${n % 4611686018427387904}") }
   // Fixed-size fills, shared updates, then an edit of the last element in the private copy.
@@ -25,6 +26,11 @@ fn main() needs Console {
     assert "é" ++ "12345é" ++ s == "é12345é${s}"
     assert (s ++ "-extra-data") ++ ":" ++ s == "${s}-extra-data:${s}"
     let bytes = empty_bytes().push_text(s)
+    let expected = for i in 0..bytes.byte_count() with n = -17 { n + bytes.byte_at(i) }
+    let direct = for i in 0..s.size() with n = -17 { n + s.byte(i) }
+    let part = middle("[${s}]").or("missing")
+    let borrowed = for i in 0..part.size() with n = -17 { part.byte(i) + n }
+    assert direct == expected && borrowed == expected
     for i in 0..s.size() - 7 {
       assert empty_bytes().push_text(s).number_at(i, 8) == bytes.number_at(i, 8)
     }
