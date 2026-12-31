@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "http-urls", title: "Parse HTTP and HTTPS URLs", date: "2026-12-31", version: "0.25.0",
+      summary: "Resolve relative links, keep escaped separators intact and build a request target without the fragment.",
+      body: embed "changelog/http-urls.html",
+    },
+    Update {
       slug: "faster-encoding", title: "Faster hex, Base64, Base32 and percent encoding", date: "2026-12-31", version: "0.25.0",
       summary: "Native programs can encode blocks of bytes at once and still report the exact position of a bad Base64 digit.",
       body: embed "changelog/faster-encoding.html",

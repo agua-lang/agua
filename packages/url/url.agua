@@ -1,0 +1,130 @@
+pub enum Scheme { Http, Https }
+pub enum Problem { BadScheme(Int), BadHost(Int), BadPort(Int), BadCharacter(Int), BadEscape(Int), EncodedDot(Int) }
+pub struct Url { scheme: Scheme, host: Str, port: Int, path: Str, query: Option<Str>, fragment: Option<Str> }
+
+fn default_port(scheme: Scheme) -> Int { if scheme == Https { 443 } else { 80 } }
+
+fn read_port(s: Str, start: Int, end: Int) -> Int fails Problem {
+  let n = for i in start..end with n = 0 {
+    let c = s.byte(i)
+    let next = n * 10 + c - 48
+    if !digit(c) || next > 65535 { fail BadPort(i) }
+    next
+  }
+  if n == 0 { fail BadPort(start) }
+  n
+}
+
+// Keep escapes intact. Only inspect decoded bytes when a segment could be
+// an encoded . or .., never to split a path, query or fragment.
+fn component(s: Str, start: Int, end: Int, path: Bool) -> Str fails Problem {
+  let _ = for i in start..end + 1 with segment = start {
+    if i == end || path && s.byte(i) == 47 {
+      if path && i - segment >= 3 && i - segment <= 6 && (s.byte(segment) == 37 || s.byte(segment) == 46) {
+        let part = s.slice(segment, i)
+        let bytes = encoding::from_percent_bytes(part, encoding::Component) catch { _ => fail BadEscape(segment) }
+        if bytes.byte_count() <= 2 && bytes.byte_at(0) == 46 && (bytes.byte_count() == 1 || bytes.byte_at(1) == 46) { fail EncodedDot(segment) }
+      }
+      i + 1
+    } else {
+      let c = s.byte(i)
+      if c == 37 {
+        if end - i < 3 || !hex_digit(s.byte(i + 1)) || !hex_digit(s.byte(i + 2)) { fail BadEscape(i) }
+      // Outside RFC 3986 pchar, slash and (in query or fragment) question mark.
+      } else if c < 33 || c > 126 || c == 34 || c == 35 || c == 60 || c == 62 || path && c == 63 ||
+          c >= 91 && c <= 94 || c == 96 || c >= 123 && c <= 125 { fail BadCharacter(i) }
+      segment
+    }
+  }
+  s.slice(start, end)
+}
+
+// Walk backwards so each .. cancels one segment, including an empty one.
+struct Remaining { skip: Int, parts: List<Str> }
+fn normalize(path: Str) -> Str {
+  if path == "" { "/" } else if path.find_text("/.", 0) == None { path } else {
+    let parts = path.split("/")
+    let trailing = path.ends_with("/.") || path.ends_with("/..")
+    let kept = for i in 1..parts.len() with acc = (Remaining { skip: 0, parts: [] }) {
+      let p = parts[parts.len() - i]
+      if p == "." { acc } else if p == ".." { Remaining { ..acc, skip: acc.skip + 1 } }
+      else if acc.skip > 0 { Remaining { ..acc, skip: acc.skip - 1 } }
+      else { Remaining { skip: 0, parts: acc.parts.push(p) } }
+    }
+    let out = kept.parts.reverse()
+    "/" ++ join(if trailing { out.push("") } else { out }, "/")
+  }
+}
+
+// Consume leading parent references directly against the base. Stop at the
+// root even if there are more parents than directories.
+fn merge(base: Str, end: Int, part: Str, start: Int) -> Str {
+  if end > 1 && base.byte(end - 1) != 47 { merge(base, end - 1, part, start) }
+  else if part.has_at(start, "../") { merge(base, if end > 1 { end - 1 } else { 1 }, part, start + 3) }
+  else if part.has_at(start, "./") { merge(base, end, part, start + 2) }
+  else { normalize(base.slice(0, end) ++ part.slice(start, part.size())) }
+}
+
+fn finish(s: Str, start: Int, scheme: Scheme, host: Str, port: Int, base: Option<Url>) -> Url fails Problem {
+  let hash = s.find_text("#", start).or(s.size())
+  let question = s.find_text("?", start).or(hash)
+  let end = if question < hash { question } else { hash }
+  let part = component(s, start, end, true)?
+  let path = match base {
+    None => normalize(part)
+    Some(b) => if part == "" { b.path } else if part.byte(0) == 47 { normalize(part) }
+      else { merge(b.path, b.path.size(), part, 0) }
+  }
+  let query = if end < hash { Some(component(s, end + 1, hash, false)?) } else {
+    match base { Some(b) => if part == "" { b.query } else { None }, None => None }
+  }
+  let fragment = if hash < s.size() { Some(component(s, hash + 1, s.size(), false)?) } else { None }
+  Url { scheme, host, port, path, query, fragment }
+}
+
+fn authority(s: Str, start: Int, scheme: Scheme) -> Url fails Problem {
+  let split = if start < s.size() && s.byte(start) == 91 {
+    let close = s.scan_ascii("]/?#", start)
+    if close == s.size() || s.byte(close) != 93 { fail BadHost(start) }
+    close + 1
+  } else { s.scan_ascii(":/?#", start) }
+  if split - start > 253 { fail BadHost(start) }
+  let host = checked_host(s.slice(start, split), start)?
+  let end = if split < s.size() && s.byte(split) == 58 { s.scan_ascii("/?#", split + 1) } else { split }
+  if end < s.size() && s.byte(end) != 47 && s.byte(end) != 63 && s.byte(end) != 35 { fail BadHost(end) }
+  let port = if split == end { default_port(scheme) } else {
+    read_port(s, split + 1, end)?
+  }
+  finish(s, end, scheme, host, port, None)?
+}
+
+pub fn parse(text: Str) -> Url fails Problem {
+  // Fold ASCII case only for the four letters of http and the optional s.
+  if text.size() < 7 || bit_or(text.byte(0), 32) != 104 || bit_or(text.byte(1), 32) != 116 ||
+      bit_or(text.byte(2), 32) != 116 || bit_or(text.byte(3), 32) != 112 { fail BadScheme(0) }
+  let secure = bit_or(text.byte(4), 32) == 115
+  let colon = if secure { 5 } else { 4 }
+  if !text.has_at(colon, "://") { fail BadScheme(0) }
+  authority(text, colon + 3, if secure { Https } else { Http })?
+}
+
+pub fn resolve(base: Url, reference: Str) -> Url fails Problem
+  requires base.path.starts_with("/")
+  ensures result.path.starts_with("/")
+{
+  let first = reference.scan_ascii(":/?#", 0)
+  if first < reference.size() && reference.byte(first) == 58 { parse(reference)? }
+  else if reference.starts_with("//") { authority(reference, 2, base.scheme)? }
+  else { finish(reference, 0, base.scheme, base.host, base.port, Some(base))? }
+}
+
+pub fn request_target(url: Url) -> Str ensures result.size() >= url.path.size() {
+  match url.query { None => url.path, Some(q) => url.path ++ "?" ++ q }
+}
+
+pub fn render(url: Url) -> Str ensures result.size() >= url.host.size() {
+  let prefix = if url.scheme == Https { "https://" } else { "http://" }
+  let port = if url.port == default_port(url.scheme) { "" } else { ":${url.port}" }
+  let fragment = match url.fragment { None => "", Some(f) => "#" ++ f }
+  "${prefix}${url.host}${port}${request_target(url)}${fragment}"
+}

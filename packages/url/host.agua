@@ -1,0 +1,87 @@
+fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn hex_digit(c: Int) -> Bool { digit(c) || c >= 65 && c <= 70 || c >= 97 && c <= 102 }
+
+fn lowercase(s: Str) -> Str {
+  let bytes = for i in 0..s.size() with b = empty_bytes() {
+    let c = s.byte(i)
+    b.push_bytes(if c >= 65 && c <= 90 { c + 32 } else { c }, 1)
+  }
+  bytes.copy_text(0, s.size())
+}
+
+fn ipv4(s: Str, start: Int) fails Problem {
+  let parts = s.split(".")
+  if parts.len() != 4 { fail BadHost(start) }
+  let _ = for part in parts with at = start {
+    if part == "" || part.size() > 3 || part.size() > 1 && part.starts_with("0") { fail BadHost(at) }
+    let n = for i in 0..part.size() with n = 0 {
+      if !digit(part.byte(i)) { fail BadHost(at + i) }
+      n * 10 + part.byte(i) - 48
+    }
+    if n > 255 { fail BadHost(at) }
+    at + part.size() + 1
+  }
+}
+
+// Count 16-bit groups on one side of a possible ::. Only the final two
+// groups of the entire address may be written as dotted decimal.
+fn groups(s: Str, start: Int, final: Bool) -> Int fails Problem {
+  if s == "" { 0 } else {
+    let parts = s.split(":")
+    let dotted = final && parts[parts.len() - 1].find_text(".", 0) != None
+    let _ = for i in 0..parts.len() with at = start {
+      let p = parts[i]
+      if dotted && i == parts.len() - 1 { ipv4(p, at)? } else {
+        if p == "" || p.size() > 4 { fail BadHost(at) }
+        for j in 0..p.size() { if !hex_digit(p.byte(j)) { fail BadHost(at + j) } }
+      }
+      at + p.size() + 1
+    }
+    parts.len() + (if dotted { 1 } else { 0 })
+  }
+}
+
+fn checked_host(host: Str, start: Int) -> Str fails Problem {
+  if host == "" || host.size() > 253 { fail BadHost(start) }
+  if host.byte(0) == 91 {
+    if !host.ends_with("]") { fail BadHost(start) }
+    let ip = host.slice(1, host.size() - 1)
+    match ip.find_text("::", 0) {
+      None => if groups(ip, start + 1, true)? != 8 { fail BadHost(start) }
+      Some(i) => {
+        let left = groups(ip.slice(0, i), start + 1, false)?
+        let right = groups(ip.slice(i + 2, ip.size()), start + i + 3, true)?
+        if left + right >= 8 { fail BadHost(start) }
+      }
+    }
+    lowercase(host)
+  } else {
+    // A DNS name fits in 253 bytes. Keep the label start in the low byte
+    // and remember whether we need to make a lowercase copy.
+    let state = for i in 0..host.size() with state = 0 {
+      let label = bit_and(state, 255)
+      let c = host.byte(i)
+      if c == 46 {
+        if i == label || host.byte(i - 1) == 45 { fail BadHost(start + i) }
+        bit_or(bit_and(state, 256), i + 1)
+      } else {
+        if i - label >= 63 { fail BadHost(start + i) }
+        if c >= 97 && c <= 122 || digit(c) || c == 45 && i != label { state }
+        else if c >= 65 && c <= 90 { bit_or(state, 256) }
+        else { fail BadHost(start + i) }
+      }
+    }
+    let last = bit_and(state, 255)
+    if last == host.size() || host.byte(host.size() - 1) == 45 { fail BadHost(start + host.size() - 1) }
+    // A browser may interpret a numeric final label as a legacy IPv4 address.
+    if digit(host.byte(last)) {
+      let numeric = for i in last..host.size() with ok = true { ok && digit(host.byte(i)) }
+      if numeric { ipv4(host, start)? }
+      else if host.size() - last >= 2 && host.byte(last) == 48 && bit_or(host.byte(last + 1), 32) == 120 {
+        let hex = for i in last + 2..host.size() with ok = true { ok && hex_digit(host.byte(i)) }
+        if hex { fail BadHost(start + last) }
+      }
+    }
+    if state < 256 { host } else { lowercase(host) }
+  }
+}

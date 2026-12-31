@@ -415,6 +415,31 @@ Collect before starting another operation on that handle or closing it, or you g
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
 
+## HTTP and HTTPS URLs
+
+The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,
+list `url ../packages/url` and `encoding ../packages/encoding` on separate lines in `gotas.txt`, then run
+`agua lock` with the folder name. Neither gota needs services.
+
+```rust
+let base = url::parse("HTTPS://Example.org:443/docs/start")?
+let link = url::resolve(base, "../search?q=a%2Fb#top")?
+let text = url::render(link) // https://example.org/search?q=a%2Fb#top
+let target = url::request_target(link) // /search?q=a%2Fb
+```
+
+`parse` and `resolve` fail with `url::Problem`. `BadScheme`, `BadHost`, `BadPort`, `BadCharacter`, `BadEscape`
+and `EncodedDot` carry a zero-based byte offset in the input or reference. `Url` holds `scheme` (`Http` or `Https`),
+lowercase `host` (including IPv6 brackets), effective `port` (1 through 65535), absolute `path`, and `query` and
+`fragment` as `Option<Str>`. `None` means absent and `Some("")` means the delimiter was present with no value.
+Rendering omits default ports. Only `request_target` drops the fragment. Neither function validates hand-built fields.
+
+Use ASCII DNS labels without a trailing dot, four decimal IPv4 octets without leading zeros, or bracketed IPv6.
+The parser rejects credentials, raw whitespace, backslashes, non-ASCII input and malformed escapes. It resolves
+literal `.` and `..` segments, rejects their percent-encoded equivalents, and preserves other escapes without
+decoding them. Encode individual components first. An absolute reference or `//host/path` can change the destination.
+Check the resolved destination against your own policy before connecting, including after redirects.
+
 ## URL components, form queries and binary encodings
 
 The [encoding gota](../packages/encoding) needs no services. In a folder next to `packages`, put

@@ -1,0 +1,70 @@
+// Adapted from Blood v0.0.29 std/url_tests.blood (LICENSE-Blood).
+test "Blood host case, effective port and absent versus empty components" {
+  let u = url::parse("HTTPS://Example.COM:8443/Path?K=V#Frag")?
+  assert u.scheme == url::Https && u.host == "example.com" && u.port == 8443
+  assert u.path == "/Path" && u.query == Some("K=V") && u.fragment == Some("Frag")
+  assert url::request_target(u) == "/Path?K=V"
+  assert url::render(u) == "https://example.com:8443/Path?K=V#Frag"
+  let v6 = url::parse("http://[2001:DB8::ABCD]:8080/")?
+  assert v6.host == "[2001:db8::abcd]" && v6.port == 8080
+  let plain = url::parse("https://example.com:443")?
+  assert plain.query == None && plain.fragment == None && plain.port == 443
+  assert url::render(plain) == "https://example.com/"
+  let empty = url::parse("https://example.com/p?#")?
+  assert empty.query == Some("") && empty.fragment == Some("")
+  assert url::request_target(empty) == "/p?"
+  assert url::render(empty) == "https://example.com/p?#"
+}
+
+// rust-url 9f1157d url/tests/unit.rs make_relative and segment cases (LICENSE-rust-url).
+test "Rust relative paths and escaped separators" {
+  let base = url::parse("http://127.0.0.1:8080/test/?foo=bar#123")?
+  let refs = ["video", "video?baz=meh#456", "?baz=meh#456", "../test2/video", "../test?baz=meh#456", "", "#", "?"]
+  let paths = ["/test/video", "/test/video?baz=meh#456", "/test/?baz=meh#456", "/test2/video", "/test?baz=meh#456", "/test/?foo=bar", "/test/?foo=bar#", "/test/?"]
+  for i in 0..refs.len() {
+    assert url::render(url::resolve(base, refs[i])?) == "http://127.0.0.1:8080" ++ paths[i]
+  }
+  for p in ["...", ".a.", "a%2Fb", "a%5Cb", "%252e%252e"] {
+    assert url::resolve(base, p)?.path == "/test/" ++ p
+  }
+}
+
+test "RFC 3986 section 5.4 paths stay within the root and leave queries alone" {
+  let base = url::parse("http://a/b/c/d;p?q")?
+  let refs = ["g", "./g", "g/", "/g", ".", "..", "../..", "../../../g", "/./g", "/../g", "g/./h", "g/../h", "g?y/../x", "g#s/./x", "a//b/../", "/a//../b"]
+  let results = ["/b/c/g", "/b/c/g", "/b/c/g/", "/g", "/b/c/", "/b/", "/", "/g", "/g", "/g", "/b/c/g/h", "/b/c/h", "/b/c/g?y/../x", "/b/c/g#s/./x", "/b/c/a//", "/a/b"]
+  for i in 0..refs.len() { assert url::render(url::resolve(base, refs[i])?) == "http://a" ++ results[i] }
+  assert url::render(url::resolve(base, "//Other:80")?) == "http://other/"
+  assert url::render(url::resolve(base, "https://[::ffff:192.0.2.1]:65535")?) == "https://[::ffff:192.0.2.1]:65535/"
+}
+
+fn accepted(s: Str) -> Bool fails url::Problem { let _ = url::parse(s)?; true }
+
+test "reject ambiguous destinations, controls, malformed escapes and encoded dot segments" {
+  for s in ["", "ftp://x", "http:///x", "http://u@h", "http://x\\y", "https://münchen.de", "http://%31/", "http://.a", "http://x..y", "http://x-", "http://-x", "http://x.",
+    "http://127.1", "http://0177.0.0.1", "http://0x7f000001", "http://1.2.3.256", "http://[:::]", "http://[1::2::3]", "http://[1:2]", "http://[1:2:3:4:5:6:7:8::]", "http://[::1]evil", "http://[::ffff:127.1]",
+    "http://x:", "http://x:0", "http://x:65536", "http://x:123456789012345678901", "http://x/ a", "http://x/\n", "http://x/?%", "http://x/#%XY", "http://x/#a#b", "http://x/%2e", "http://x/.%2E/a", "http://x/%2e.", "http://x/%2E%2e"] {
+    assert !(accepted(s) catch { _ => false })
+  }
+  assert (accepted("http://x/a%2") catch { e => { assert e == url::BadEscape(10); false } }) == false
+  let base = url::parse("https://example.org")?
+  let fallback = url::resolve(base, "../%2e/x") catch { e => { assert e == url::EncodedDot(3); base } }
+  assert fallback == base
+}
+
+test "encoded query data and fragments survive rendering" (value: Str) {
+  let text = encoding::percent(value, encoding::Component)
+  let u = url::parse("https://example.org/p?q=${text}#${text}")?
+  assert url::request_target(u) == "/p?q=${text}"
+  assert url::parse(url::render(u))? == u
+}
+
+test "accepted references render as stable absolute URLs" (reference: Str) {
+  let base = url::parse("HTTPS://Example.org:443/docs/start")?
+  for s in [reference, "//" ++ reference, "/" ++ reference] {
+    let u = url::resolve(base, s) catch { _ => base }
+    assert u.host.size() > 0 && u.port >= 1 && u.port <= 65535
+    assert u.path.starts_with("/") && url::request_target(u).find_text("#", 0) == None
+    assert url::parse(url::render(u))? == u
+  }
+}
