@@ -128,6 +128,8 @@ service Machine {
   // Compares an argument register with a number that takes less than 13 bits.
   fn compare_argument(reg: Int, n: Int)
   fn return_early()
+  // Before the frame of rt_fp_short: return bits or fall through with s intact.
+  fn short_float()
   // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
   // place, so some of its slots need addresses.
   fn open_frame(overflow: Option<Key>, provides: Bool)
@@ -372,6 +374,45 @@ layer X64(
     }
   }
   fn return_early() { become code = code.push_bytes(195, 1) }
+  fn short_float() {
+    // Save the borrowed string. Inline text branches to 0x153. For heap
+    // text rcx = length, rdx = data. At 0x11 strip '-' and set r9 to -1 or 0.
+    become code = code.push_bytes(80, 1).push_bytes(424, 2).push_bytes(21660943, 6).push_bytes(273189704, 4).push_bytes(542149960, 4)
+    become code = code.push_bytes(13185349, 3).push_bytes(2964096, 3).push_bytes(2421, 2)
+    become code = code.push_bytes(12779336, 3).push_bytes(13238088, 3).push_bytes(13238089, 3)
+    // 0x22: require 4..15 bytes. Validate four digits as in rt_fp_short:
+    // XOR ASCII zero, then test high nibbles before and after adding six.
+    become code = code.push_bytes(4232154444, 4).push_bytes(200835913, 4).push_bytes(20088591, 6)
+    become code = code.push_bytes(651, 2).push_bytes(206966894645, 5).push_bytes(1695472808922436, 7)
+    become code = code.push_bytes(12585281, 3).push_bytes(67818912032552769, 7).push_bytes(18121999, 6)
+    // imul eax by 2561, shr 8, mask pairs; imul by 6553601, shr 16.
+    // Advance rdx, set rcx to the end and r10 (the divisor) to one.
+    become code = code.push_bytes(167886953, 6).push_bytes(583873, 3).push_bytes(4278255397, 5).push_bytes(429496844393, 6).push_bytes(1108161, 3)
+    become code = code.push_bytes(13697352, 3).push_bytes(79856456, 4).push_bytes(113217, 6).push_bytes(13252936, 3).push_bytes(11895823, 6)
+    // 0x7b: for each remaining integer digit, rax = rax * 10 + r11.
+    become code = code.push_bytes(448139076, 4).push_bytes(12779336, 3).push_bytes(820740929, 4).push_bytes(167478081, 4).push_bytes(4727, 2)
+    become code = code.push_bytes(2147781960, 4).push_bytes(1124371785, 4).push_bytes(13252936, 3).push_bytes(57973, 2).push_bytes(37609, 5)
+    // 0x9e: only a point may interrupt the digits. Require at least one
+    // byte after it. If there are four, repeat the packed conversion in r8d.
+    become code = code.push_bytes(4277896001, 4).push_bytes(12223759, 6).push_bytes(13707592, 3).push_bytes(11633679, 6)
+    become code = code.push_bytes(83460936, 4).push_bytes(22642, 2).push_bytes(166724, 3).push_bytes(13563782419743041, 7)
+    become code = code.push_bytes(1695472810495301, 7).push_bytes(12781893, 3).push_bytes(67818912032749377, 7).push_bytes(9078031, 6)
+    become code = code.push_bytes(42979060037, 7).push_bytes(149471553, 4).push_bytes(280379757986113, 7).push_bytes(109951192164677, 7).push_bytes(283689281, 4)
+    // rax = rax * 10000 + r8; r10 = 10000; advance four bytes.
+    become code = code.push_bytes(167784769864, 7).push_bytes(12583244, 3).push_bytes(655407681, 6)
+    become code = code.push_bytes(79856456, 4).push_bytes(82412360, 4).push_bytes(8564, 2)
+    // 0x10f: consume the remaining rcx digits, multiplying r10 by ten too.
+    become code = code.push_bytes(448139076, 4).push_bytes(12779336, 3).push_bytes(820740929, 4).push_bytes(167478081, 4).push_bytes(17015, 2)
+    become code = code.push_bytes(2147781960, 4).push_bytes(1124371785, 4).push_bytes(181562189, 4).push_bytes(51711, 2).push_bytes(57205, 2)
+    // 0x130: (rax XOR r9) - r9 signs the integer, keeping zero canonical.
+    // Both cvtsi2sd conversions are exact; divsd rounds only once.
+    become code = code.push_bytes(13119820, 3).push_bytes(13117772, 3).push_bytes(3236892518, 4).push_bytes(825339365618, 5)
+    become code = code.push_bytes(3387887462, 4).push_bytes(868289038834, 5).push_bytes(3244167154, 4)
+    become code = code.push_bytes(826748651622, 5).push_bytes(90, 1).push_bytes(195, 1)
+    // 0x153: inline bytes follow the tag on the stack; rcx = al >> 1.
+    // 0x162: every miss restores rax and enters the ordinary function.
+    become code = code.push_bytes(13153807, 3).push_bytes(59857, 2).push_bytes(4904488264, 5).push_bytes(1099511541737, 5).push_bytes(88, 1)
+  }
   fn open_frame(overflow: Option<Key>, provides: Bool) {
     become fixed = provides
     // This jumps before anything is on the stack, so that it looks like a call. Windows wants rsp to be a multiple of 16.
@@ -1047,6 +1088,7 @@ layer Arm64(
     become code = a_word(code, (if n < 0 { 2969567232 - n * 1024 } else { 4043309056 + n * 1024 }) + reg * 32 + 31)
   }
   fn return_early() { become code = a_word(code, 3596551104) }
+  fn short_float() {}
   fn open_frame(overflow: Option<Key>, provides: Bool) {
     become fixed = provides
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..

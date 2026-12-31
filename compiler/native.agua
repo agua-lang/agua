@@ -353,6 +353,7 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let body_form = if f.post == [] { form } else { AsValue }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     let top = Machine.new_label()
+    if g.raw && name == "rt_fp_short" { Machine.short_float() }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
     let body = if split { f.body } else { answer_early(f.body, inputs) }

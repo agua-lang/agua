@@ -177,6 +177,7 @@ layer Wasm(
   // The host notices when the stack is used up.
   fn compare_argument(reg: Int, n: Int) { become compared = Some(Compared { left: reg, right: Num(n) }) }
   fn return_early() { trap("WebAssembly returns only at the end") }
+  fn short_float() {}
   fn open_frame(_overflow: Option<Key>, provides: Bool) { become framed = provides }
   fn count_step(_stop: Key) { trap("WebAssembly cannot search for counterexamples yet") }
   fn close_frame(n: Int) { become words = n }
