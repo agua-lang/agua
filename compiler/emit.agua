@@ -931,7 +931,18 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
     KCall(name, open_targs, args) => {
       let sig = must(p.sigs.lookup(name))
       let targs = actual_all(open_targs)
-      let atoms = emit_atoms(args, turns(e))
+      // The C runtime reads numbers directly from the same layout as Str.
+      // Match native word_of_text so a scan never copies the whole text per word.
+      let inputs = if name == "number_at" {
+        match args[0].kind {
+          KCall("push_text", _, parts) => match parts[0].kind {
+            KCall("empty_bytes", _, _) => args.set(0, parts[1])
+            _ => args
+          }
+          _ => args
+        }
+      } else { args }
+      let atoms = emit_atoms(inputs, turns(e))
       let values = for a in atoms with out = [] { out.push(moved(a.ty, a.name)) }
       if sig.has_body {
         let id = func_name(name, targs)

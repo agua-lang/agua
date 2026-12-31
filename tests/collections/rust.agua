@@ -142,6 +142,12 @@ test "malformed UTF-8 fails at the lead byte before slicing" {
     let b = for byte in bytes with buf = empty_bytes().push_text("é a") { buf.push_bytes(byte,1) }
     let s = b.copy_text(0,b.byte_count())
     assert (text::scalar_count(s) catch { i => -i }) == -4
+    // Leave a full word to read and put the bad sequence in either half.
+    for prefix in ["", "水", "💧", "\nabcdef"] {
+      let padded = for byte in bytes with buf = empty_bytes().push_text(prefix) { buf.push_bytes(byte, 1) }
+      let word = padded.push_text("abcdefgh").copy_text(0, padded.byte_count() + 8)
+      assert (text::scalar_count(word) catch { i => -1 - i }) == -1 - prefix.size()
+    }
     assert (text::scalars(s) catch { i => [-i] }) == [-4]
     assert (text::split_whitespace(s) catch { i => ["bad ${i}"] }) == ["bad 4"]
     assert (text::trim_whitespace(s) catch { i => "bad ${i}" }) == "bad 4"

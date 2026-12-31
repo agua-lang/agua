@@ -212,9 +212,13 @@ fn rt_bury(p: Int, t: Int) {
     rt_drop_buffer(p, 32 + rt_load(p + 24) * 8)
   } else if kind == 6 {
     let entries = rt_load(p + 32)
-    for i in 0..rt_load(p + 16) {
-      if rt_load(rt_load(t + 8)) >= 3 { rt_rel(rt_load(entries + i * 16)) }
-      if rt_load(rt_load(t + 16)) >= 3 { rt_rel(rt_load(entries + i * 16 + 8)) }
+    let keys = rt_load(rt_load(t + 8)) >= 3
+    let values = rt_load(rt_load(t + 16)) >= 3
+    if keys || values {
+      for i in 0..rt_load(p + 16) {
+        if keys { rt_rel(rt_load(entries + i * 16)) }
+        if values { rt_rel(rt_load(entries + i * 16 + 8)) }
+      }
     }
     rt_drop_buffer(entries, rt_load(p + 24) * 16)
     rt_drop_buffer(rt_load(p + 48), rt_load(p + 40) * 4)
@@ -1359,7 +1363,14 @@ fn rt_new_slots(m: Int, room: Int) {
   let slots = rt_alloc(room * 8)
   rt_store(m + 40, room * 2)
   rt_store(m + 48, slots)
-  for i in 0..room { rt_store(slots + i * 8, 0) }
+  // Map capacity starts at four and doubles on growth.
+  for i in 0..rt_shr(room, 2) {
+    let p = slots + i * 32
+    rt_store(p, 0)
+    rt_store(p + 8, 0)
+    rt_store(p + 16, 0)
+    rt_store(p + 24, 0)
+  }
 }
 fn rt_map(t: Int) -> Int { rt_new_map(t, 4) }
 
@@ -1375,7 +1386,18 @@ fn rt_word_set(xs: Int, t: Int) -> Int {
   let mask = room * 2 - 1
   let used = for i in 0..limit with used = 0 {
     let key = rt_load(xs + 32 + i * 8)
-    rt_insert_word(entries, slots, mask, key, rt_mix(key, 1), used)
+    let x = bit_xor(key, 1) * -7046029254386353131
+    let home = bit_and(bit_xor(x, rt_shr(x, 44)), mask)
+    let n = bit_and(rt_shr(rt_load(slots + rt_shr(home, 1) * 8), home * 32), 4294967295)
+    let slot = if n == 0 { home } else if rt_load(entries + n * 16 - 16) == key { -1 }
+      else { rt_word_slot(entries, slots, mask, key, home + 1) }
+    if slot < 0 { used } else {
+      let word = slots + rt_shr(slot, 1) * 8
+      rt_store(word, bit_or(rt_load(word), rt_shl(used + 1, slot * 32)))
+      rt_store(entries + used * 16, key)
+      rt_store(entries + used * 16 + 8, 0)
+      used + 1
+    }
   }
   rt_store(m + 16, used)
   let base = if room >= 256 && used * 8 < room {
@@ -1386,19 +1408,12 @@ fn rt_word_set(xs: Int, t: Int) -> Int {
   for i in limit..n with out = base { rt_put_word(out, rt_load(xs + 32 + i * 8), 0) }
 }
 
-fn rt_insert_word(entries: Int, table: Int, mask: Int, key: Int, h: Int, used: Int) -> Int {
+// On collision return a vacant slot, or -1 for a duplicate.
+fn rt_word_slot(entries: Int, table: Int, mask: Int, key: Int, h: Int) -> Int {
   let i = bit_and(h, mask)
-  let word = table + rt_shr(i, 1) * 8
-  let slots = rt_load(word)
-  let shift = bit_and(i, 1) * 32
-  let n = bit_and(rt_shr(slots, shift), 4294967295)
-  if n == 0 {
-    rt_store(entries + used * 16, key)
-    rt_store(entries + used * 16 + 8, 0)
-    rt_store(word, bit_or(slots, rt_shl(used + 1, shift)))
-    used + 1
-  } else if rt_load(entries + n * 16 - 16) == key { used }
-  else { rt_insert_word(entries, table, mask, key, i + 1, used) }
+  let n = bit_and(rt_shr(rt_load(table + rt_shr(i, 1) * 8), i * 32), 4294967295)
+  if n == 0 { i } else if rt_load(entries + n * 16 - 16) == key { -1 }
+  else { rt_word_slot(entries, table, mask, key, i + 1) }
 }
 
 // A slot holds the number of an entry plus one, or 0. A word has two.
@@ -1590,9 +1605,19 @@ fn rt_has(m: Int, key: Int) -> Bool {
 fn rt_keys(m: Int, t: Int) -> Int {
   let n = rt_load(m + 16)
   let out = rt_list(t, n, n)
-  for i in 0..n {
-    let key = rt_load(rt_load(m + 32) + i * 16)
-    rt_store(out + i * 8 + 32, if rt_load(rt_load(t + 8)) >= 3 { rt_keep(key) } else { key })
+  let entries = rt_load(m + 32)
+  if rt_load(rt_load(t + 8)) >= 3 {
+    for i in 0..n { rt_store(out + i * 8 + 32, rt_keep(rt_load(entries + i * 16))) }
+  } else {
+    for i in 0..rt_shr(n, 2) {
+      let p = entries + i * 64
+      let q = out + 32 + i * 32
+      rt_store(q, rt_load(p))
+      rt_store(q + 8, rt_load(p + 16))
+      rt_store(q + 16, rt_load(p + 32))
+      rt_store(q + 24, rt_load(p + 48))
+    }
+    for i in bit_and(n, -4)..n { rt_store(out + i * 8 + 32, rt_load(entries + i * 16)) }
   }
   rt_rel(m)
   out
