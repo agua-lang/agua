@@ -145,7 +145,7 @@ npx wrangler dev
 The site is a gota of the registry that may use no services, so nothing in it can reach accounts or releases. After a change to
 it, run `agua lock registry`.
 
-`sh tools/highlight.sh` uses `build/agua` and `jq` to add the browser lexer and its loader as static assets.
+`sh tools/highlight.sh` uses `build/agua` and `jq` to add the browser lexer as a static Wasm asset. The site serves the loader.
 In changelog entries, wrap escaped Agua source in `<code class="language-agua">` inside a `<pre class="panel" tabindex="0">`
 or inline. The text stays readable without JavaScript. Leave shell commands and output unmarked.
 

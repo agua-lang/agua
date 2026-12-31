@@ -1,4 +1,4 @@
-// Agua's Console uses a single WASI buffer per read or write. The lexer sees
+// Agua's Console uses one WASI buffer per read or write. The lexer sees
 // UTF-8 bytes, so slice those same bytes rather than indexing a JS string.
 function ranges(program, input) {
   let position = 0

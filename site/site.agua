@@ -21,6 +21,8 @@ pub fn respond(request: Request) -> Response {
     file("image/svg+xml", embed "tiles.svg")
   } else if request.path == "/pool.js" {
     file("text/javascript", embed "pool.js")
+  } else if request.path == "/highlight.js" {
+    file("text/javascript", embed "highlight.js")
   } else {
     match page(request.path, request.query) {
       Some(found) => shown(200, found)
@@ -35,7 +37,7 @@ fn file(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == No
 
 // Browsers and Cloudflare keep files for hours, so a page asks for them by what is in them, and is itself never kept unasked.
 pub fn version() -> Int {
-  empty_bytes().push_text(embed "style.css").push_text(embed "font.css").push_text(embed "pool.js").push_text(embed "functions.txt").digest(1)
+  empty_bytes().push_text(embed "style.css").push_text(embed "font.css").push_text(embed "pool.js").push_text(embed "highlight.js").push_text(embed "functions.txt").digest(1)
 }
 
 // The drawing of the word `agua`, which a page uses as `#agua`.
@@ -63,7 +65,7 @@ fn page(path: Str, query: Str) -> Option<Page> {
 fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
   let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
   let head = if p.body.find_text("language-agua", 0) == None { p.head } else {
-    p.head ++ "<script type=\"module\" src=\"/highlight.js\"></script>\n"
+    p.head ++ "<script type=\"module\" src=\"/highlight.js?{version}\"></script>\n"
   }
   let html = (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(head).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: html }
