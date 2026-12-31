@@ -345,7 +345,9 @@ enum ReturnForm { AsValue, AsOption, AsSize, AsView }
 fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
-  let own = if f.post == [] && !in_layer { Some(Own { name, targs, params: inputs }) } else { None }
+  let own = if f.post == [] && !in_layer {
+    Some(Own { name, targs, params: inputs, stream: if form == AsValue { stream_parameter(w, name, f, inputs) } else { -1 } })
+  } else { None }
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   let split = form != AsValue
   let body_form = if f.post == [] { form } else { AsValue }
@@ -363,6 +365,18 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
+    // The original argument stays owned until the function returns. Only its four local words advance.
+    match own {
+      Some(o) => if o.stream >= 0 {
+        Machine.load_slot(1, o.stream)
+        for i in 0..4 {
+          Machine.load_at(0, 1, 24 + 8 * i)
+          let _ = stash(TyInt)
+        }
+        if w.target.ends_with("x64") { stream_batches(body, o, top) }
+      }
+      None => ()
+    }
     // Keep the tag or view bounds beyond the parameters until cleanup finishes.
     if split { let _ = Gen.new_slot() }
     if form == AsView { let _ = Gen.new_slot() }
@@ -381,6 +395,12 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
       if split { unpack_option(ret, inputs.len(), form) }
     }
     if known_type(f.body.ty) != TyNever {
+      match own {
+        Some(o) => if o.stream >= 0 && live_holds(Gen.held(), 0).len() == 1 && Machine.release_last(o.stream) {
+          let _ = Gen.give(o.stream)
+        }
+        None => ()
+      }
       close_scope(0, ret)
       if split { Machine.load_slot(1, inputs.len()) }
       if form == AsView { Machine.load_slot(2, inputs.len() + 1) }

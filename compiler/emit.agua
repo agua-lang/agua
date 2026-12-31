@@ -8,7 +8,7 @@ struct FuncKey { name: Str, targs: List<Ty> }
 struct Provision { by: Str, inst: Str }
 
 // The function being generated, for when calling itself last can loop instead.
-struct Own { name: Str, targs: List<Ty>, params: List<TInput> }
+struct Own { name: Str, targs: List<Ty>, params: List<TInput>, stream: Int }
 
 struct Ctx {
   by: Map<Str, Ty>,
@@ -338,7 +338,7 @@ fn emit_jobs() needs Writing {
         Writing.decl("static const char *const req_${job.id}[] = {${texts.join(", ")}};")
       }
       // A function with postconditions still has work to do after its last call.
-      let own = if f.post == [] { Some(Own { name: job.name, targs: job.targs, params: inputs }) } else { None }
+      let own = if f.post == [] { Some(Own { name: job.name, targs: job.targs, params: inputs, stream: -1 }) } else { None }
       emit_function(f, job.name, job.id, [], by, own)
       emit_jobs()
     }

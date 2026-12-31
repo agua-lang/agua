@@ -176,6 +176,14 @@ service Machine {
   fn divide(remainder: Bool)
   fn shift(left: Bool)
   fn shift_by(left: Bool, n: Int)
+  fn rotate_left(n: Int)
+  // Releases the final record when only the result in register 0 is still live.
+  fn release_last(slot: Int) -> Bool
+  fn sum_homes(first: Int, second: Int) -> Bool
+  fn advance_homes(base: Int) -> Bool
+  fn combine_home(slot: Int, op: Op) -> Bool
+  // XOR directly into the destination when both slots have registers.
+  fn xor_homes(to: Int, from: Int) -> Bool
   // Sets register 0 to whether the last comparison came out as `condition`.
   fn truth(condition: Int)
   fn jump(label: Int)
@@ -559,6 +567,55 @@ layer X64(
   fn shift(left: Bool) { become code = code.push_bytes(if left { 14734152 } else { 15258440 }, 3) }
   fn shift_by(left: Bool, n: Int) {
     become code = code.push_bytes(if left { 14729544 } else { 15253832 }, 3).push_bytes(n, 1)
+  }
+  fn rotate_left(n: Int) { become code = code.push_bytes(12632392, 3).push_bytes(n, 1) } // rol rax, n
+  fn release_last(slot: Int) -> Bool {
+    // This call cannot clobber a live slot, so the loop may still use caller-saved registers.
+    // Push rax twice for stack alignment, release the record, then restore rax.
+    let home = home_at(homes, slot)
+    let saved = code.push_bytes(20560, 2)
+    let loaded = if home < 0 { x_mem(saved, 139, 1, 0, 5, x_slot(slot)) } else { x_regs(saved, 139, 1, 0, home) }
+    become code = loaded.push_bytes(232, 1).push_bytes(0, 4)
+    become refs = refs.push(Ref { at: code.byte_count() - 4, to: ReleaseKey, add: 0, width: 0 })
+    become code = code.push_bytes(22616, 2)
+    true
+  }
+  fn sum_homes(first: Int, second: Int) -> Bool {
+    let a = home_at(homes, first)
+    let b = home_at(homes, second)
+    if a < 0 || b < 0 || b % 8 == 5 { false } else {
+      // lea rax, [b + a]. A base of rbp or r13 would need a displacement.
+      become code = code.push_bytes(72 + 2 * (a / 8) + b / 8, 1).push_bytes(1165, 2).push_bytes(a % 8 * 8 + b % 8, 1)
+      true
+    }
+  }
+  fn advance_homes(base: Int) -> Bool {
+    let a = home_at(homes, base)
+    let b = home_at(homes, base + 1)
+    let c = home_at(homes, base + 2)
+    let d = home_at(homes, base + 3)
+    if a < 0 || b < 0 || c < 0 || d < 0 { false } else {
+      become code = x_regs(code, 139, 1, 0, b).push_bytes(14729544, 3).push_bytes(17, 1)
+      become code = x_regs(code, 51, 1, c, a)
+      become code = x_regs(code, 51, 1, d, b)
+      become code = x_regs(code, 51, 1, b, c)
+      become code = x_regs(code, 51, 1, a, d)
+      become code = x_regs(code, 51, 1, c, 0)
+      become code = x_regs(code, 193, 1, 0, d).push_bytes(45, 1)
+      true
+    }
+  }
+  fn combine_home(slot: Int, op: Op) -> Bool {
+    let dest = home_at(homes, slot)
+    if dest < 0 { false } else {
+      become code = x_regs(code, match op { OpXor => 51, OpOr => 11, OpAnd => 35, _ => trap("expected a bitwise operation") }, 1, dest, 0)
+      true
+    }
+  }
+  fn xor_homes(to: Int, from: Int) -> Bool {
+    let a = home_at(homes, to)
+    let b = home_at(homes, from)
+    if a < 0 || b < 0 { false } else { become code = x_regs(code, 51, 1, a, b); true }
   }
   fn truth(condition: Int) {
     // setcc al; movzx eax, al
@@ -1204,6 +1261,16 @@ layer Arm64(
   fn shift_by(left: Bool, n: Int) {
     let bits = if left { (64 - n) % 64 * 65536 + (63 - n) * 1024 } else { n * 65536 + 63 * 1024 }
     become code = a_word(code, 3544186880 + bits)
+  }
+  fn rotate_left(n: Int) { become code = a_word(code, 2478833664 + (64 - n) * 1024) } // ror x0, x0, 64-n
+  fn release_last(slot: Int) -> Bool { false }
+  fn sum_homes(first: Int, second: Int) -> Bool { false }
+  fn advance_homes(base: Int) -> Bool { false }
+  fn combine_home(slot: Int, op: Op) -> Bool { false }
+  fn xor_homes(to: Int, from: Int) -> Bool {
+    let a = home_at(homes, to)
+    let b = home_at(homes, from)
+    if a < 0 || b < 0 { false } else { become code = a_regs(code, 3388997632, a, a, b); true }
   }
   fn truth(condition: Int) {
     become code = a_word(code, 2594113504 + bit_xor(a_condition(condition), 1) * 4096)

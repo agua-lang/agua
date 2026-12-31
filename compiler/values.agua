@@ -1464,6 +1464,148 @@ fn fails_with(call: TExpr) -> Ty needs Gen {
   }
 }
 
+// A stream can stay in four slots just after the parameters if nobody sees the record. Every jump must
+// advance that same stream exactly once. Keep calls, captures and checks on the ordinary path otherwise.
+fn stream_parameter(w: Whole, name: Str, f: TFunc, inputs: List<TInput>) -> Int {
+  if w.live || w.cases != None || f.pre != [] || f.sig.tparams != [] || !w.names.types.has("seeded" ++ "::Generator") { -1 } else {
+    for i in 0..inputs.len() with index = -1 {
+      if inputs[i].ty == TyNamed("seeded" ++ "::Generator", []) && starts_again(f.body, name) &&
+          stream_uses(f.body, name, i, inputs[i].id, true) { i } else { index }
+    }
+  }
+}
+
+fn stream_uses(e: TExpr, name: Str, index: Int, id: Int, tail: Bool) -> Bool {
+  match e.kind {
+    KVar(x, _) => x != id
+    KCall(called, _, args) => if called == name {
+      tail && (for i in 0..args.len() with ok = true {
+        if i == index {
+          ok && (match args[i].kind { KCall(step, _, a) => step == "seeded" ++ "::next" && reads_id(a[0], id), _ => false })
+        } else { ok && stream_uses(args[i], name, index, id, false) }
+      })
+    } else {
+      called == "seeded" ++ "::value" && reads_id(args[0], id) ||
+        (for a in args with ok = true { ok && stream_uses(a, name, index, id, false) })
+    }
+    KBlock(all) => for i in 0..all.len() with ok = true { ok && stream_uses(all[i], name, index, id, tail && i + 1 == all.len()) }
+    KIf(cond, yes, no) => stream_uses(cond, name, index, id, false) && stream_uses(yes, name, index, id, tail) &&
+      (no == None || stream_uses(must(no), name, index, id, tail))
+    KLoop(_) => false
+    _ => for a in children(e) with ok = true { ok && stream_uses(a, name, index, id, false) }
+  }
+}
+
+// If only the termination test observes the count, decrement it once for four steps.
+// The ordinary loop handles the remainder, including negative counts and their overflow check.
+fn stream_batches(body: TExpr, own: Own, top: Int) needs Gen, Machine {
+  match only(body).kind {
+    KIf(cond, _, Some(more)) => match only(more).kind {
+      KCall(name, _, args) => match asked_of_argument(cond, own.params) {
+        Some(asked) => if name == own.name && asked.condition == if_equal() && asked.n == 0 && own.params[asked.reg].ty == TyInt {
+          let count = asked.reg
+          let id = own.params[count].id
+          let step = match args[count].kind { KBin("-", x, y) => reads_id(x, id) && constant(y) == Some(1), _ => false }
+          let acc = for i in 0..args.len() with found = -1 {
+            if i == count || i == own.stream { found }
+            else if own.params[i].ty != TyInt { -2 }
+            else if reads_id(args[i], own.params[i].id) { found }
+            else if found == -1 && !reads(args[i], map()).has(any_of(id)) { i } else { -2 }
+          }
+          if step && acc >= 0 && small_update(args[acc], 10) >= 0 {
+            let again = Machine.new_label()
+            Machine.load_slot(0, count)
+            Machine.apply(OpCompare, Num(4), None)
+            Machine.jump_if(if_less(), top)
+            Machine.place_label(again)
+            for _ in 0..4 {
+              update_word(args[acc], acc, own.params[acc].id)
+              stream_next(args.len())
+            }
+            Machine.load_slot(0, count)
+            Machine.apply(OpSub, Num(4), None)
+            Machine.store_slot(count, 0)
+            Machine.apply(OpCompare, Num(4), None)
+            Machine.jump_if(if_at_least(), again)
+          }
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+}
+
+// A bitwise reduction can combine the next word directly into the accumulator's register.
+fn update_word(e: TExpr, slot: Int, id: Int) needs Gen, Machine {
+  let op = match e.kind {
+    KCall(name, _, xs) => if xs.len() == 2 && reads_id(xs[0], id) {
+      match name { "bit_xor" => Some(OpXor), "bit_or" => Some(OpOr), "bit_and" => Some(OpAnd), _ => None }
+    } else { None }
+    _ => None
+  }
+  match op {
+    Some(by) => {
+      value(children(e)[1], false)
+      if !Machine.combine_home(slot, by) {
+        Machine.apply(by, InSlot(slot), None)
+        Machine.store_slot(slot, 0)
+      }
+    }
+    None => { value(e, false); Machine.store_slot(slot, 0) }
+  }
+}
+
+// Bound code growth and duplicate only expressions with no calls or owners to move.
+fn small_update(e: TExpr, left: Int) -> Int {
+  match e.kind {
+    KCall(name, _, args) => if name == "seeded" ++ "::value" && is_variable(args[0]) { left - 1 }
+      else if name == "bit_xor" || name == "bit_and" || name == "bit_or" { small_update(args[1], small_update(args[0], left - 1)) }
+      else { -1 }
+    KBin("+", x, y) => small_update(y, small_update(x, left - 1))
+    KVar(_, _) => left - 1
+    KInt(_) => left - 1
+    _ => -1
+  }
+}
+
+// The built-in module fixes the xoshiro256++ sequence. Its sum wraps; arithmetic in the caller still traps.
+fn stream_value(base: Int) needs Machine {
+  if !Machine.sum_homes(base, base + 3) {
+    Machine.load_slot(0, base)
+    Machine.apply(OpAdd, InSlot(base + 3), None)
+  }
+  Machine.rotate_left(23)
+  Machine.apply(OpAdd, InSlot(base), None)
+}
+
+fn xor_slots(to: Int, from: Int) needs Machine {
+  if !Machine.xor_homes(to, from) {
+    Machine.load_slot(0, to)
+    Machine.apply(OpXor, InSlot(from), None)
+    Machine.store_slot(to, 0)
+  }
+}
+
+fn stream_next(base: Int) needs Machine {
+  if !Machine.advance_homes(base) {
+    Machine.load_slot(0, base + 1)
+    Machine.shift_by(true, 17)
+    Machine.copy(1, 0)
+    xor_slots(base + 2, base)
+    xor_slots(base + 3, base + 1)
+    xor_slots(base + 1, base + 2)
+    xor_slots(base, base + 3)
+    Machine.load_slot(0, base + 2)
+    Machine.apply(OpXor, Second, None)
+    Machine.store_slot(base + 2, 0)
+    Machine.load_slot(0, base + 3)
+    Machine.rotate_left(45)
+    Machine.store_slot(base + 3, 0)
+  }
+}
+
 // Returns whether the call became a jump to the start of this function.
 fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
   let w = Gen.whole()
@@ -1471,22 +1613,35 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
     KCall(name, open_types, args) => {
       let sig = must(w.names.sigs.lookup(name))
       let targs = known_types(open_types)
-      if !sig.has_body {
+      let own = Gen.own()
+      let stream = match own { Some(o) => o.stream, None => -1 }
+      if stream >= 0 && name == "seeded" ++ "::value" && reads_id(args[0], must(own).params[stream].id) {
+        stream_value(must(own).params.len())
+        false
+      } else if !sig.has_body {
         if !instruction(name, args) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
         let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form) }
-        let again = match Gen.own() {
-          Some(own) => tail && own.name == name && own.targs == targs
+        let again = match own {
+          Some(o) => tail && o.name == name && o.targs == targs
           None => false
         }
         let checked = sig.pre != []
         if checked || again {
           let depth = Gen.depth()
           let none = for _ in args with slots = [] { slots.push(-1) }
-          let slots = for i in turns(e) with slots = none {
+          let order = turns(e)
+          let slots = for k in 0..order.len() with slots = none {
+            let i = order[k]
             // A jump to the start changes the variables, so they cannot be read later.
-            if constant(args[i]) != None || again && stays(args[i], i) { slots } else { slots.set(i, waiting_value(args[i])) }
+            if constant(args[i]) != None || again && (i == stream || stays(args[i], i)) { slots }
+            else if again && stream >= 0 && known_type(args[i].ty) == TyInt &&
+                (for j in k + 1..order.len() with safe = true { safe && !reads(args[order[j]], map()).has(any_of(must(own).params[i].id)) }) {
+              // No argument can still read this parameter, and an integer has no owner to release.
+              update_word(args[i], i, must(own).params[i].id)
+              slots.set(i, i)
+            } else { slots.set(i, waiting_value(args[i])) }
           }
           if checked {
             for i in 0..args.len() { if i >= 8 { pass_borrowed(i, args[i], slots[i]) } }
@@ -1565,7 +1720,10 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   // Everything but the parameters and the waiting arguments goes out of scope.
   for h in live_holds(holds, 0).reverse() { if h.slot >= n && !slots.contains(h.slot) { release_hold(h) } }
   for i in 0..n {
-    if slots[i] >= 0 || !stays(args[i], i) {
+    if i == own.stream {
+      // All other arguments, including reads of the old word, have already been evaluated.
+      stream_next(n)
+    } else if slots[i] != i && (slots[i] >= 0 || !stays(args[i], i)) {
       argument(0, args[i], slots[i])
       let dead = held_at(holds, i, holds.len() - 1) < 0
       if dead { Machine.store_slot(i, 0) } else { replace_slot(i, own.params[i].ty, args[i]) }

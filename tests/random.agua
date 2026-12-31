@@ -28,8 +28,15 @@
 // IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
-fn matches(g: seeded::Generator, expected: List<Int>, i: Int) -> Bool requires i >= 0 && i <= expected.len() {
-  i == expected.len() || seeded::value(g) == expected[i] && matches(seeded::next(g), expected, i + 1)
+fn matches(g: seeded::Generator, expected: List<Int>, i: Int) -> Bool {
+  if i < 0 || i >= expected.len() { i == expected.len() } else if seeded::value(g) != expected[i] { false }
+  else { matches(seeded::next(g), expected, i + 1) }
+}
+
+fn draw(i: Int, g: seeded::Generator, words: List<Int>, total: Int) -> Int {
+  if i < 0 || i >= words.len() { total } else {
+    draw(i + 1, seeded::next(g), words, bit_xor(total, bit_xor(words[i], seeded::value(g))))
+  }
 }
 
 test "advancing a copy preserves the original stream" (seed: Int) {
@@ -56,6 +63,12 @@ fn accepts(size: Int) -> Bool needs SecureRandom fails RandomError {
 }
 
 fn main() needs Console, SecureRandom fails RandomError {
+  let original = seeded::xoshiro256pp(-73)
+  let first = seeded::value(original)
+  let second = seeded::value(seeded::next(original))
+  assert draw(0, original, [], 17) == 17
+  assert draw(0, original, [2, 1], 17) == bit_xor(18, bit_xor(first, second))
+  assert seeded::value(original) == first
   // Interpret the same 64 bits as signed Int.
   assert matches(seeded::Generator { a: 1, b: 2, c: 3, d: 4 }, [
     41943041, 58720359, 3588806011781223, 3591011842654386, -9218127359498767411,
