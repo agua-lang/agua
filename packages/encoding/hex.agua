@@ -1,0 +1,21 @@
+pub enum Case { Lower, Upper }
+
+pub fn hex(data: Bytes, style: Case) -> Str ensures result.size() == 2 * data.byte_count() {
+  let digits = if style == Lower { "0123456789abcdef" } else { "0123456789ABCDEF" }
+  let out = for i in 0..data.byte_count() with out = empty_bytes() {
+    let c = data.byte_at(i)
+    out.push_bytes(digits.byte(shift_right(c, 4)) + digits.byte(bit_and(c, 15)) * 256, 2)
+  }
+  out.copy_text(0, out.byte_count())
+}
+
+pub fn from_hex(s: Str) -> Bytes fails Int ensures result.byte_count() == s.size() / 2 {
+  if s.size() % 2 != 0 { fail s.size() }
+  for i in 0..s.size() / 2 with out = empty_bytes() {
+    let a = nibble(s.byte(2 * i))
+    let b = nibble(s.byte(2 * i + 1))
+    if a < 0 { fail 2 * i }
+    if b < 0 { fail 2 * i + 1 }
+    out.push_bytes(a * 16 + b, 1)
+  }
+}

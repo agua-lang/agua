@@ -415,6 +415,34 @@ Collect before starting another operation on that handle or closing it, or you g
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
 
+## URL components, form queries and binary encodings
+
+The [encoding gota](../packages/encoding) needs no services. In a folder next to `packages`, put
+`encoding ../packages/encoding` in `gotas.txt` and run `agua lock` with the folder name. Use a component for a
+single path segment, not a whole URL. A query has no leading `?`.
+
+```rust
+let segment = encoding::percent("a/b +", encoding::Component) // a%2Fb%20%2B
+let params = encoding::query([encoding::Pair { name: "q", value: "C++ & café" }]) // q=C%2B%2B+%26+caf%C3%A9
+let token = encoding::base64(empty_bytes().push_text("hi"), encoding::UrlNoPad) // aGk
+```
+
+`Component` leaves letters, digits and `-._~` alone. `Form` uses `-._*` instead and writes spaces as `+`.
+Only `Form` reads `+` as space. `from_query` reads form pairs in order, including repeated names. It skips empty
+fields between `&` and reads a bare name as an empty value. `from_percent` and `from_query` fail with
+`BadEscape(i)` at the `%` or `InvalidUtf8(i)` at the start of the affected field. Offsets count input bytes from
+zero. For arbitrary bytes use `percent_bytes` and `from_percent_bytes` instead of decoding to text.
+
+| Encode `Bytes` to `Str` | Choose a spelling | Decode `Str` to `Bytes` |
+|---|---|---|
+| `base64(data, kind)` | `Standard`, `StandardNoPad`, `Url`, `UrlNoPad` | `from_base64(s, kind)` |
+| `base32(data, kind)` | `Classic`, `ClassicNoPad`, `ExtendedHex`, `ExtendedHexNoPad` | `from_base32(s, kind)` |
+| `hex(data, style)` | `Lower`, `Upper` | `from_hex(s)` accepts either case |
+
+These decoders `fail` with an `Int` byte offset, which can equal the input length for a length error.
+Base32 and Base64 require the selected RFC 4648 alphabet and padding, reject whitespace and require zero
+unused bits. Base32 uses uppercase letters. No decoder repairs invalid input or returns a partial result.
+
 ## Randomness
 
 For a secret, ask the system for bytes. A gota needs permission to use `SecureRandom`.

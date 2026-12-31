@@ -1,0 +1,72 @@
+pub enum Base64 { Standard, StandardNoPad, Url, UrlNoPad }
+
+fn padded(kind: Base64) -> Bool { kind == Standard || kind == Url }
+
+pub fn base64(data: Bytes, kind: Base64) -> Str ensures result.size() >= data.byte_count() {
+  let alphabet = if kind == Standard || kind == StandardNoPad {
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
+  let n = data.byte_count()
+  let out = for i in 0..n / 3 with out = empty_bytes() {
+    let j = i * 3
+    let a = data.byte_at(j)
+    let b = data.byte_at(j + 1)
+    let c = data.byte_at(j + 2)
+    let word = alphabet.byte(shift_right(a, 2)) + 256 * alphabet.byte(bit_and(a, 3) * 16 + shift_right(b, 4))
+      + 65536 * alphabet.byte(bit_and(b, 15) * 4 + shift_right(c, 6)) + 16777216 * alphabet.byte(bit_and(c, 63))
+    out.push_bytes(word, 4)
+  }
+  let tail = n % 3
+  let all = if tail == 0 { out } else {
+    let a = data.byte_at(n - tail)
+    let b = if tail == 2 { data.byte_at(n - 1) } else { 0 }
+    let first = out.push_bytes(alphabet.byte(shift_right(a, 2)), 1).push_bytes(alphabet.byte(bit_and(a, 3) * 16 + shift_right(b, 4)), 1)
+    let last = if tail == 2 { first.push_bytes(alphabet.byte(bit_and(b, 15) * 4), 1) } else { first }
+    if padded(kind) { last.push_text(if tail == 2 { "=" } else { "==" }) } else { last }
+  }
+  all.copy_text(0, all.byte_count())
+}
+
+fn digit(c: Int, url: Bool) -> Int {
+  if c >= 65 && c <= 90 { c - 65 } else if c >= 97 && c <= 122 { c - 71 }
+  else if c >= 48 && c <= 57 { c + 4 } else if c == (if url { 45 } else { 43 }) { 62 }
+  else if c == (if url { 95 } else { 47 }) { 63 } else { -1 }
+}
+
+// Fail at a zero-based byte offset. Missing digits or padding point to EOF.
+pub fn from_base64(s: Str, kind: Base64) -> Bytes fails Int ensures result.byte_count() <= s.size() {
+  let n = s.size()
+  let url = kind == Url || kind == UrlNoPad
+  let pad = if !padded(kind) || n == 0 || s.byte(n - 1) != 61 { 0 }
+    else if n >= 2 && s.byte(n - 2) == 61 { 2 } else { 1 }
+  let end = n - pad
+  let out = for i in 0..end / 4 with out = empty_bytes() {
+    let j = i * 4
+    let a = digit(s.byte(j), url)
+    let b = digit(s.byte(j + 1), url)
+    let c = digit(s.byte(j + 2), url)
+    let d = digit(s.byte(j + 3), url)
+    if bit_or(bit_or(a, b), bit_or(c, d)) < 0 {
+      fail j + (if a < 0 { 0 } else if b < 0 { 1 } else if c < 0 { 2 } else { 3 })
+    }
+    let first = a * 4 + shift_right(b, 4)
+    let second = bit_and(b, 15) * 16 + shift_right(c, 2)
+    out.push_bytes(first + second * 256 + (bit_and(c, 3) * 64 + d) * 65536, 3)
+  }
+  let tail = end % 4
+  let j = end - tail
+  if tail == 0 {
+    if pad != 0 { fail end }
+    out
+  } else {
+    let a = digit(s.byte(j), url)
+    if a < 0 { fail j }
+    if tail == 1 { fail end }
+    let b = digit(s.byte(j + 1), url)
+    if b < 0 || tail == 2 && bit_and(b, 15) != 0 { fail j + 1 }
+    let c = if tail == 3 { digit(s.byte(j + 2), url) } else { 0 }
+    if c < 0 || bit_and(c, 3) != 0 { fail j + 2 }
+    if padded(kind) && n % 4 != 0 { fail (if tail + pad > 4 { j + 4 } else { n }) }
+    out.push_bytes(a * 4 + shift_right(b, 4) + (bit_and(b, 15) * 16 + shift_right(c, 2)) * 256, tail - 1)
+  }
+}

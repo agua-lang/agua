@@ -1,0 +1,56 @@
+pub enum Base32 { Classic, ClassicNoPad, ExtendedHex, ExtendedHexNoPad }
+
+fn pad32(kind: Base32) -> Bool { kind == Classic || kind == ExtendedHex }
+
+pub fn base32(data: Bytes, kind: Base32) -> Str ensures result.size() >= data.byte_count() {
+  let alphabet = if kind == Classic || kind == ClassicNoPad { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }
+    else { "0123456789ABCDEFGHIJKLMNOPQRSTUV" }
+  let n = data.byte_count()
+  let out = for i in 0..(n + 4) / 5 with out = empty_bytes() {
+    let start = i * 5
+    let count = if n - start < 5 { n - start } else { 5 }
+    let word = for j in 0..count with w = 0 { w * 256 + data.byte_at(start + j) }
+    let digits = (count * 8 + 4) / 5
+    let aligned = shift_left(word, digits * 5 - count * 8)
+    let size = if pad32(kind) { 8 } else { digits }
+    let packed = for j in 0..size with p = 0 {
+      let c = if j >= digits { 61 } else { alphabet.byte(bit_and(shift_right(aligned, (digits - j - 1) * 5), 31)) }
+      bit_or(p, shift_left(c, j * 8))
+    }
+    out.push_bytes(packed, size)
+  }
+  out.copy_text(0, out.byte_count())
+}
+
+pub fn from_base32(s: Str, kind: Base32) -> Bytes fails Int ensures result.byte_count() <= s.size() {
+  let n = s.size()
+  let classic = kind == Classic || kind == ClassicNoPad
+  let padded = pad32(kind)
+  if padded && n % 8 != 0 { fail n }
+  // Padding can occur only in the final group and never replaces its first two digits.
+  let pads = if padded && n > 0 {
+    for i in 0..6 with p = 0 { if p == i && s.byte(n - 1 - i) == 61 { p + 1 } else { p } }
+  } else { 0 }
+  let end = n - pads
+  for i in 0..(end + 7) / 8 with out = empty_bytes() {
+    let start = i * 8
+    let digits = if end - start < 8 { end - start } else { 8 }
+    let word = for j in 0..digits with w = 0 {
+      let c = s.byte(start + j)
+      let d = if classic {
+        if c >= 65 && c <= 90 { c - 65 } else if c >= 50 && c <= 55 { c - 24 } else { fail start + j }
+      } else {
+        if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 86 { c - 55 } else { fail start + j }
+      }
+      w * 32 + d
+    }
+    let count = digits * 5 / 8
+    let unused = digits * 5 % 8
+    if unused >= 5 { fail end }
+    if bit_and(word, shift_left(1, unused) - 1) != 0 { fail end - 1 }
+    let packed = for j in 0..count with p = 0 {
+      p * 256 + bit_and(shift_right(word, unused + j * 8), 255)
+    }
+    out.push_bytes(packed, count)
+  }
+}

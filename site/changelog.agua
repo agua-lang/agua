@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "encoding", title: "Encode URL components, form queries and binary data", date: "2026-12-31", version: "0.25.0",
+      summary: "The encoding gota preserves repeated form fields and checks Base64, Base32 and hexadecimal input.",
+      body: embed "changelog/encoding.html",
+    },
+    Update {
       slug: "path-extraction", title: "Faster parent and extension lookups", date: "2026-12-31", version: "0.24.1",
       summary: "Agua scans Unix paths eight bytes at a time and compares borrowed path components directly.",
       body: embed "changelog/path-extraction.html",
