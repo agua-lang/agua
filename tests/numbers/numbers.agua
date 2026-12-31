@@ -5,6 +5,25 @@ fn main() needs Console {
   let y = decimal::round(x, 2, decimal::Exact) catch { _ => trap("round") }
   Console.print("${[root, 0.1 + 0.2, 5e-324, 1.7976931348623157e308, to_float(-3) / 4.0]} ${decimal::format(y)}")
   Console.print("${map().put(-0.0, 3).lookup(0.0)} ${-3.25 < -2.0} ${-1.5 * 3.0}")
+  // Compare native range reductions with the ordinary C and Wasm loops.
+  let scaled = for i in -3..17 with s = 0.25 { s + to_float(i) * 0.1 }
+  let roots = for i in 2..13 with s = 1.5 { s + (math::sqrt(to_float(i)) catch { _ => trap("domain") }) }
+  let empty = for i in 4..2 with s = 7.0 { s + (math::parse("bad") catch { _ => trap("empty") }) }
+  let parsed = for i in 1..6 with s = 1.0 { s + (math::parse("-12345.0678") catch { _ => trap("digits") }) }
+  Console.print("${[float_bits(scaled), float_bits(roots), float_bits(parsed), float_bits(empty)]}")
+  let step = decimal::make(-25, 2) catch { _ => trap("step") }
+  let total = for i in -4..9 with s = x { decimal::add(s, step) catch { _ => trap("range") } }
+  let limit = decimal::make(-999999999999999999, 2) catch { _ => trap("limit") }
+  let recovered = for i in 0..2 with s = limit { decimal::add(s, step) catch { _ => x } }
+  Console.print("${decimal::format(total)} ${decimal::format(recovered)} ${decimal::format(x)}")
+  let zero = decimal::make(0, 0) catch { _ => trap("zero") }
+  let amounts = [step, step, step, step, step, x, limit]
+  for n in [5, 6, 7] {
+    let sum = for i in 0..n with s = zero { decimal::add(s, amounts[i]) catch { _ => zero } }
+    Console.print(decimal::format(sum))
+  }
+  let choice = for i in 0..5 with s = zero { decimal::add(s, if i < 2 { step } else { limit }) catch { _ => zero } }
+  Console.print(decimal::format(choice))
 }
 
 // Go go1.24.0 src/math/all_test.go, vf and each corresponding result
@@ -69,7 +88,8 @@ test "binary64 boundaries, ties, signs and domain errors" {
   assert (math::trunc(9223372036854775808.0) catch { math::OutOfRange => 3, _ => 4 }) == 3
   assert math::trunc(-9223372036854775808.0)? == -9223372036854775807 - 1
   assert math::log(5e-324)? == -744.4400719213812 && math::exp(-745.0)? == 5e-324
-  for s in ["NaN", "Inf", "1e309", "1e-", "1.2.3", "1.0💧"] {
+  assert math::parse("12345678")? == 12345678.0 && math::parse("-123456789.00001")? == -123456789.00001
+  for s in ["NaN", "Inf", "1e309", "1e-", "1.2.3", "1.0💧", "1234..5678", "1234.567:", "1💧2345678", "12345678."] {
     assert (math::parse(s) catch { _ => 7.0 }) == 7.0
   }
 }

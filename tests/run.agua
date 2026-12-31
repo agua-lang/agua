@@ -213,6 +213,7 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     Trap { body: "let n = 0.0 / 0.0", message: "division by zero\n  at " },
     Trap { body: "let n = 1.0 / 5e-324", message: "Float overflow\n  at " },
     Trap { body: "let n = 1e308 * 2.0", message: "Float overflow\n  at " },
+    Trap { body: "let n = for i in 0..3 with s = 0.0 { s + to_float(i) * 1e308 }", message: "Float overflow\n  at " },
     Trap { body: "let n = 9223372036854775807; let m = n + 1", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = next(9223372036854775807).or(0)", message: "integer overflow in `+`\n  at " },
     Trap { body: "let n = 9223372036854775807; let one = bit_and(n, 1); let m = n + one + -1", message: "integer overflow in `+`\n  at " },

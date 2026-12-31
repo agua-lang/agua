@@ -72,6 +72,18 @@ pub fn add(a: Decimal, b: Decimal) -> Decimal fails Problem {
   else { make(aligned(a.coefficient, b.scale - a.scale)? + b.coefficient, b.scale)? }
 }
 
+// Native range folds call this with a positive count. At a common scale
+// every intermediate sum lies between the endpoints. If we cannot show
+// they all fit before normalization, the caller runs the original loop.
+fn advance(a: Decimal, b: Decimal, count: Int) -> Decimal fails Problem {
+  let scale = if a.scale > b.scale { a.scale } else { b.scale }
+  let x = aligned(a.coefficient, scale - a.scale)?
+  let y = aligned(b.coefficient, scale - b.scale)?
+  let limit = 999999999999999999
+  if magnitude(x) > limit || magnitude(y) > (if y < 0 { limit + x } else { limit - x }) / count { fail OutOfRange }
+  make(x + y * count, scale)?
+}
+
 pub fn subtract(a: Decimal, b: Decimal) -> Decimal fails Problem {
   add(a, Decimal { ..b, coefficient: -b.coefficient })?
 }

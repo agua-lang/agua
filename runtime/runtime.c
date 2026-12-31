@@ -474,6 +474,8 @@ static P rt_trim(P s, Type *t) {
   return out;
 }
 static P some(Type *option, I v) { P o = mkdata(option, 1); D(o)->f[0] = v; return o; }
+// Leave conversion to the exact Agua parser in emitted programs.
+static I rt_fp_short(P s, Type *t) { rel(s); return -1; }
 static P rt_parse_int(P s, Type *t) {
   char *p = S(s)->b, *end = p + S(s)->len;
   bool neg = p < end && *p == '-', ok = p + neg < end;

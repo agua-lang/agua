@@ -1,27 +1,10 @@
 pub enum Problem { Domain, OutOfRange, InvalidNumber }
 
 pub fn parse(s: Str) -> Float fails Problem {
-  let start = if s.size() > 0 && s.byte(0) == 45 { 1 } else { 0 }
-  if s.size() > start && s.size() - start <= 15 { short_number(s, start, start, 0, 0)? }
-  else { full_number(s)? }
-}
-
-// Up to 15 digits, both the integer and its divisor are exact in binary64.
-// One division then rounds exactly as the full decimal conversion would.
-fn short_number(s: Str, start: Int, i: Int, n: Int, scale: Int) -> Float fails Problem {
-  if i == s.size() {
-    let x = to_float(if start == 0 { n } else { -n })
-    if scale == 0 { x } else { x / to_float(scale) }
-  } else {
-    let c = s.byte(i)
-    if c >= 48 && c <= 57 { short_number(s, start, i + 1, n * 10 + c - 48, scale * 10)? }
-    else if c == 46 && i > start && i + 1 < s.size() && scale == 0 { short_number(s, start, i + 1, n, 1)? }
-    else { full_number(s)? }
+  let bits = fp_short(s)
+  if bits != -1 { fp_value(bits) } else {
+    match fraction_bits(s) { Some(n) => fp_value(n), None => fail InvalidNumber }
   }
-}
-
-fn full_number(s: Str) -> Float fails Problem {
-  match fraction_bits(s) { Some(n) => fp_value(n), None => fail InvalidNumber }
 }
 
 pub fn sqrt(x: Float) -> Float fails Problem {

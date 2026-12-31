@@ -141,6 +141,7 @@ fn socket_io(op: Int, id: Int, limit: Int, host: Str, data: Bytes) -> Bytes
 
 fn to_float(n: Int) -> Float
 fn float_bits(x: Float) -> Int
+fn fp_short(s: Str) -> Int
 fn fp_value(bits: Int) -> Float
 fn fp_add(x: Float, y: Float) -> Float
 fn fp_sub(x: Float, y: Float) -> Float

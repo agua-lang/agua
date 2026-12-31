@@ -1237,6 +1237,216 @@ fn feedback_loop(f: Feedback, index: Int, end: Operand) needs Gen, Machine {
   Machine.jump_if(if_less(), top)
 }
 
+fn index_float(e: TExpr, id: Int) -> Bool {
+  match e.kind { KCall("to_float", _, args) => reads_id(args[0], id), _ => false }
+}
+
+// Only hoist a pure expression whose inputs (including its error handler)
+// cannot depend on this iteration. Never evaluate it on an empty range.
+fn fixed_float(e: TExpr, acc: Int) -> Bool {
+  match e.kind {
+    KInt(_) => true
+    KVar(id, _) => id != acc
+    KCatch(inner, arms) => match inner.kind {
+      KCall(name, _, args) => name == "math" ++ "::parse" &&
+        (match args[0].kind { KVar(_, _) => true, KStr(_) => true, _ => false }) &&
+        (for arm in arms with ok = true { ok && match only(arm.body).kind {
+          KInt(_) => true
+          KCall("trap", _, parts) => match parts[0].kind { KStr(_) => true, _ => false }
+          _ => false
+        } })
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn float_sum(l: TLoop, index: Int, end: Operand) -> Bool needs Gen, Machine {
+  let id = must(l.acc).id
+  let term = match only(l.body).kind {
+    KCall("fp_add", _, args) => if reads_id(args[0], id) { Some(args[1]) } else if reads_id(args[1], id) { Some(args[0]) } else { None }
+    _ => None
+  }
+  if term == None { false } else {
+    let t = only(must(term))
+    let factor = match t.kind {
+      KCall("fp_mul", _, args) => if index_float(args[0], l.id) { Some(args[1]) } else if index_float(args[1], l.id) { Some(args[0]) } else { None }
+      _ => None
+    }
+    let root = match t.kind {
+      KCatch(inner, _) => match inner.kind {
+        KCall(name, _, args) => name == "math" ++ "::sqrt" && index_float(args[0], l.id) && constant(l.iter).or(-1) >= 0
+        _ => false
+      }
+      _ => false
+    }
+    let step = if root { AddRoot } else if index_float(t, l.id) { AddIndex } else if factor == None { AddFixed } else { AddScaled }
+    let fixed = factor.or(t)
+    let guarded = step == AddFixed || step == AddScaled
+    if guarded && !fixed_float(fixed, id) { false } else {
+      let slot = Gen.var_slot(id)
+      let top = Machine.new_label()
+      let slow = Machine.new_label()
+      let done = Machine.new_label()
+      Machine.load_slot(0, index)
+      Machine.apply(OpCompare, end, None)
+      Machine.jump_if(if_at_least(), done)
+      if guarded {
+        let around = Gen.open_region()
+        value(fixed, false)
+        Gen.set_region(around)
+        Machine.copy(2, 0)
+        // |factor| < 2^900 and |index| <= 2^63. Even at the largest
+        // finite seed, a term below 2^963 cannot round it to infinity.
+        Machine.shift_by(true, 1)
+        Machine.shift_by(false, 53)
+        Machine.compare_argument(0, 1923)
+        Machine.jump_if(if_at_least(), slow)
+        Machine.load_slot(0, index)
+      }
+      Machine.load_slot(1, slot)
+      Machine.accumulate(BeginSum)
+      Machine.place_label(top)
+      Machine.accumulate(step)
+      Machine.apply(OpAdd, Num(1), None)
+      Machine.apply(OpCompare, end, None)
+      Machine.jump_if(if_less(), top)
+      Machine.accumulate(EndSum)
+      Machine.store_slot(slot, 0)
+      if guarded {
+        Machine.jump(done)
+        Machine.place_label(slow)
+        loop_body(TyFloat, l, index, index, end)
+      } else { Machine.place_label(slow) }
+      Machine.place_label(done)
+      true
+    }
+  }
+}
+
+// On a scale change or a carry we replay the ordinary loop. Restrict
+// replay to reads and scalar expressions without calls or effects.
+fn repeatable(e: TExpr, acc: Int) -> Bool {
+  match e.kind {
+    KVar(id, _) => id != acc
+    KInt(_) => true
+    KBool(_) => true
+    KBin(_, a, b) => repeatable(a, acc) && repeatable(b, acc)
+    KIndex(i, xs) => (match xs.kind { KVar(_, _) => true, _ => false }) && repeatable(i, acc)
+    KIf(c, a, Some(b)) => repeatable(c, acc) && repeatable(only(a), acc) && repeatable(only(b), acc)
+    _ => false
+  }
+}
+
+// Borrow a decimal from an outer variable or list for just this addition.
+fn decimal_item(e: TExpr, slow: Int) needs Gen, Machine {
+  match e.kind {
+    KIf(c, a, Some(b)) => {
+      let other = Machine.new_label()
+      let done = Machine.new_label()
+      branch(c, false, other)
+      decimal_item(only(a), slow)
+      Machine.jump(done)
+      Machine.place_label(other)
+      decimal_item(only(b), slow)
+      Machine.place_label(done)
+    }
+    KIndex(i, xs) => {
+      value(i, false)
+      Machine.copy(1, 0)
+      load_easy(0, xs)
+      Machine.load_item(slow, false)
+    }
+    _ => load_easy(0, e)
+  }
+}
+
+// Keep a column of amounts at its input scale, even across trailing
+// zeros. Only the final value escapes, so normalize and box it once.
+fn decimal_column(item: TExpr, l: TLoop, index: Int, end: Operand, slot: Int, slow: Int) needs Gen, Machine {
+  let top = Machine.new_label()
+  let same = Machine.new_label()
+  let around = Gen.open_region()
+  Machine.load_slot(0, index)
+  let i = stash(TyInt)
+  Gen.set_var(l.id, i)
+  Machine.load_slot(0, slot)
+  Machine.load_at(1, 0, 32)
+  let scale = Gen.new_slot()
+  Machine.store_slot(scale, 1)
+  Machine.load_at(0, 0, 24)
+  let sum = stash(TyInt)
+  Machine.place_label(top)
+  decimal_item(item, slow)
+  Machine.copy(2, 0)
+  Machine.load_at(0, 0, 32)
+  Machine.apply(OpCompare, InSlot(scale), None)
+  Machine.jump_if(if_equal(), same)
+  // Zero can take on any scale without changing its coefficient.
+  Machine.store_slot(scale, 0)
+  Machine.load_slot(0, sum)
+  Machine.compare_argument(0, 0)
+  Machine.jump_if(if_unequal(), slow)
+  Machine.place_label(same)
+  Machine.load_at(0, 2, 24)
+  Machine.apply(OpAdd, InSlot(sum), None)
+  Machine.store_slot(sum, 0)
+  // Both operands have at most 18 digits, so the sum and bias fit Int.
+  Machine.apply(OpAdd, Num(999999999999999999), None)
+  Machine.apply(OpCompare, Num(1999999999999999999), None)
+  Machine.jump_if(if_unsigned_at_least(), slow)
+  Machine.count_up(i)
+  Machine.load_slot(0, i)
+  Machine.apply(OpCompare, end, None)
+  Machine.jump_if(if_less(), top)
+  Machine.load_slot(0, sum)
+  Machine.load_slot(1, scale)
+  Machine.call_piece(raw("decimal" ++ "::make"))
+  Gen.set_region(around)
+}
+
+fn decimal_sum(ty: Ty, l: TLoop, index: Int, end: Operand) -> Bool needs Gen, Machine {
+  let id = must(l.acc).id
+  let inner = match only(l.body).kind { KCatch(e, _) => e, KTry(e) => e, _ => l.body }
+  let by = match inner.kind {
+    KCall(name, _, args) => if name == "decimal" ++ "::add" && reads_id(args[0], id) { Some(only(args[1])) } else { None }
+    _ => None
+  }
+  if by == None || !repeatable(must(by), id) { false } else {
+    let slot = Gen.var_slot(id)
+    let done = Machine.new_label()
+    let slow = Machine.new_label()
+    let failed = Machine.new_label()
+    into_second(end)
+    Machine.copy(0, 1)
+    Machine.apply(OpSub, InSlot(index), Some(slow))
+    Machine.compare_argument(0, 0)
+    Machine.jump_if(if_at_most(), done)
+    match must(by).kind {
+      KVar(other, _) => {
+        Machine.copy(2, 0)
+        Machine.load_slot(0, Gen.var_slot(other))
+        Machine.add_owner(false)
+        Machine.copy(1, 0)
+        Machine.load_slot(0, slot)
+        Machine.add_owner(false)
+        Machine.call_piece(raw("decimal" ++ "::advance"))
+      }
+      _ => decimal_column(must(by), l, index, end, slot, slow)
+    }
+    Machine.compare_argument(1, 0)
+    Machine.jump_if(if_unequal(), failed)
+    replace_slot(slot, ty, l.body)
+    Machine.jump(done)
+    Machine.place_label(failed)
+    Machine.drop_owner(false)
+    Machine.place_label(slow)
+    loop_body(ty, l, index, index, end)
+    Machine.place_label(done)
+    true
+  }
+}
+
 fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
@@ -1262,11 +1472,13 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let over_list = l.end == None
   let k = if over_list { Gen.new_slot() } else { from }
   if over_list { Machine.clear_slot(k) }
-  let split = if !over_list && ty == TyInt && l.acc != None && !Gen.is_raw() && Gen.whole().target.ends_with("x64") &&
-      Gen.whole().cases == None && !Gen.whole().live { feedback(l, must(l.acc).id) } else { None }
+  let native = !over_list && l.acc != None && !Gen.is_raw() && Gen.whole().target != "wasm" &&
+    Gen.whole().cases == None && !Gen.whole().live
+  let split = if native && ty == TyInt && Gen.whole().target.ends_with("x64") { feedback(l, must(l.acc).id) } else { None }
   match split {
     Some(f) => feedback_loop(f, k, end)
-    None => loop_body(ty, l, from, k, end)
+    None => if !(native && (ty == TyFloat && float_sum(l, k, end) ||
+        ty == TyNamed("decimal" ++ "::Decimal", []) && decimal_sum(ty, l, k, end))) { loop_body(ty, l, from, k, end) }
   }
   match l.acc {
     Some(a) => {
@@ -1793,7 +2005,15 @@ fn global_of(address: TExpr) -> Option<Int> {
 
 // Writes a call to a small runtime function in place. Returns false if `name` is not one.
 fn instruction(name: Str, args: List<TExpr>, at: Span) -> Bool needs Gen, Machine {
-  if name.starts_with("fp_") || name == "float_bits" || name == "to_float" {
+  if name == "fp_short" {
+    let depth = Gen.depth()
+    let s = look(args[0], true)
+    fetch(0, s)
+    Machine.call_piece(raw("rt_fp_short"))
+    done_looking([s])
+    Gen.set_depth(depth)
+    true
+  } else if name.starts_with("fp_") || name == "float_bits" || name == "to_float" {
     if args.len() == 1 {
       value(args[0], false)
       if name != "fp_value" && name != "float_bits" { Machine.floating(name) }

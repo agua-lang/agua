@@ -113,6 +113,10 @@ fn if_at_least() -> Int { 13 }
 fn if_at_most() -> Int { 14 }
 fn if_more() -> Int { 15 }
 
+// A call-free range sum. Keep the seed and factor in floating registers
+// between BeginSum and EndSum. The integer index stays in register 0.
+enum SumStep { BeginSum, AddIndex, AddScaled, AddRoot, AddFixed, EndSum }
+
 service Machine {
   fn new_label() -> Int
   fn place_label(label: Int)
@@ -175,6 +179,7 @@ service Machine {
   // Register 0 by 1.
   fn divide(remainder: Bool)
   fn floating(name: Str)
+  fn accumulate(step: SumStep)
   fn shift(left: Bool)
   fn shift_by(left: Bool, n: Int)
   fn rotate_left(n: Int)
@@ -564,6 +569,20 @@ layer X64(
       }
     }
     if name != "fp_trunc" { become code = code.push_bytes(826748651622, 5) }
+  }
+  fn accumulate(step: SumStep) {
+    become code = match step {
+      // movq xmm0,rcx; movq xmm1,rdx
+      BeginSum => code.push_bytes(830775183462, 5).push_bytes(869429889126, 5)
+      EndSum => code.push_bytes(826748651622, 5)
+      AddFixed => code.push_bytes(3243773938, 4)
+      _ => {
+        // pxor xmm2,xmm2; cvtsi2sd xmm2,rax; mulsd or sqrtsd; addsd xmm0,xmm2
+        let x = code.push_bytes(3538882406, 4).push_bytes(894058842354, 5)
+        let term = match step { AddScaled => x.push_bytes(3512274930, 4), AddRoot => x.push_bytes(3528527858, 4), _ => x }
+        term.push_bytes(3260551154, 4)
+      }
+    }
   }
   fn sum_text() {
     // Zero xmm0 and the running sum xmm1. Skip empty ranges and split off inline texts.
@@ -1285,6 +1304,20 @@ layer Arm64(
       }
     }
     if name != "fp_trunc" { become code = a_word(code, 2657484800) }
+  }
+  fn accumulate(step: SumStep) {
+    become code = match step {
+      // fmov d0,x1; fmov d1,x2
+      BeginSum => a_word(a_word(code, 2657550368), 2657550401)
+      EndSum => a_word(code, 2657484800)
+      AddFixed => a_word(code, 509683712)
+      _ => {
+        // scvtf d2,x0; fmul or fsqrt; fadd d0,d0,d2
+        let x = a_word(code, 2657222658)
+        let term = match step { AddScaled => a_word(x, 509675586), AddRoot => a_word(x, 509722690), _ => x }
+        a_word(term, 509749248)
+      }
+    }
   }
   fn shift(left: Bool) { become code = a_regs(code, if left { 2596282368 } else { 2596283392 }, 0, 0, 1) }
   fn shift_by(left: Bool, n: Int) {
