@@ -137,7 +137,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `Async` | `ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError` |
 | `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
-| `Subprocess` | `start(commands, input, folder) -> Int fails SubprocessError`, `collect(job, wait) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(job) -> Bool` |
+| `Subprocess` | `start(commands, input, folder) -> Ticket fails SubprocessError`, `collect(ticket) -> Option<SubprocessOutput> fails SubprocessError`, `cancel(ticket) fails AsyncError`, `stop(ticket) fails AsyncError` |
 | `Edits` | `loaded() -> Int`, `next(seen) -> Option<Int>` |
 
 `Files.replace` creates the folders it needs, and others see the old file or the new one, never a part of it.
@@ -157,12 +157,13 @@ and timestamps, see [the time gota](#dates-and-times).
 Use `Subprocess` to capture a command or to connect commands with pipes. For example, on Linux or macOS:
 
 ```rust
-fn main() needs Subprocess, Console fails SubprocessError {
+fn main() needs Subprocess, Async, Console fails SubprocessError {
   let input = empty_bytes().push_text("pear\napple\npear\n")
   let job = Subprocess.start([["sort"], ["uniq", "-c"]], input, None)?
-  match Subprocess.collect(job, true)? {
+  let _ = Async.ready([job], true) catch { _ => trap("invalid ticket") }
+  match Subprocess.collect(job)? {
     Some(out) => Console.print(out.stdout.copy_text(0, out.stdout.byte_count()))
-    None => trap("a blocking collection always finishes or fails")
+    None => trap("lost completion")
   }
 }
 ```
@@ -172,15 +173,19 @@ shell. On Windows, pass an executable, not a `.bat` or `.cmd` file. To use shell
 keep untrusted data out of its script. `Some(folder)` sets the working directory of every stage without changing the
 parent's. `None` inherits it. Use absolute executable paths when changing directories: search rules vary by system.
 
-`start` returns a job number local to `Subprocess`. Call `collect(job, true)` to wait, or repeat `collect(job, false)`
-while it returns `None`. **Collection drives the I/O.** It feeds `input` to the first stage, closes stdin at the end,
-and drains the last stage's `stdout` and all stages' shared `stderr` into separate `Bytes`. A stage can close stdin early.
+`start` returns a ticket or fails with `JobQueueFull` if all 64 shared slots are taken. A dedicated worker feeds
+`input` to the first stage, closes stdin at the end and drains the last stage's `stdout` and all stages' shared
+`stderr` into separate `Bytes`, even if you never poll. A stage can close stdin early.
 Use this for output that fits in memory. A descendant holding a pipe open can delay completion.
 
-`Some(out)` consumes the job. `out.statuses` lists exit statuses in command order, using `Process.run`'s conventions,
-including 127 for a missing executable or working directory. To abandon a job, `cancel(job)` stops and waits for the
-direct stages, discards their output and returns `true`. It does not stop grandchildren. An unknown or consumed job
-returns `false` from `cancel` and fails with `UnknownJob` from `collect`.
+Replace `collect(job, false)` with `Subprocess.collect(job)` and `collect(job, true)` with the wait and collection
+above. `None` means pending. `Some(out)` consumes the ticket. `out.statuses` lists exit statuses in command order,
+using `Process.run`'s conventions, including 127 for a missing executable or working directory.
+
+`Subprocess.cancel(job)` prevents a queued job from starting. If it fails with `TooLate`, `Subprocess.stop(job)`
+can still stop the direct stages of a running pipeline. It leaves grandchildren alone and fails with `TooLate` if
+the worker is already finishing. Collect even after cancellation: a successful cancellation or stop discards the
+output and collection fails with `JobCancelled`. An unknown or consumed ticket fails with `UnknownJob` on collection.
 
 `InvalidCommand` rejects empty pipelines, empty stages, empty program or folder names and embedded NULs before launch.
 `CannotStart` means the system could not set up the pipeline. `PipeError` means a transfer failed and the job was cancelled.
@@ -279,23 +284,29 @@ Agua uses its own HTTP client to reach the registry. `agua offer` [publishes a g
 
 ## Native networking
 
-On Linux, macOS and Windows, `net::send` makes one HTTP/1.1 request and waits for the reply. A redirect or error
+On Linux, macOS and Windows, `net::send` starts one HTTP/1.1 request and returns a ticket. A redirect or error
 status is a reply. Agua never follows a redirect. Bodies are bytes. Use `Header { name: "Accept", value: "text/html" }`
 in the `headers` list to request HTML. `Header` comes from the prelude.
 
 ```rust
-fn main() needs Console fails net::Problem {
+fn main() needs Console, Async fails net::Problem {
   provide net::SystemTcp {
     provide net::SystemTls {
       let call = net::Call { method: "GET", url: "https://agua-lang.org/gotas", headers: [], body: empty_bytes() }
-      let reply = net::send(call, 5000, 1048576)?
-      Console.print("${reply.status}: ${reply.body.byte_count()} bytes")
+      let ticket = net::send(call, 5000, 1048576)?
+      let _ = Async.ready([ticket], true) catch { _ => fail net::WrongTicket }
+      match net::collect(ticket)? {
+        Some(reply) => Console.print("${reply.status}: ${reply.body.byte_count()} bytes")
+        None => trap("lost completion")
+      }
     }
   }
 }
 ```
 
-Only `main` can install the system layers. Other functions declare `needs net::Tcp, net::Tls`. Grant those names in
+`net::collect` returns `None` while pending. Collect a ready ticket once, including on failure. `net::cancel` can
+cancel queued work (`Aborted` on collection). Once a worker starts, cancellation fails with `AlreadyStarted`.
+Only `main` can install the system layers. Other functions declare `needs net::Tcp, net::Tls` and `Async` to wait. Grant those names in
 `gotas.txt` for a gota that uses them. Tests can supply their own layers, as in [the networking tests](../tests/network.agua).
 `net::SystemTls` checks the certificate chain and host name through OpenSSL 3 on Linux, CFNetwork on macOS or Schannel
 on Windows. No fallback to plaintext. Linux programs using `net` need glibc 2.34 or newer. The C output of `agua emit`
@@ -316,22 +327,29 @@ layer Hello for net::Handler {
   }
 }
 
-fn main() fails net::Problem {
+fn main() needs Async fails net::Problem {
   provide net::SystemTcp {
-    let listener = net::Tcp.listen("127.0.0.1", 8080)?
+    let ticket = net::Tcp.listen("127.0.0.1", 8080)?
+    let _ = Async.ready([ticket], true) catch { _ => fail net::WrongTicket }
+    let listener = match net::Tcp.collect(ticket)? { Some(net::Opened(id)) => id, _ => fail net::Io }
     provide Hello {
-      net::serve_one(listener, 30000, 1048576) catch { e => { net::Tcp.close(listener); fail e } }
+      net::serve_one(listener, 30000, 1048576) catch { e => { net::Tcp.close(listener)?; fail e } }
     }
-    net::Tcp.close(listener)
+    net::Tcp.close(listener)?
   }
 }
 ```
 
 The server accepts one HTTP/1.1 request, writes the reply and closes the connection. It does not terminate TLS.
-Pass port zero to let the system choose, then read `net::Tcp.port(listener)`. For raw streams, `connect` resolves
-the name and tries the returned addresses. `accept` gives the new stream a fresh deadline. `read` returns up to
-16 KiB, or empty bytes at EOF. `write` sends all the bytes or fails. Close each stream and listener on both success
-and failure. For example, `net::Tcp.read(id) catch { e => { net::Tcp.close(id); fail e } }` closes on failure.
+Pass port zero to let the system choose, then read `net::Tcp.port(listener)?`. `serve_one` waits internally.
+
+For raw streams collect tickets with `net::Tcp.collect` or `net::Tls.collect`, matching the service that started
+the work. `listen`, `connect` and `accept` yield `Opened(id)`. `connect` resolves the name and tries the returned
+addresses. `accept` gives the new stream a fresh deadline. `read` yields `Read(bytes)` with up to 16 KiB, empty
+at EOF. `write` yields `Written` after sending all bytes. A mismatched or consumed ticket fails with `WrongTicket`.
+Collect before starting another operation on that handle or closing it, or you get `Busy`. Close each handle on
+success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
+shared tickets are in use.
 
 ## Dates and times
 

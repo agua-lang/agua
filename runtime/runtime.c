@@ -1080,27 +1080,35 @@ static bool command_ok(P command) {
   }
   return true;
 }
+// Only the pipe worker blocks SIGPIPE. Children inherit the mask it started with.
+static sigset_t inherited_mask;
+// Keep fork out of the interval between pipe and FD_CLOEXEC on either end.
+static pthread_mutex_t inheritance = PTHREAD_MUTEX_INITIALIZER;
 // The number of the new process, or less than 0.
 static pid_t launch(P command, int *streams, const char *folder) {
   I n = L(command)->len;
   char **argv = alloc((n + 1) * sizeof *argv);
   for (I i = 0; i < n; i++) argv[i] = S(L(command)->v[i])->b;
   argv[n] = 0;
+  const char *path = getenv("PATH");
+  if (!path) path = "/usr/bin:/bin";
+  size_t name = strlen(argv[0]);
+  char *file = strchr(argv[0], '/') ? NULL : alloc(strlen(path) + name + 3);
   fflush(stdout);
+  pthread_mutex_lock(&inheritance);
   pid_t pid = fork();
+  if (pid) pthread_mutex_unlock(&inheritance);
   if (!pid) {
+    if (streams && sigprocmask(SIG_SETMASK, &inherited_mask, NULL)) _exit(127);
     if (folder && chdir(folder)) _exit(127);
     if (streams) for (int i = 0; i < 3; i++) if (dup2(streams[i], i) < 0) _exit(127);
     // execvp runs unrecognized files through sh. Search PATH with execv, like the native runtime.
-    if (strchr(argv[0], '/')) {
+    if (!file) {
       execv(argv[0], argv);
     } else {
-      const char *path = getenv("PATH");
-      if (!path) path = "/usr/bin:/bin";
-      size_t name = strlen(argv[0]);
-      char *file = alloc(strlen(path) + name + 3);
       for (;;) {
-        size_t len = strcspn(path, ":");
+        size_t len = 0;
+        while (path[len] && path[len] != ':') len++;
         memcpy(file, len ? path : ".", len ? len : 1);
         size_t end = len ? len : 1;
         file[end] = '/';
@@ -1112,6 +1120,7 @@ static pid_t launch(P command, int *streams, const char *folder) {
     }
     _exit(127);
   }
+  free(file);
   free(argv);
   return pid;
 }
@@ -1143,44 +1152,45 @@ static P host_Process_ended(I id, Type *t, Type *e) {
 static I host_Process_is_running(I id, Type *t, Type *e) { return id > 0 && !kill((pid_t)id, 0); }
 
 typedef struct Job {
-  struct Job *next;
-  I id, n, sent;
+  Completion *completion;
+  P commands, dir;
+  I n, sent, error;
+  bool claimed, cancelled, finishing;
   P data[3];
   struct pollfd streams[3];
   pid_t children[];
 } Job;
-static Job *jobs;
-static I last_job;
-static Job **find_job(I id) {
-  Job **at = &jobs;
-  while (*at && (*at)->id != id) at = &(*at)->next;
-  return at;
-}
-static void free_job(Job **at) {
-  Job *j = *at;
-  *at = j->next;
-  for (int i = 0; i < 3; i++) {
-    if (j->streams[i].fd >= 0) close(j->streams[i].fd);
-    rel(j->data[i]);
-  }
+static Job *jobs[64];
+static pthread_cond_t submitted = PTHREAD_COND_INITIALIZER;
+static void *process_worker(void *unused);
+static void free_job(Job *j) {
+  rel(j->commands); rel(j->dir);
+  for (int i = 0; i < 3; i++) rel(j->data[i]);
   free(j);
 }
-static I host_Subprocess_cancel(I id, Type *t, Type *e) {
-  Job **at = find_job(id), *j = *at;
-  if (!j) return 0;
-  for (I i = 0; i < j->n; i++) kill(j->children[i], SIGKILL);
-  for (I i = 0; i < j->n; i++) wait_child(j->children[i]);
-  free_job(at);
-  return 1;
+static R interrupt_job(P ticket, bool running, Type *e) {
+  Completion *c = find_completion(ticket, 2);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  pthread_mutex_lock(&completion_lock);
+  Job *j = jobs[c - completions];
+  bool late = j->claimed != running || j->cancelled || j->finishing;
+  if (!late) j->cancelled = true;
+  pthread_mutex_unlock(&completion_lock);
+  return late ? async_error(e, 3) : (R){0, 0};
 }
+static R host_Subprocess_cancel(P ticket, Type *t, Type *e) { return interrupt_job(ticket, false, e); }
+static R host_Subprocess_stop(P ticket, Type *t, Type *e) { return interrupt_job(ticket, true, e); }
 static bool make_pipe(int *reader, int *writer) {
   int fd[2];
-  if (pipe(fd)) return false;
-  if (fd[0] < 3 || fd[1] < 3 || fcntl(fd[0], F_SETFD, FD_CLOEXEC) || fcntl(fd[1], F_SETFD, FD_CLOEXEC)) {
-    close(fd[0]); close(fd[1]); return false;
+  pthread_mutex_lock(&inheritance);
+  bool ok = !pipe(fd);
+  if (ok && (fd[0] < 3 || fd[1] < 3 || fcntl(fd[0], F_SETFD, FD_CLOEXEC) || fcntl(fd[1], F_SETFD, FD_CLOEXEC))) {
+    close(fd[0]); close(fd[1]); ok = false;
   }
-  *reader = fd[0]; *writer = fd[1];
-  return true;
+  pthread_mutex_unlock(&inheritance);
+  if (ok) { *reader = fd[0]; *writer = fd[1]; }
+  return ok;
 }
 static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
   I n = L(commands)->len;
@@ -1191,10 +1201,30 @@ static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
     rel(commands); rel(input); rel(dir);
     return (R){1, (I)mkdata(e, 0)};
   }
+  static bool started;
+  if (!started) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, process_worker, NULL)) {
+      rel(commands); rel(input); rel(dir); return async_error(e, 1);
+    }
+    pthread_detach(thread);
+    started = true;
+  }
+  Completion *c = reserve_completion(2);
+  if (!c) { rel(commands); rel(input); rel(dir); return async_error(e, 5); }
   Job *j = alloc(sizeof *j + n * sizeof(pid_t));
-  *j = (Job){jobs, ++last_job, 0, 0, {input, rt_empty_bytes(NULL), rt_empty_bytes(NULL)},
-             {{-1, POLLOUT}, {-1, POLLIN}, {-1, POLLIN}}};
-  jobs = j;
+  *j = (Job){.completion=c, .commands=commands, .dir=dir, .data={input, rt_empty_bytes(NULL), rt_empty_bytes(NULL)},
+             .streams={{-1, POLLOUT}, {-1, POLLIN}, {-1, POLLIN}}};
+  pthread_mutex_lock(&completion_lock);
+  jobs[c - completions] = j;
+  pthread_cond_signal(&submitted);
+  pthread_mutex_unlock(&completion_lock);
+  return (R){0, (I)wrap_data(t, 0, c->id)};
+}
+static bool launch_job(Job *j) {
+  P commands = j->commands;
+  I n = L(commands)->len;
+  Str *folder = D(j->dir)->tag ? S(D(j->dir)->f[0]) : NULL;
   int child[3] = {-1, -1, -1}, next = -1;
   struct sigaction action;
   bool ok = !sigaction(SIGCHLD, NULL, &action) && action.sa_handler != SIG_IGN && !(action.sa_flags & SA_NOCLDWAIT)
@@ -1211,31 +1241,27 @@ static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
     if (child[i] >= 0) close(child[i]);
     if (ok && fcntl(j->streams[i].fd, F_SETFL, O_NONBLOCK)) ok = false;
   }
-  rel(commands); rel(dir);
-  if (!ok) {
-    host_Subprocess_cancel(j->id, NULL, NULL);
-    return (R){1, (I)mkdata(e, 1)};
-  }
-  if (!S(input)->len) { close(j->streams[0].fd); j->streams[0].fd = -1; }
-  return (R){0, j->id};
+  if (ok && !S(j->data[0])->len) { close(j->streams[0].fd); j->streams[0].fd = -1; }
+  return ok;
 }
 static bool transfer(Job *j, int i) {
   int fd = j->streams[i].fd;
   P b = j->data[i];
   ssize_t n;
   if (i == 0) {
-    struct sigaction ignore = {.sa_handler = SIG_IGN}, old;
-    sigemptyset(&ignore.sa_mask);
-    if (sigaction(SIGPIPE, &ignore, &old)) return false;
     I left = S(b)->len - j->sent;
     n = write(fd, S(b)->b + j->sent, left > 65536 ? 65536 : left);
-    int error = errno;
-    sigaction(SIGPIPE, &old, NULL);
-    errno = error;
     if (n < 0 && errno == EPIPE) n = 0;
     if (n > 0 && (j->sent += n) == S(b)->len) n = 0;
   } else {
-    b = j->data[i] = bytes_room(b, 4096);
+    // The owner alone uses the reference-counted release list.
+    if (S(b)->cap - S(b)->len < 4096) {
+      I cap = (S(b)->len + 4096) * 2;
+      b = realloc(b, sizeof(Str) + cap + 1);
+      if (!b) return false;
+      j->data[i] = b;
+      S(b)->cap = cap;
+    }
     I room = S(b)->cap - S(b)->len;
     n = read(fd, S(b)->b + S(b)->len, room > 65536 ? 65536 : room);
     if (n > 0) S(b)->len += n;
@@ -1243,32 +1269,76 @@ static bool transfer(Job *j, int i) {
   if (!n) { close(fd); j->streams[i].fd = -1; }
   return n >= 0 || errno == EINTR || errno == EAGAIN;
 }
-static R host_Subprocess_collect(I id, I wait, Type *t, Type *e) {
-  Job **at = find_job(id), *j = *at;
-  if (!j) return (R){1, (I)mkdata(e, 3)};
-  while (j->streams[0].fd >= 0 || j->streams[1].fd >= 0 || j->streams[2].fd >= 0) {
-    int ready = poll(j->streams, 3, wait ? -1 : 0);
-    if (ready < 0 && errno == EINTR) continue;
-    if (ready < 0) goto failed;
-    for (int i = 0; i < 3; i++) if (j->streams[i].revents && !transfer(j, i)) goto failed;
-    if (!wait) return (R){0, (I)mkdata(t, 0)};
-  }
-  if (!wait) for (I i = 0; i < j->n; i++) {
+static int pump_job(Job *j) {
+  for (int i = 0; i < 3; i++) if (j->streams[i].fd >= 0 && !transfer(j, i)) return 2;
+  for (int i = 0; i < 3; i++) if (j->streams[i].fd >= 0) return -1;
+  for (I i = 0; i < j->n; i++) {
     siginfo_t info = {0};
-    if (waitid(P_PID, j->children[i], &info, WEXITED | WNOHANG | WNOWAIT) && errno != EINTR) goto failed;
-    if (!info.si_pid) return (R){0, (I)mkdata(t, 0)};
+    if (waitid(P_PID, j->children[i], &info, WEXITED | WNOHANG | WNOWAIT) && errno != EINTR) return 2;
+    if (!info.si_pid) return -1;
   }
+  return 0;
+}
+static void *process_worker(void *unused) {
+  sigset_t blocked;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGPIPE);
+  bool safe = !pthread_sigmask(SIG_BLOCK, &blocked, &inherited_mask);
+  pthread_mutex_lock(&completion_lock);
+  for (;;) {
+    struct pollfd polls[192];
+    int count = 0;
+    for (int i = 0; i < 64; i++) {
+      Job *j = jobs[i];
+      if (!j || j->finishing) continue;
+      bool start = !j->claimed, cancelled = j->cancelled;
+      j->claimed = true;
+      pthread_mutex_unlock(&completion_lock);
+      int result = cancelled ? 4 : start && (!safe || !launch_job(j)) ? 1 : pump_job(j);
+      pthread_mutex_lock(&completion_lock);
+      if (result < 0 && !j->cancelled) {
+        for (int k = 0; k < 3; k++) polls[count++] = j->streams[k];
+        continue;
+      }
+      j->finishing = true;
+      j->error = j->cancelled ? 4 : result;
+      pthread_mutex_unlock(&completion_lock);
+      for (int k = 0; k < 3; k++) if (j->streams[k].fd >= 0) close(j->streams[k].fd);
+      if (j->error) for (I k = 0; k < j->n; k++) kill(j->children[k], SIGKILL);
+      for (I k = 0; k < j->n; k++) j->children[k] = wait_child(j->children[k]);
+      pthread_mutex_lock(&completion_lock);
+      j->completion->done = true;
+      pthread_cond_signal(&completed);
+    }
+    if (!count) {
+      bool pending = false;
+      for (int i = 0; i < 64; i++) if (jobs[i] && !jobs[i]->claimed) pending = true;
+      if (!pending) pthread_cond_wait(&submitted, &completion_lock);
+    } else {
+      pthread_mutex_unlock(&completion_lock);
+      poll(polls, count, 1);
+      pthread_mutex_lock(&completion_lock);
+    }
+  }
+}
+static R host_Subprocess_collect(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 2);
+  rel(ticket);
+  if (!c) return async_error(e, 3);
+  pthread_mutex_lock(&completion_lock);
+  Job *j = c->done ? jobs[c - completions] : NULL;
+  if (j) { jobs[c - completions] = NULL; c->id = 0; }
+  pthread_mutex_unlock(&completion_lock);
+  if (!j) return (R){0, (I)mkdata(t, 0)};
+  if (j->error) { I error = j->error; free_job(j); return async_error(e, error); }
   Type *output = t->vars[1].types[0];
   P result = mkdata(output, 0), statuses = mklist(output->vars[0].types[0], j->n, j->n);
-  for (I i = 0; i < j->n; i++) L(statuses)->v[i] = wait_child(j->children[i]);
+  for (I i = 0; i < j->n; i++) L(statuses)->v[i] = j->children[i];
   D(result)->f[0] = (I)statuses;
   D(result)->f[1] = (I)keep(j->data[1]);
   D(result)->f[2] = (I)keep(j->data[2]);
-  free_job(at);
+  free_job(j);
   return (R){0, (I)some(t, (I)result)};
-failed:
-  host_Subprocess_cancel(id, NULL, NULL);
-  return (R){1, (I)mkdata(e, 2)};
 }
 static P host_Process_platform(Type *t, Type *e) {
 #if defined(__APPLE__) && TARGET_OS_SIMULATOR

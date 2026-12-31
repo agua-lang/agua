@@ -76,15 +76,13 @@ service Process {
 }
 
 struct SubprocessOutput { statuses: List<Int>, stdout: Bytes, stderr: Bytes }
-enum SubprocessError { InvalidCommand, CannotStart, PipeError, UnknownJob }
+enum SubprocessError { InvalidCommand, CannotStart, PipeError, UnknownJob, JobCancelled, JobQueueFull }
 
 service Subprocess {
-  // Connect consecutive commands with pipes. The number belongs to this service, not the operating system.
-  fn start(commands: List<List<Str>>, input: Bytes, folder: Option<Str>) -> Int fails SubprocessError
-  // Pump all three streams. With wait=false, return None when more work remains.
-  fn collect(job: Int, wait: Bool) -> Option<SubprocessOutput> fails SubprocessError
-  // Stop the stages, discard their output and release the job.
-  fn cancel(job: Int) -> Bool
+  fn start(commands: List<List<Str>>, input: Bytes, folder: Option<Str>) -> Ticket fails SubprocessError
+  fn collect(ticket: Ticket) -> Option<SubprocessOutput> fails SubprocessError
+  fn cancel(ticket: Ticket) fails AsyncError
+  fn stop(ticket: Ticket) fails AsyncError
 }
 
 // The edits that `agua dev` loads into this program while it runs.

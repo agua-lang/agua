@@ -44,7 +44,9 @@ fn finish(ticket: Ticket) -> FileResult needs FileSystem, Async fails AsyncError
 ```
 
 Use `Async.ready([first, second], false)` to check without waiting, or `true` to sleep until either finishes.
-It returns the first ready ticket in list order and leaves the result available. An empty list or any stale ticket
+You can mix file, [network](language.md#native-networking) and subprocess tickets in one list. Collect the result
+with the service that started it, for example `FileSystem.collect`, `net::collect` for HTTP or `Subprocess.collect`.
+`Async.ready` returns the first ready ticket in list order and leaves the result available. An empty list or any stale ticket
 fails with `InvalidTicket`. `collect` returns `None` while pending. Collect each success or failure exactly once.
 Tickets and handles belong to this runtime. Keep the values it gives you rather than constructing them from IDs.
 

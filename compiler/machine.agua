@@ -120,7 +120,7 @@ service Machine {
   // program for macOS, which starts as a C function does, or for Windows.
   fn enter_program(globals: Int, limit: Int)
   // A nonreturning worker gets its own zeroed globals as the first argument.
-  fn enter_worker(linux: Bool)
+  fn enter_worker(cloned: Bool, windows: Bool)
   // Before the frame: compares an argument with a number that takes less than 13 bits, and returns.
   fn compare_argument(reg: Int, n: Int)
   fn return_early()
@@ -344,8 +344,8 @@ layer X64(
     become code = x_mem(code, 141, 1, 0, 4, -limit)
     become code = x_mem(code, 137, 1, 0, 15, 0)
   }
-  fn enter_worker(linux: Bool) {
-    if !linux { become code = x_regs(code, 139, 1, 0, if mac { 7 } else { 1 }) }
+  fn enter_worker(cloned: Bool, windows: Bool) {
+    if !cloned { become code = x_regs(code, 139, 1, 0, if windows { 1 } else { 7 }) }
     become code = x_regs(code, 139, 1, 15, 0)
   }
   fn compare_argument(reg: Int, n: Int) {
@@ -852,6 +852,7 @@ fn a_system(n: Int) -> Int {
     204 => 123
     202 => 98 // futex
     332 => 291 // statx
+    434 => 434 // pidfd_open
     264 => 38
     319 => 279
     61 => 260
@@ -869,6 +870,7 @@ fn a_system(n: Int) -> Int {
     35 => 101 // nanosleep
     62 => 129 // kill
     13 => 134 // rt_sigaction
+    14 => 135 // rt_sigprocmask
     72 => 25 // fcntl
     80 => 49 // chdir
     292 => 24 // dup3
@@ -948,7 +950,7 @@ layer Arm64(
     become code = a_mem(code, false, 17, 28, 8)
     become code = a_mem(a_add(code, 17, if globals == 0 { 31 } else { 17 }, -limit), false, 17, 28, 0)
   }
-  fn enter_worker(_linux: Bool) { become code = a_add(code, 28, 0, 0) }
+  fn enter_worker(_cloned: Bool, _windows: Bool) { become code = a_add(code, 28, 0, 0) }
   fn compare_argument(reg: Int, n: Int) {
     become code = a_word(code, (if n < 0 { 2969567232 - n * 1024 } else { 4043309056 + n * 1024 }) + reg * 32 + 31)
   }

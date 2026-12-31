@@ -8,11 +8,14 @@ fn registry() -> Str needs Process fails Str {
 }
 
 // What the server answers. Its refusals are sentences for people, so they become the error.
-fn ask_server(url: Str, headers: List<Header>, offer: Option<Bytes>) -> Bytes needs net::Tcp, net::Tls fails Str {
+fn ask_server(url: Str, headers: List<Header>, offer: Option<Bytes>) -> Bytes needs Async, net::Tcp, net::Tls fails Str {
   if !url.starts_with("https://") && !url.starts_with("http://localhost:") { fail "the registry needs HTTPS" }
   let call = net::Call { method: if offer == None { "GET" } else { "POST" }, url, headers, body: offer.or(empty_bytes()) }
   let host = for_terminal(host_in(url))
-  let answer = net::send(call, 120000, 4194304) catch { e => fail "cannot reach ${host}: ${e}" }
+  let ticket = net::send(call, 120000, 4194304) catch { e => fail "cannot reach ${host}: ${e}" }
+  let _ = Async.ready([ticket], true) catch { e => fail "cannot wait for ${host}: ${e}" }
+  let reply = net::collect(ticket) catch { e => fail "cannot reach ${host}: ${e}" }
+  let answer = match reply { Some(r) => r, None => fail "no reply from ${host}" }
   if answer.status >= 300 { fail "${host}: ${for_terminal(answer.body.copy_text(0, answer.body.byte_count())).trim()}" }
   answer.body
 }
@@ -80,7 +83,7 @@ fn read_listed(line: Str) -> Option<Version> {
   }
 }
 
-fn listed_versions(gota: Str) -> List<Version> needs Process, net::Tcp, net::Tls fails Str {
+fn listed_versions(gota: Str) -> List<Version> needs Process, Async, net::Tcp, net::Tls fails Str {
   let text = ask_server("${registry()?}/versions/${gota}", [], None)?
   for line in text.copy_text(0, text.byte_count()).split("\n") with all = [] { all ++ listed(read_listed(line)) }
 }
@@ -125,7 +128,7 @@ fn locked_hash(lines: List<Str>, g: Grant) -> Str {
 }
 
 // Brings the gotas that the lock file knows but that are not there, as after a fresh checkout.
-fn fetch_missing(program: Str) needs Files, Process, net::Tcp, net::Tls fails Str {
+fn fetch_missing(program: Str) needs Files, Process, Async, net::Tcp, net::Tls fails Str {
   if !program.ends_with(".agua") {
     let names = Files.list(program) catch { _ => [] }
     for g in grants_of(program, names)? {
@@ -140,7 +143,7 @@ fn fetch_missing(program: Str) needs Files, Process, net::Tcp, net::Tls fails St
 }
 
 // What `agua lock` does with a gota from the registry.
-fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
+fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   let gota = g.release.split(" ")[0]
   let version = g.release.split(" ")[1]
   let locked = locked_hash(lock, g)
@@ -176,7 +179,7 @@ fn bring(program: Str, g: Grant, lock: List<Str>) needs Clock, Console, Files, P
 
 struct GotaFile { name: Str, text: Str }
 
-fn download(program: Str, g: Grant, hash: Str) needs Files, Process, net::Tcp, net::Tls fails Str {
+fn download(program: Str, g: Grant, hash: Str) needs Files, Process, Async, net::Tcp, net::Tls fails Str {
   let release = g.release.split(" ")
   let data = ask_server("${registry()?}/files/${release[0]}/${release[1]}", [], None)?
   if hash_text(data) != hash { fail "the registry sent something else than ${g.release} with the hash ${hash}; nothing was changed" }
@@ -229,7 +232,7 @@ test "no bytes break `unpack`" (all: List<Int>) {
 fn unpacked_count(data: Bytes) -> Int fails Str { unpack(data, 0, [])?.len() }
 
 // Writes a line for the gota into `gotas.txt` and fetches it.
-fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
+fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   if !is_full_name(gota) { fail "name the gota with its organization, as in `agua-lang/web`" }
   let program = without_slash(path)
   let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
@@ -254,7 +257,7 @@ fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, n
 // ---- Offering ----
 
 // Sends a gota to the registry, where a member of its organization decides whether it becomes public.
-fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process, net::Tcp, net::Tls fails Str {
+fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   if !is_full_name(gota) || !is_version(version) { fail "name the gota and its version, as in `agua offer ${path} agua-lang/web 1.2.0`" }
   let folder = without_slash(path)
   // It gets every service here. What it needs is up to those who use it.
@@ -275,7 +278,7 @@ fn bearer(token: Str) -> Header fails Str {
 }
 
 // GitLab puts the token into a variable. GitHub gives it to whoever asks with the variables of the job.
-fn pipeline_token() -> Str needs Process, net::Tcp, net::Tls fails Str {
+fn pipeline_token() -> Str needs Process, Async, net::Tcp, net::Tls fails Str {
   let given = Process.variable("AGUA_TOKEN").or("")
   let url = Process.variable("ACTIONS_ID_TOKEN_REQUEST_URL").or("")
   let token = if given != "" {

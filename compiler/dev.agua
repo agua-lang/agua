@@ -36,7 +36,7 @@ fn clear(folder: Str) needs Files {
   Files.remove(folder) catch { _ => () }
 }
 
-fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process, net::Tcp, net::Tls fails Str {
+fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   let folder = live_folder(file)?
   if is_running(folder) { fail "${file} is already running under `agua dev`" }
   clear(folder)

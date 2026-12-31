@@ -1,41 +1,59 @@
 // One deadline covers a stream, including connecting. An empty read means EOF.
-pub enum Problem { Timeout, Dns, Io, Closed, TlsFailed, Unavailable, Invalid, TooLarge, Truncated }
+pub enum Problem { Timeout, Dns, Io, Closed, TlsFailed, Unavailable, Invalid, TooLarge, Truncated, Full, Busy, WrongTicket, Aborted, AlreadyStarted }
+pub enum Result { Opened(Int), Read(Bytes), Written }
+pub struct HttpRequest { host: Str, port: Int, timeout_ms: Int, data: Bytes, head: Bool, max_bytes: Int }
 
 pub service Tcp {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem
-  fn listen(host: Str, port: Int) -> Int fails Problem
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails Problem
+  fn listen(host: Str, port: Int) -> Ticket fails Problem
   fn port(listener: Int) -> Int fails Problem
-  fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem
-  fn read(stream: Int) -> Bytes fails Problem
-  fn write(stream: Int, data: Bytes) fails Problem
-  fn close(stream: Int)
+  fn accept(listener: Int, timeout_ms: Int) -> Ticket fails Problem
+  fn read(stream: Int) -> Ticket fails Problem
+  fn write(stream: Int, data: Bytes) -> Ticket fails Problem
+  fn collect(ticket: Ticket) -> Option<Result> fails Problem
+  fn request(r: HttpRequest) -> Ticket fails Problem
+  fn reply(ticket: Ticket) -> Option<Reply> fails Problem
+  fn cancel(ticket: Ticket) fails Problem
+  fn close(stream: Int) fails Problem
 }
 
 pub service Tls {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem
-  fn read(stream: Int) -> Bytes fails Problem
-  fn write(stream: Int, data: Bytes) fails Problem
-  fn close(stream: Int)
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails Problem
+  fn read(stream: Int) -> Ticket fails Problem
+  fn write(stream: Int, data: Bytes) -> Ticket fails Problem
+  fn collect(ticket: Ticket) -> Option<Result> fails Problem
+  fn request(r: HttpRequest) -> Ticket fails Problem
+  fn reply(ticket: Ticket) -> Option<Reply> fails Problem
+  fn cancel(ticket: Ticket) fails Problem
+  fn close(stream: Int) fails Problem
 }
 
 pub layer SystemTcp for Tcp {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem { opened(0, host, port, timeout_ms)? }
-  fn listen(host: Str, port: Int) -> Int fails Problem { opened(2, host, port, 30000)? }
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails Problem { opened(0, host, port, timeout_ms)? }
+  fn listen(host: Str, port: Int) -> Ticket fails Problem { opened(2, host, port, 30000)? }
   fn port(listener: Int) -> Int fails Problem { checked(socket_io(7, listener, 0, "", empty_bytes()))? }
-  fn accept(listener: Int, timeout_ms: Int) -> Int fails Problem {
+  fn accept(listener: Int, timeout_ms: Int) -> Ticket fails Problem {
     if timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
-    checked(socket_io(3, listener, timeout_ms, "", empty_bytes()))?
+    submit(3, listener, timeout_ms, "", empty_bytes())?
   }
-  fn read(stream: Int) -> Bytes fails Problem { received(socket_io(4, stream, 0, "", empty_bytes()))? }
-  fn write(stream: Int, data: Bytes) fails Problem { let _ = checked(socket_io(5, stream, 0, "", data))? }
-  fn close(stream: Int) { let _ = socket_io(6, stream, 0, "", empty_bytes()) }
+  fn read(stream: Int) -> Ticket fails Problem { submit(4, stream, 0, "", empty_bytes())? }
+  fn write(stream: Int, data: Bytes) -> Ticket fails Problem { submit(5, stream, 0, "", data)? }
+  fn collect(ticket: Ticket) -> Option<Result> fails Problem { take(ticket, 0)? }
+  fn request(r: HttpRequest) -> Ticket fails Problem { request_ticket(r, 0)? }
+  fn reply(ticket: Ticket) -> Option<Reply> fails Problem { take_reply(ticket, 0)? }
+  fn cancel(ticket: Ticket) fails Problem { let _ = checked(socket_io(22, ticket.id, 0, "", empty_bytes()))? }
+  fn close(stream: Int) fails Problem { let _ = checked(socket_io(6, stream, 0, "", empty_bytes()))? }
 }
 
 pub layer SystemTls for Tls {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails Problem { opened(1, host, port, timeout_ms)? }
-  fn read(stream: Int) -> Bytes fails Problem { received(socket_io(4, stream, 1, "", empty_bytes()))? }
-  fn write(stream: Int, data: Bytes) fails Problem { let _ = checked(socket_io(5, stream, 1, "", data))? }
-  fn close(stream: Int) { let _ = socket_io(6, stream, 1, "", empty_bytes()) }
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails Problem { opened(1, host, port, timeout_ms)? }
+  fn read(stream: Int) -> Ticket fails Problem { submit(4, stream, 1, "", empty_bytes())? }
+  fn write(stream: Int, data: Bytes) -> Ticket fails Problem { submit(5, stream, 1, "", data)? }
+  fn collect(ticket: Ticket) -> Option<Result> fails Problem { take(ticket, 1)? }
+  fn request(r: HttpRequest) -> Ticket fails Problem { request_ticket(r, 1)? }
+  fn reply(ticket: Ticket) -> Option<Reply> fails Problem { take_reply(ticket, 1)? }
+  fn cancel(ticket: Ticket) fails Problem { let _ = checked(socket_io(22, ticket.id, 1, "", empty_bytes()))? }
+  fn close(stream: Int) fails Problem { let _ = checked(socket_io(6, stream, 1, "", empty_bytes()))? }
 }
 
 fn checked(b: Bytes) -> Int fails Problem {
@@ -45,6 +63,14 @@ fn checked(b: Bytes) -> Int fails Problem {
   if n == -4 { fail TlsFailed }
   if n == -5 { fail Unavailable }
   if n == -6 { fail Closed }
+  if n == -7 { fail Full }
+  if n == -8 { fail Busy }
+  if n == -9 { fail WrongTicket }
+  if n == -10 { fail Aborted }
+  if n == -11 { fail AlreadyStarted }
+  if n == -14 { fail Invalid }
+  if n == -15 { fail TooLarge }
+  if n == -16 { fail Truncated }
   if n < 0 { fail Io }
   n
 }
@@ -54,9 +80,23 @@ fn received(b: Bytes) -> Bytes fails Problem {
   b.copy_bytes(8, 8 + n)
 }
 
-fn opened(kind: Int, host: Str, port: Int, timeout: Int) -> Int fails Problem {
+fn take(ticket: Ticket, tls: Int) -> Option<Result> fails Problem {
+  let b = socket_io(20, ticket.id, tls, "", empty_bytes())
+  match b.number_at(0, 8) {
+    -12 => None
+    -13 => Some(Written)
+    0 => Some(Read(b.copy_bytes(8, b.byte_count())))
+    _ => Some(Opened(checked(b)?))
+  }
+}
+
+fn submit(op: Int, id: Int, limit: Int, host: Str, data: Bytes) -> Ticket fails Problem {
+  Ticket { id: checked(socket_io(op + 10, id, limit, host, data))? }
+}
+
+fn opened(kind: Int, host: Str, port: Int, timeout: Int) -> Ticket fails Problem {
   if !valid_host(host) || port < 0 || port == 0 && kind != 2 || port > 65535 || timeout <= 0 || timeout > 2147483647 { fail Invalid }
-  checked(socket_io(kind, port, timeout, host, empty_bytes()))?
+  submit(kind, port, timeout, host, empty_bytes())?
 }
 
 fn valid_host(s: Str) -> Bool {
@@ -257,38 +297,87 @@ fn frame(b: Bytes, f: Frame, limit: Int, request: Bool, head_only: Bool, eof: Bo
   }
 }
 
-fn read_reply(id: Int, secure: Bool, head: Bool, limit: Int, b: Bytes, f: Frame) -> Reply needs Tcp, Tls fails Problem {
-  let data = if secure { Tls.read(id)? } else { Tcp.read(id)? }
+// A system worker owns its socket. A replacement layer can feed the same decoder recorded chunks.
+fn read_reply(id: Int, tls: Int, parts: List<Bytes>, index: Int, head: Bool, limit: Int, b: Bytes, f: Frame) -> Reply fails Problem {
+  let data = if id == 0 { parts.get(index).or(empty_bytes()) } else { received(socket_io(4, id, tls, "", empty_bytes()))? }
   let eof = data.byte_count() == 0
   let all = b.push_all(data)
   match frame(all, f, limit, false, head, eof)? {
     More(next) => {
       if eof { fail Truncated }
-      read_reply(id, secure, head, limit, all, next)?
+      read_reply(id, tls, parts, index + 1, head, limit, all, next)?
     }
     Complete(h, status, body) => Reply { status, headers: h.headers, body }
   }
 }
 
-fn close_stream(id: Int, secure: Bool) needs Tcp, Tls { if secure { Tls.close(id) } else { Tcp.close(id) } }
-
-pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Reply needs Tcp, Tls fails Problem
+pub fn parse_reply(parts: List<Bytes>, head: Bool, max_bytes: Int) -> Reply fails Problem
   ensures result.status >= 200 && result.status <= 599
   ensures result.body.byte_count() <= max_bytes
 {
+  if max_bytes < 0 { fail Invalid }
+  read_reply(0, 0, parts, 0, head, max_bytes, empty_bytes(), start_frame())?
+}
+
+fn request_ticket(r: HttpRequest, tls: Int) -> Ticket fails Problem {
+  if !valid_host(r.host) || r.port <= 0 || r.port > 65535 || r.timeout_ms <= 0 || r.timeout_ms > 2147483647 || r.max_bytes < 0 { fail Invalid }
+  let data = empty_bytes().push_bytes(r.max_bytes, 8).push_bytes(if r.head { 1 } else { 0 }, 1).push_all(r.data)
+  submit(8 + tls, r.port, r.timeout_ms, r.host, data)?
+}
+
+// Transfer one owned buffer across the worker boundary. No shared reference counts.
+fn receive_http(args: Bytes) -> Bytes {
+  let r = read_reply(args.number_at(9, 8), args.byte_at(17), [], 0, args.byte_at(8) == 1, args.number_at(0, 8), empty_bytes(), start_frame()) catch { e => {
+    let code = match e { Timeout => -2, TlsFailed => -4, Invalid => -14, TooLarge => -15, Truncated => -16, _ => -1 }
+    Reply { status: code, headers: [], body: empty_bytes() }
+  } }
+  let start = empty_bytes().push_bytes(r.status, 8).push_bytes(r.headers.len(), 8)
+  let headers = for h in r.headers with b = start {
+    b.push_bytes(h.name.size(), 4).push_bytes(h.value.size(), 4).push_text(h.name).push_text(h.value)
+  }
+  headers.push_all(r.body)
+}
+
+struct ReplyHeaders { at: Int, headers: List<Header> }
+fn take_reply(ticket: Ticket, tls: Int) -> Option<Reply> fails Problem {
+  let b = socket_io(21, ticket.id, tls, "", empty_bytes())
+  if b.number_at(0, 8) == -12 { None } else {
+    let status = checked(b)?
+    let start = ReplyHeaders { at: 16, headers: [] }
+    let parsed = for _ in 0..b.number_at(8, 8) with p = start {
+      let at = p.at
+      let mid = at + 8 + b.number_at(at, 4)
+      let end = mid + b.number_at(at + 4, 4)
+      ReplyHeaders { at: end, headers: p.headers.push(Header { name: b.copy_text(at + 8, mid), value: b.copy_text(mid, end) }) }
+    }
+    Some(Reply { status, headers: parsed.headers, body: b.copy_bytes(parsed.at, b.byte_count()) })
+  }
+}
+
+pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Ticket needs Tcp, Tls fails Problem {
   let a = address(call.url)?
   if !token(call.method) || call.method == "CONNECT" || max_bytes < 0 || timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
   let line = "${call.method} ${a.target} HTTP/1.1${crlf()}Host: ${a.authority}"
   let data = encode(line, call.headers, call.body, false, true)?
-  let id = if a.secure { Tls.connect(a.host, a.port, timeout_ms)? } else { Tcp.connect(a.host, a.port, timeout_ms)? }
-  if a.secure { Tls.write(id, data) catch { e => { Tls.close(id); fail e } } } else { Tcp.write(id, data) catch { e => { Tcp.close(id); fail e } } }
-  let reply = read_reply(id, a.secure, call.method == "HEAD", max_bytes, empty_bytes(), start_frame()) catch { e => { close_stream(id, a.secure); fail e } }
-  close_stream(id, a.secure)
-  reply
+  let r = HttpRequest { host: a.host, port: a.port, timeout_ms, data, head: call.method == "HEAD", max_bytes }
+  if a.secure { Tls.request(r)? } else { Tcp.request(r)? }
 }
 
-fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Tcp fails Problem {
-  let data = Tcp.read(id)?
+pub fn collect(ticket: Ticket) -> Option<Reply> needs Tcp, Tls fails Problem {
+  Tls.reply(ticket) catch { WrongTicket => Tcp.reply(ticket)?, e => fail e }
+}
+
+pub fn cancel(ticket: Ticket) needs Tcp, Tls fails Problem {
+  Tls.cancel(ticket) catch { WrongTicket => Tcp.cancel(ticket)?, e => fail e }
+}
+
+fn finish(ticket: Ticket) -> Result needs Async, Tcp fails Problem {
+  let _ = Async.ready([ticket], true) catch { _ => fail WrongTicket }
+  match Tcp.collect(ticket)? { Some(r) => r, None => fail WrongTicket }
+}
+
+fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Async, Tcp fails Problem {
+  let data = match finish(Tcp.read(id)?)? { Read(part) => part, _ => fail Io }
   if data.byte_count() == 0 { fail Truncated }
   let all = b.push_all(data)
   match frame(all, f, limit, true, false, false)? {
@@ -304,18 +393,18 @@ fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Tcp f
 
 pub service Handler { fn respond(request: Incoming) -> Reply }
 
-fn exchange(id: Int, limit: Int) needs Tcp, Handler fails Problem {
+fn exchange(id: Int, limit: Int) needs Async, Tcp, Handler fails Problem {
   let request = read_request(id, limit, empty_bytes(), start_frame())?
   let r = Handler.respond(request)
   if r.status < 200 || r.status > 599 { fail Invalid }
   let empty = r.status == 204 || r.status == 304
   let data = encode("HTTP/1.1 ${r.status} ", r.headers, r.body, empty || request.method == "HEAD", !empty)?
-  Tcp.write(id, data)?
+  if finish(Tcp.write(id, data)?)? != Written { fail Io }
 }
 
-pub fn serve_one(listener: Int, timeout_ms: Int, max_bytes: Int) needs Tcp, Handler fails Problem {
+pub fn serve_one(listener: Int, timeout_ms: Int, max_bytes: Int) needs Async, Tcp, Handler fails Problem {
   if max_bytes < 0 { fail Invalid }
-  let id = Tcp.accept(listener, timeout_ms)?
-  exchange(id, max_bytes) catch { e => { Tcp.close(id); fail e } }
-  Tcp.close(id)
+  let id = match finish(Tcp.accept(listener, timeout_ms)?)? { Opened(s) => s, _ => fail Io }
+  exchange(id, max_bytes) catch { e => { Tcp.close(id)?; fail e } }
+  Tcp.close(id)?
 }

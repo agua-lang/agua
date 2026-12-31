@@ -7,57 +7,98 @@ layer Echo for net::Handler {
 
 fn line() -> Str { empty_bytes().push_bytes(2573, 2).copy_text(0, 2) }
 
-fn drain(id: Int, out: Bytes) -> Bytes needs net::Tcp fails net::Problem {
-  let part = net::Tcp.read(id)?
+fn finish(ticket: Ticket) -> net::Result needs Async, net::Tcp fails net::Problem {
+  let ready = Async.ready([ticket], true) catch { _ => fail net::Io }
+  if ready != Some(ticket) { fail net::Invalid }
+  match net::Tcp.collect(ticket)? { Some(r) => r, None => fail net::Io }
+}
+fn opened(ticket: Ticket) -> Int needs Async, net::Tcp fails net::Problem {
+  match finish(ticket)? { net::Opened(id) => id, _ => fail net::Invalid }
+}
+fn read(id: Int) -> Bytes needs Async, net::Tcp fails net::Problem {
+  match finish(net::Tcp.read(id)?)? { net::Read(b) => b, _ => fail net::Invalid }
+}
+fn drain(id: Int, out: Bytes) -> Bytes needs Async, net::Tcp fails net::Problem {
+  let part = read(id)?
   if part.byte_count() == 0 { out } else { drain(id, out.push_all(part))? }
 }
 
-fn main() needs Console, Async, FileSystem fails net::Problem {
+fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Problem {
+  if Process.args() == ["child"] { Console.print("done"); Process.exit(0) }
   provide net::SystemTcp {
-    let listener = net::Tcp.listen("127.0.0.1", 0)?
-    // Keep the listener live while the runtime initializes its completion queue.
+    let listener = opened(net::Tcp.listen("127.0.0.1", 0)?)?
+    let pending = net::Tcp.accept(listener, 5000)?
+    if net::Tcp.collect(pending)? != None { fail net::Invalid }
+    let child = Subprocess.start([[Process.program(), "child"]], empty_bytes(), None) catch { _ => fail net::Io }
     let ticket = FileSystem.start(FileStat(".")) catch { _ => fail net::Io }
-    let ready = Async.ready([ticket], true) catch { _ => fail net::Io }
+    let wrong = net::Tcp.collect(child) catch { net::WrongTicket => Some(net::Written), e => fail e }
+    if wrong != Some(net::Written) { fail net::Invalid }
+    Subprocess.cancel(pending) catch { InvalidTicket => {}, _ => fail net::Io }
+    let first = Async.ready([pending, child, ticket], true) catch { _ => fail net::Io }
+    if first != Some(child) && first != Some(ticket) { fail net::Invalid }
+    let ready = Async.ready([pending, ticket], true) catch { _ => fail net::Io }
     let result = FileSystem.collect(ticket) catch { _ => fail net::Io }
     if ready != Some(ticket) || result == None { fail net::Io }
+    let done = Async.ready([pending, child], true) catch { _ => fail net::Io }
+    let output = Subprocess.collect(child) catch { _ => fail net::Io }
+    if done != Some(child) || output != Some(SubprocessOutput { statuses: [0], stdout: empty_bytes().push_text("done\n"), stderr: empty_bytes() }) { fail net::Invalid }
     let port = net::Tcp.port(listener)?
     // Rust library/std/src/net/tcp/tests.rs (b0e6c142): double_bind, multiple_connect_serial,
     // partial_read, read_eof, test_read_timeout and test_timeout_zero_duration.
-    let second = net::Tcp.listen("127.0.0.1", port) catch { e => if e == net::Io { -1 } else { fail e } }
+    let second = opened(net::Tcp.listen("127.0.0.1", port)?) catch { e => if e == net::Io { -1 } else { fail e } }
     if second != -1 { fail net::Invalid }
-    let zero = net::Tcp.connect("localhost", port, 0) catch { e => if e == net::Invalid { -1 } else { fail e } }
-    if zero != -1 { fail net::Invalid }
+    let zero = net::Tcp.connect("localhost", port, 0) catch { e => if e == net::Invalid { pending } else { fail e } }
+    if zero != pending { fail net::Invalid }
     for n in 1..4 {
-      let sender = net::Tcp.connect("127.0.0.1", port, 5000)?
-      let receiver = net::Tcp.accept(listener, 5000)?
+      let sender = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
+      let receiver = opened(if n == 1 { pending } else { net::Tcp.accept(listener, 5000)? })?
       let part = empty_bytes().push_bytes(n, 1)
-      net::Tcp.write(sender, part)?
-      if net::Tcp.read(receiver)? != part { fail net::Invalid }
-      net::Tcp.close(sender)
-      if net::Tcp.read(receiver)? != empty_bytes() || net::Tcp.read(receiver)? != empty_bytes() { fail net::Invalid }
-      net::Tcp.close(receiver)
+      let waiting = net::Tcp.read(receiver)?
+      if net::Tcp.collect(waiting)? != None { fail net::Invalid }
+      let busy = net::Tcp.read(receiver) catch { net::Busy => waiting, e => fail e }
+      if busy != waiting || finish(net::Tcp.write(sender, part)?)? != net::Written { fail net::Invalid }
+      if finish(waiting)? != net::Read(part) { fail net::Invalid }
+      net::Tcp.close(sender)?
+      if read(receiver)? != empty_bytes() || read(receiver)? != empty_bytes() { fail net::Invalid }
+      net::Tcp.close(receiver)?
     }
-    let idle = net::Tcp.connect("127.0.0.1", port, 5000)?
-    let reader = net::Tcp.accept(listener, 10)?
-    let expired = net::Tcp.read(reader) catch { e => if e == net::Timeout { empty_bytes().push_text("timeout") } else { fail e } }
+    let idle = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
+    let reader = opened(net::Tcp.accept(listener, 10)?)?
+    let expired = read(reader) catch { e => if e == net::Timeout { empty_bytes().push_text("timeout") } else { fail e } }
     if expired != empty_bytes().push_text("timeout") { fail net::Invalid }
-    net::Tcp.close(reader)
-    net::Tcp.close(idle)
-    let client = net::Tcp.connect("localhost", port, 5000)?
+    net::Tcp.close(reader)?
+    net::Tcp.close(idle)?
+    let client = opened(net::Tcp.connect("localhost", port, 5000)?)?
     let target = "/a%2Fb?q[0]=%20"
     let request = ["POST ${target} HTTP/1.1", "Host: localhost", "Content-Length: 2", "", ""].join(line())
     let binary = empty_bytes().push_bytes(65280, 2)
-    net::Tcp.write(client, empty_bytes().push_text(request).push_all(binary))?
+    let _ = finish(net::Tcp.write(client, empty_bytes().push_text(request).push_all(binary))?)?
     provide Echo { net::serve_one(listener, 5000, 2)? }
     let reply = drain(client, empty_bytes())?
     let size = reply.byte_count()
     let expected = empty_bytes().push_text(target).push_all(binary)
     if size < expected.byte_count() || reply.copy_bytes(size - expected.byte_count(), size) != expected { fail net::Invalid }
-    net::Tcp.close(client)
-    let waited = net::Tcp.accept(listener, 5) catch { e => if e == net::Timeout { -1 } else { fail e } }
+    net::Tcp.close(client)?
+    provide net::SystemTls {
+      let call = net::Call { method: "POST", url: "http://127.0.0.1:${port}${target}", headers: [], body: binary }
+      let http = net::send(call, 5000, expected.byte_count())?
+      if net::collect(http)? != None { fail net::Invalid }
+      provide Echo { net::serve_one(listener, 5000, 2)? }
+      let _ = Async.ready([http], true) catch { _ => fail net::Io }
+      net::cancel(http) catch { net::AlreadyStarted => {}, e => fail e }
+      let raw = net::Tcp.collect(http) catch { net::WrongTicket => Some(net::Written), e => fail e }
+      if raw != Some(net::Written) { fail net::Invalid }
+      match net::collect(http)? {
+        Some(r) => { if r.status != 201 || r.body != expected { fail net::Invalid } }
+        None => fail net::Io
+      }
+      let stale = net::collect(http) catch { net::WrongTicket => Some(net::Reply { status: 0, headers: [], body: binary }), e => fail e }
+      if stale != Some(net::Reply { status: 0, headers: [], body: binary }) { fail net::Invalid }
+    }
+    let waited = opened(net::Tcp.accept(listener, 5)?) catch { e => if e == net::Timeout { -1 } else { fail e } }
     if waited != -1 { fail net::Invalid }
-    net::Tcp.close(listener)
-    let stale = net::Tcp.read(client) catch { e => if e == net::Closed { binary } else { fail e } }
+    net::Tcp.close(listener)?
+    let stale = read(client) catch { e => if e == net::Closed { binary } else { fail e } }
     if stale != binary { fail net::Invalid }
   }
   Console.print("loopback")
@@ -65,33 +106,42 @@ fn main() needs Console, Async, FileSystem fails net::Problem {
 
 // A test can replace TLS without opening a connection. Any fallback to plain TCP fails.
 layer Offline for net::Tcp {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails net::Problem { fail net::Io }
-  fn listen(host: Str, port: Int) -> Int fails net::Problem { fail net::Io }
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn listen(host: Str, port: Int) -> Ticket fails net::Problem { fail net::Io }
   fn port(listener: Int) -> Int fails net::Problem { fail net::Io }
-  fn accept(listener: Int, timeout_ms: Int) -> Int fails net::Problem { fail net::Io }
-  fn read(stream: Int) -> Bytes fails net::Problem { fail net::Io }
-  fn write(stream: Int, data: Bytes) fails net::Problem { fail net::Io }
-  fn close(stream: Int) {}
+  fn accept(listener: Int, timeout_ms: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn read(stream: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem { fail net::Io }
+  fn collect(ticket: Ticket) -> Option<net::Result> fails net::Problem { fail net::Io }
+  fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
+  fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
+  fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn close(stream: Int) fails net::Problem { fail net::Io }
 }
 
-layer Peer(parts: List<Bytes>, index: Int, closed: Bool) for net::Tls {
-  fn connect(host: Str, port: Int, timeout_ms: Int) -> Int fails net::Problem {
-    if host != "test.example" || port != 8443 || timeout_ms != 123 { fail net::Io }
-    42
+layer Peer(parts: List<Bytes>, limit: Int, closed: Bool) for net::Tls {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn read(stream: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem { fail net::Io }
+  fn collect(ticket: Ticket) -> Option<net::Result> fails net::Problem { fail net::Io }
+  fn request(r: net::HttpRequest) -> Ticket fails net::Problem {
+    if r.host != "test.example" || r.port != 8443 || r.timeout_ms != 123 { fail net::Io }
+    if !r.data.copy_text(0, r.data.byte_count()).starts_with("GET /?a HTTP/1.1${line()}Host: test.example:8443${line()}") { fail net::Io }
+    become limit = r.max_bytes
+    Ticket { id: 42 }
   }
-  fn read(stream: Int) -> Bytes fails net::Problem {
-    let b = parts.get(index).or(empty_bytes())
-    become index = index + 1
-    b
+  fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem {
+    if ticket.id != 42 || closed { fail net::WrongTicket }
+    become closed = true
+    Some(net::parse_reply(parts, false, limit)?)
   }
-  fn write(stream: Int, data: Bytes) fails net::Problem {
-    if stream != 42 || !data.copy_text(0, data.byte_count()).starts_with("GET /?a HTTP/1.1${line()}Host: test.example:8443${line()}") { fail net::Io }
-  }
-  fn close(stream: Int) { become closed = stream == 42 }
+  fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn close(stream: Int) fails net::Problem { fail net::Io }
 }
 
 fn get_reply(headers: List<Header>, limit: Int) -> net::Reply needs net::Tcp, net::Tls fails net::Problem {
-  net::send(net::Call { method: "GET", url: "https://test.example:8443?a", headers, body: empty_bytes() }, 123, limit)?
+  let ticket = net::send(net::Call { method: "GET", url: "https://test.example:8443?a", headers, body: empty_bytes() }, 123, limit)?
+  match net::collect(ticket)? { Some(r) => r, None => fail net::Io }
 }
 
 test "binary chunked reply split across reads" (cut: Int) {
@@ -172,9 +222,9 @@ test "reject caller framing and header injection before connecting" {
         let call = net::Call { method: "GET", url: "https://${bad}", headers: [], body: empty_bytes() }
         let reply = net::send(call, 123, 3) catch { e => {
           assert e == net::Invalid
-          net::Reply { status: 0, headers: [], body: empty_bytes() }
+          Ticket { id: 0 }
         } }
-        assert reply.status == 0
+        assert reply.id == 0
       }
       for name in ["Host", "cOnTenT-leNGTH", "Transfer-Encoding", "bad name"] { assert failure([Header { name, value: "3" }], 3) == net::Invalid }
       assert failure([Header { name: "X-Test", value: empty_bytes().push_bytes(13, 1).copy_text(0, 1) }], 3) == net::Invalid

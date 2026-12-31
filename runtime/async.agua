@@ -103,7 +103,9 @@ fn rt_wrapped(t: Int, tag: Int, x: Int) -> Int {
   p
 }
 fn rt_async_find(ticket: Int, kind: Int) -> Int {
-  let id = rt_load(ticket + 24)
+  rt_async_lookup(rt_load(ticket + 24), kind)
+}
+fn rt_async_lookup(id: Int, kind: Int) -> Int {
   let page = rt_load(rt_global(17416))
   let slot = page + 64 + bit_and(id, 63) * 128
   if page != 0 && id > 0 && rt_load(slot) == id && (kind == 0 || rt_load(slot + 8) == kind) { slot } else { 0 }

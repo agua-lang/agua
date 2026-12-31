@@ -113,10 +113,14 @@ fn rt_net_try(info: Int, port: Int, listen: Bool, until: Int) -> Int {
     rt_store_byte(addr + 2, port / 256)
     rt_store_byte(addr + 3, port % 256)
     // Linux takes SOCK_NONBLOCK and SOCK_CLOEXEC at creation, including on accepted connections.
+    rt_inheritance(true)
     let raw = rt_sock(rt_ptr("socket"), rt_low(info + 4), if rt_on("linux") { 526337 } else { 1 }, 6, 0, 0)
     let fd = if rt_on("windows") { raw } else { rt_win(raw) }
-    let valid = fd != -1 && fd != 4294967295
-    let status = if !valid || !rt_net_setup(fd) { -1 } else if listen {
+    let created = fd != -1 && fd != 4294967295
+    let valid = created && rt_net_setup(fd)
+    if created && !valid { rt_net_close(fd) }
+    rt_inheritance(false)
+    let status = if !valid { -1 } else if listen {
       // Rebind after closing a connection in TIME_WAIT. Windows gives SO_REUSEADDR different semantics.
       if rt_on("windows") {} else {
         let one = rt_alloc(8)
@@ -149,9 +153,12 @@ fn rt_net_open(host: Int, port: Int, listen: Bool, until: Int) -> Int {
 fn rt_net_accept(fd: Int, until: Int) -> Int {
   let ready = rt_net_ready(fd, false, until)
   if ready != 0 { ready } else {
+    rt_inheritance(true)
     let raw = if rt_on("linux") { rt_sock(rt_ptr("accept4"), fd, 0, 0, 526336, 0) } else { rt_sock(rt_ptr("accept"), fd, 0, 0, 0, 0) }
     let client = if rt_on("windows") { raw } else { rt_win(raw) }
-    if client == -1 || client == 4294967295 { -1 } else if rt_net_setup(client) { client } else { rt_net_close(client); -1 }
+    let result = if client == -1 || client == 4294967295 { -1 } else if rt_net_setup(client) { client } else { rt_net_close(client); -1 }
+    rt_inheritance(false)
+    result
   }
 }
 
@@ -173,11 +180,8 @@ fn rt_ssl_step(p: Int, at: Int, n: Int, writing: Bool) -> Int {
   if rt_now() / 1000000 >= until { -2 } else {
     let _ = rt_ssl(rt_ptr("ERR_clear_error"), 0, 0, 0, 0)
     let name = if at == 0 { rt_ptr("SSL_connect") } else if writing { rt_ptr("SSL_write") } else { rt_ptr("SSL_read") }
-    // OpenSSL writes through libc, which can raise SIGPIPE even during a read or handshake.
-    let old = rt_sock(rt_ptr("signal"), 13, 1, 0, 0, 0)
     let result = rt_win(rt_ssl(name, ssl, at, n, 0))
     let error = if result > 0 && result < 2147483648 { 0 } else { rt_win(rt_ssl(rt_ptr("SSL_get_error"), ssl, result, 0, 0)) }
-    let _ = rt_sock(rt_ptr("signal"), 13, old, 0, 0, 0)
     if result > 0 && result < 2147483648 { result } else {
       if error == 2 || error == 3 {
         let ready = rt_net_ready(rt_load(p + 16), error == 3, until)
@@ -262,7 +266,8 @@ fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, out: Int) -> In
   } else {
     let slot = rt_net_find(rt_global(17413), id)
     let p = rt_load(slot)
-    if p == 0 || op != 3 && (rt_load(p + 24) == 1) != (limit == 1) { -6 } else if op == 6 {
+    if p == 0 || op != 3 && (rt_load(p + 24) == 1) != (limit == 1) { -6 }
+    else if op == 6 && rt_load(p + 56) != 0 { -8 } else if op == 6 {
       rt_store(slot, rt_load(p))
       rt_net_drop(p)
       0
@@ -281,14 +286,165 @@ fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, out: Int) -> In
   }
 }
 
+// Linux DNS and OpenSSL need libc thread-local state. A bare clone, as used for file syscalls,
+// would share errno and TLS with the caller. Block SIGPIPE on this thread only.
+fn rt_pthread_entry(block: Int) {
+  let set = rt_net_space(128)
+  rt_store(set, 4096)
+  let ok = rt_low_result(rt_sock(rt_ptr("pthread_sigmask"), 0, set, 0, 0, 0)) == 0
+  rt_give_back(set, 128)
+  let _ = rt_net_loop(rt_load(block + 139352), ok)
+}
+fn rt_net_worker(lane: Int) -> Int { rt_net_loop(lane, true) }
+fn rt_net_spawn(lane: Int) -> Bool {
+  if rt_on("linux") {
+    let block = rt_net_space(139360)
+    rt_store(block + 17412 * 8, rt_load(rt_global(17412)))
+    rt_store(block + 139352, lane)
+    let ok = rt_low_result(rt_sock(rt_ptr("pthread_create"), lane + 24, 0, rt_worker_address("rt_pthread_entry"), block, 0)) == 0
+    if ok { let _ = rt_sock(rt_ptr("pthread_detach"), rt_load(lane + 24), 0, 0, 0, 0) } else { rt_give_back(block, 139360) }
+    ok
+  } else { rt_async_spawn(rt_worker_address("rt_net_worker"), lane) }
+}
+// Each lane takes one operation. No waiting behind a blocked socket, even for a write that
+// would unblock it. Only the owner touches the stream list or releases the borrowed inputs.
+fn rt_net_lane(base: Int, i: Int) -> Int {
+  let lane = base + i * 64
+  if i == 16 { -7 } else if rt_claim(lane + 16, 0) != 0 { rt_net_lane(base, i + 1) }
+  else if rt_load(lane + 32) != 0 { lane }
+  else if rt_load(lane + 8) == 0 && !rt_bell_init(lane) { -5 }
+  else if !rt_net_spawn(lane) { -5 } else { rt_store(lane + 32, 1); lane }
+}
+fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
+  let existing = op >= 3 && op <= 5
+  let stream = if existing { rt_load(rt_net_find(rt_global(17413), id)) } else { 0 }
+  let tls = op == 1 || op == 9 || (op == 4 || op == 5) && limit == 1
+  if existing && (stream == 0 || (rt_load(stream + 24) == 1) != tls || (rt_load(stream + 24) == 2) != (op == 3)) { -6 }
+  else if existing && rt_load(stream + 56) != 0 { -8 } else {
+    let slot = rt_async_reserve(3)
+    if slot == 0 { -7 } else {
+      let lane = rt_net_lane(rt_load(slot + 24) + 13312, 0)
+      if lane < 0 { rt_async_release(slot); lane } else {
+        if existing { rt_store(stream + 56, 1) }
+        rt_store(slot + 32, 0)
+        rt_store(slot + 40, op)
+        rt_store(slot + 48, id)
+        rt_store(slot + 56, limit)
+        rt_store(slot + 64, host)
+        rt_store(slot + 72, data)
+        rt_store(slot + 80, stream)
+        // Return ordinary buffers to the allocator that made them. Only results with their
+        // own pages can move between allocators without leaving memory behind.
+        let room = if op == 4 { 16392 } else if op >= 8 { 65503 } else { 8 }
+        rt_store(slot + 88, rt_sized(t, 8, room, 33 + room))
+        rt_store(slot + 96, if tls { 1 } else { 0 })
+        rt_store(slot + 104, rt_load(rt_global(17415)))
+        if op <= 3 { rt_store(slot + 112, rt_alloc(64)) }
+        let _ = rt_claim(lane + 16, slot)
+        rt_ring(lane)
+        rt_load(slot)
+      }
+    }
+  }
+}
+fn rt_net_loop(lane: Int, ok: Bool) -> Int {
+  let before = rt_claim(lane, 0)
+  let slot = rt_claim(lane + 16, 0)
+  if slot == 0 { rt_listen(lane, before) } else {
+    let op = rt_load(slot + 40)
+    let stream = rt_load(slot + 80)
+    let out = rt_load(slot + 88)
+    let data = rt_load(slot + 72)
+    let limit = rt_load(slot + 56)
+    rt_store(rt_global(17416), rt_load(slot + 24))
+    rt_store(rt_global(17413), stream)
+    if rt_load(rt_global(17415)) == 0 { rt_store(rt_global(17415), rt_load(slot + 104)) }
+    let result = if rt_claim(slot + 32, 1) != 0 { -10 } else if !ok { -5 } else if op >= 8 {
+      let tls = op - 8
+      let id = rt_net_op(tls, rt_load(slot + 48), limit, rt_at(rt_load(slot + 64)), data, out)
+      if id < 0 { id } else {
+        let p = rt_load(rt_global(17413))
+        let sent = rt_net_move(p, data + 41, rt_size(data) - 9, true)
+        let answer = if sent < 0 { sent } else {
+          let args = rt_add_word(rt_object(rt_load(out + 8), data + 32, 9), id, 8)
+          rt_call_at(rt_worker_address("net::receive_http"), rt_add_word(args, tls, 1))
+        }
+        rt_net_drop(p)
+        answer
+      }
+    } else { rt_net_op(op, rt_load(slot + 48), limit, rt_at(rt_load(slot + 64)), data, out) }
+    if op <= 3 && result > 0 {
+      let opened = rt_load(rt_global(17413))
+      rt_copy(rt_load(slot + 112), opened, 64)
+      rt_give_back(opened, 64)
+      rt_store(slot + 104, rt_load(rt_global(17415)))
+    }
+    rt_store(rt_global(17413), 0)
+    let reply = if op >= 8 && result > 0 {
+      if rt_size(result) > rt_load(out + 24) { result } else {
+        rt_store(out + 16, rt_size(result))
+        rt_copy(out + 32, result + 32, rt_size(result) + 1)
+        rt_rel(result)
+        out
+      }
+    } else {
+      rt_store(out + 32, result)
+      if op == 4 && result > 0 { rt_store(out + 16, 8 + result) }
+      rt_store_byte(out + 32 + rt_size(out), 0)
+      out
+    }
+    rt_store(slot + 120, reply)
+    let _ = rt_claim(lane + 16, 0 - slot)
+    rt_async_publish(slot)
+  }
+  rt_net_loop(lane, ok)
+}
+fn rt_net_take(op: Int, id: Int, tls: Int, out: Int) -> Int {
+  let slot = rt_async_lookup(id, 3)
+  if slot == 0 || rt_load(slot + 96) != tls { -9 }
+  else if op == 22 { if rt_claim(slot + 32, 1) == 0 { 0 } else { -11 } }
+  else if (op == 21) != (rt_load(slot + 40) >= 8) { -9 }
+  else if !rt_async_done(slot) { -12 } else {
+    let stream = rt_load(slot + 80)
+    if stream != 0 { rt_store(stream + 56, 0) }
+    let answer = rt_load(slot + 120)
+    if answer != rt_load(slot + 88) { rt_rel(rt_load(slot + 88)) }
+    let kind = rt_load(slot + 40)
+    if kind <= 3 && rt_load(answer + 32) > 0 {
+      let p = rt_load(slot + 112)
+      let number = rt_load(rt_global(17414)) + 1
+      rt_store(rt_global(17414), number)
+      rt_store(p, rt_load(rt_global(17413)))
+      rt_store(p + 8, number)
+      rt_store(rt_global(17413), p)
+      if tls == 1 { rt_store(rt_global(17415), rt_load(slot + 104)) }
+      rt_store(answer + 32, number)
+    } else if kind <= 3 { rt_give_back(rt_load(slot + 112), 64) }
+    rt_rel(rt_load(slot + 64))
+    rt_rel(rt_load(slot + 72))
+    rt_async_release(slot)
+    rt_store(out + 32, kind)
+    answer
+  }
+}
 fn rt_socket_io(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
   let room = if op == 4 { 16392 } else { 8 }
   let out = rt_sized(t, 8, room, 33 + room)
-  let result = if rt_on("wasm") { -5 } else if rt_on("android") { -5 } else if rt_on("ios") { -5 } else { rt_net_op(op, id, limit, rt_at(host), data, out) }
-  rt_store(out + 32, result)
-  if op == 4 && result > 0 { rt_store(out + 16, 8 + result) }
-  rt_store_byte(out + 32 + rt_load(out + 16), 0)
-  rt_rel(host)
-  rt_rel(data)
-  out
+  let result = if rt_on("wasm") { -5 } else if rt_on("android") { -5 } else if rt_on("ios") { -5 }
+    else if op >= 20 { rt_net_take(op, id, limit, out) }
+    else if op >= 10 { rt_net_submit(op - 10, id, limit, host, data, t) }
+    else { rt_net_op(op, id, limit, rt_at(host), data, out) }
+  if op < 10 || op >= 20 || result < 0 { rt_rel(host); rt_rel(data) }
+  if op >= 20 && result > 0 {
+    let kind = rt_load(out + 32)
+    if kind == 4 && rt_load(result + 32) >= 0 { rt_store(result + 32, 0) }
+    if kind == 5 && rt_load(result + 32) >= 0 { rt_store(result + 32, -13) }
+    rt_rel(out)
+    result
+  } else {
+    rt_store(out + 32, result)
+    if op == 4 && result > 0 { rt_store(out + 16, 8 + result) }
+    rt_store_byte(out + 32 + rt_load(out + 16), 0)
+    out
+  }
 }

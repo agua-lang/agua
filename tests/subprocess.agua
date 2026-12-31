@@ -1,9 +1,11 @@
 // The same executable is the driver, producer and consumer on every desktop.
-fn collect(job: Int) -> SubprocessOutput needs Subprocess fails SubprocessError {
-  match Subprocess.collect(job, true)? { Some(out) => out, None => trap("still running") }
+fn collect(job: Ticket) -> SubprocessOutput needs Subprocess, Async fails SubprocessError {
+  let ready = Async.ready([job], true) catch { _ => trap("wait failed") }
+  if ready != Some(job) { trap("not ready") }
+  match Subprocess.collect(job)? { Some(out) => out, None => trap("still running") }
 }
 
-fn main() needs Console, Process, Files, Clock, Subprocess fails SubprocessError {
+fn main() needs Console, Process, Files, Clock, Subprocess, Async fails SubprocessError {
   let args = Process.args()
   let line = for _ in 0..4096 with s = "" { s ++ "abcdefgh" }
   let literal = ["", "a b", "\"quoted\"", "é \\", "& echo bad | %PATH% ; \$(exit 1)"]
@@ -34,21 +36,25 @@ fn main() needs Console, Process, Files, Clock, Subprocess fails SubprocessError
   let input = for _ in 0..9 with b = empty_bytes() { b.push_text(line).push_text("\n") }
   let job = Subprocess.start([[exe, "produce"] ++ literal, [exe, "consume"]], input, Some(folder))?
   let stuck = Subprocess.start([[exe, "sleep"], [exe, "sleep"]], empty_bytes(), None)?
-  if Subprocess.collect(stuck, false)? != None { trap("poll blocked") }
+  if Subprocess.collect(stuck)? != None { trap("poll blocked") }
+  let first = Async.ready([stuck, job], true) catch { _ => trap("wait failed") }
+  if first != Some(job) { trap("blocked behind sleeping child") }
   let out = collect(job)?
   let expected = for _ in 0..9 with b = empty_bytes() { b.push_text("!").push_text(line).push_text("\n") }
   if out.statuses != [7, 3] || out.stdout != expected || out.stderr != input.copy_bytes(0, 8 * (line.size() + 1)) {
     trap("pipeline: ${out.statuses}, ${out.stdout.byte_count()}, ${out.stderr.byte_count()}")
   }
-  if !Subprocess.cancel(stuck) || Subprocess.cancel(stuck) || Subprocess.cancel(job) || Subprocess.cancel(-1) { trap("cancel") }
-  let gone = Subprocess.collect(stuck, false) catch { UnknownJob => Some(out), _ => trap("wrong failure") }
+  Subprocess.cancel(stuck) catch { TooLate => Subprocess.stop(stuck) catch { _ => trap("stop") }, _ => trap("cancel") }
+  let stopped = collect(stuck) catch { JobCancelled => out, _ => trap("wrong stop failure") }
+  if stopped != out { trap("stopped child returned output") }
+  let gone = Subprocess.collect(stuck) catch { UnknownJob => Some(out), _ => trap("wrong failure") }
   if gone != Some(out) { trap("stale job") }
   let binary = empty_bytes().push_text("a").push_bytes(0, 1).push_text("b\n")
   let copy = Subprocess.start([[exe, "copy"]], binary, None)?
   let polled = for _ in 0..500 with result = None {
     if result != None { result } else {
       Clock.pause(10)
-      Subprocess.collect(copy, false)?
+      Subprocess.collect(copy)?
     }
   }
   if polled != Some(SubprocessOutput { statuses: [0], stdout: binary, stderr: empty_bytes() }) { trap("binary poll") }
@@ -56,11 +62,11 @@ fn main() needs Console, Process, Files, Clock, Subprocess fails SubprocessError
   if early.statuses != [11] || early.stdout != empty_bytes() || early.stderr != empty_bytes() { trap("early exit") }
   let missing = collect(Subprocess.start([["agua-no-such-program"]], empty_bytes(), None)?)?
   if missing.statuses != [127] { trap("missing program") }
-  let invalid = Subprocess.start([[]], empty_bytes(), None) catch { InvalidCommand => -1, _ => trap("wrong failure") }
-  if invalid != -1 { trap("empty stage") }
+  let invalid = Subprocess.start([[]], empty_bytes(), None) catch { InvalidCommand => job, _ => trap("wrong failure") }
+  if invalid != job { trap("empty stage") }
   let nul = binary.copy_text(0, 3)
-  let truncated = Subprocess.start([[exe, nul]], empty_bytes(), None) catch { InvalidCommand => -1, _ => trap("wrong failure") }
-  if truncated != -1 { trap("NUL in argument") }
+  let truncated = Subprocess.start([[exe, nul]], empty_bytes(), None) catch { InvalidCommand => job, _ => trap("wrong failure") }
+  if truncated != job { trap("NUL in argument") }
   let bad_dir = collect(Subprocess.start([[exe, "exit"]], empty_bytes(), Some("${folder}/missing"))?)?
   if bad_dir.statuses != [127] { trap("missing working directory") }
   Files.remove("${folder}/marker") catch { e => trap("${e}") }
