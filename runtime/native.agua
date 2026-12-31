@@ -71,7 +71,11 @@ fn rt_alloc_large(n: Int, c: Int, reuse: Bool) -> Int {
   let p = rt_load(head)
   if p != 0 {
     rt_store(head, rt_load(p))
-    p
+    // An arena block fills the class. A mapping has only its original length.
+    if rt_has_pages(p, n) && (rt_load(p + 8) != n || reuse || rt_load(rt_global(125)) != 0) {
+      let _ = rt_syscall(11, p, rt_load(p + 8), 0, 0, 0, 0)
+      rt_alloc_large(n, c, reuse)
+    } else { p }
   } else if !reuse && n > 65536 && rt_load(rt_global(125)) == 0 {
     // Memory never goes back to the host of WebAssembly, so there every block is used again.
     if rt_on("wasm") { rt_carve(rt_shl(1024, c - 64)) } else { rt_pages(n) }
@@ -80,7 +84,7 @@ fn rt_alloc_large(n: Int, c: Int, reuse: Bool) -> Int {
   }
 }
 
-// A large block has pages of its own, so that it can grow without a copy, and its memory goes when it does. It is the
+// A large block has pages of its own, so that it can grow without a copy. It is the
 // only kind of large block at the start of a page, which is how `rt_give_back` and `rt_grow` know it. A copy that helps with
 // a `parallel for` makes none, since it can only hand over memory that it shares.
 fn rt_pages(n: Int) -> Int {
@@ -182,6 +186,19 @@ fn rt_reap() {
   }
 }
 
+// Repeated list and map builds can reuse one mapping per class, less than
+// 4 MiB in total. Never put a mapping in the middle of a free list.
+fn rt_drop_buffer(p: Int, n: Int) {
+  if n <= 2097152 && rt_has_pages(p, n) {
+    let head = rt_global(8) + rt_big_class(n, 1) * 8
+    if rt_load(head) == 0 {
+      rt_store(p, 0)
+      rt_store(p + 8, n)
+      rt_store(head, p)
+    } else { rt_give_back(p, n) }
+  } else { rt_give_back(p, n) }
+}
+
 fn rt_bury(p: Int, t: Int) {
   let kind = rt_load(t)
   if kind == 5 {
@@ -192,15 +209,15 @@ fn rt_bury(p: Int, t: Int) {
     rt_give_back(p, 24 + n * 8)
   } else if kind == 4 {
     if rt_load(rt_load(t + 8)) >= 3 { for i in 0..rt_load(p + 16) { rt_rel(rt_load(p + i * 8 + 32)) } }
-    rt_give_back(p, 32 + rt_load(p + 24) * 8)
+    rt_drop_buffer(p, 32 + rt_load(p + 24) * 8)
   } else if kind == 6 {
     let entries = rt_load(p + 32)
     for i in 0..rt_load(p + 16) {
       if rt_load(rt_load(t + 8)) >= 3 { rt_rel(rt_load(entries + i * 16)) }
       if rt_load(rt_load(t + 16)) >= 3 { rt_rel(rt_load(entries + i * 16 + 8)) }
     }
-    rt_give_back(entries, rt_load(p + 24) * 16)
-    rt_give_back(rt_load(p + 48), rt_load(p + 40) * 4)
+    rt_drop_buffer(entries, rt_load(p + 24) * 16)
+    rt_drop_buffer(rt_load(p + 48), rt_load(p + 40) * 4)
     rt_give_back(p, 56)
   } else {
     rt_give_back(p, 33 + rt_load(p + 24))
@@ -287,6 +304,40 @@ fn rt_sized(t: Int, len: Int, room: Int, bytes: Int) -> Int {
   p
 }
 fn rt_list(t: Int, len: Int, room: Int) -> Int { rt_sized(t, len, room, 32 + room * 8) }
+
+// Only unboxed lists: a rejected item can be overwritten without releasing it.
+fn rt_filter_words(xs: Int, mask: Int, at: Int) -> Int {
+  let n = rt_load(xs + 16)
+  if rt_load(mask + 16) < n { rt_bad_index(mask, rt_load(mask + 16), at) }
+  let out = rt_list(rt_load(xs + 8), 0, n)
+  let end = rt_filter_groups(xs + 32, mask + 32, out + 32, n)
+  let kept = for i in bit_and(n, -4)..n with j = rt_shr(end - out - 32, 3) {
+    rt_store(out + 32 + j * 8, rt_load(xs + 32 + i * 8))
+    j + bit_and(rt_load(mask + 32 + i * 8), 1)
+  }
+  rt_store(out + 16, kept)
+  // A sparse result should not keep an input-sized allocation alive.
+  if n >= 256 && kept * 8 < n {
+    let small = rt_list(rt_load(xs + 8), kept, kept)
+    rt_copy(small + 32, out + 32, kept * 8)
+    rt_rel(out)
+    small
+  } else { out }
+}
+
+fn rt_filter_groups(xs: Int, mask: Int, out: Int, n: Int) -> Int {
+  if n < 4 { out } else {
+    let b = out + bit_and(rt_load(mask), 1) * 8
+    let c = b + bit_and(rt_load(mask + 8), 1) * 8
+    let d = c + bit_and(rt_load(mask + 16), 1) * 8
+    let end = d + bit_and(rt_load(mask + 24), 1) * 8
+    rt_store(out, rt_load(xs))
+    rt_store(b, rt_load(xs + 8))
+    rt_store(c, rt_load(xs + 16))
+    rt_store(d, rt_load(xs + 24))
+    rt_filter_groups(xs + 32, mask + 32, end, n - 4)
+  }
+}
 
 fn rt_filled_list(t: Int, n: Int, x: Int) -> Int {
   let xs = rt_list(t, n, n)
@@ -935,7 +986,9 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
   let start = if bit_and(s, 1) == 1 { rt_at(s) } else { s + 32 }
   // Packed stop sets of zero, one or two bytes have tags 1, 3 or 5.
   // They have no owner to release after the scan.
-  let at = if bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
+  let at = if stops == 1 && n - from >= 32 {
+    rt_printable(start + from, start + n)
+  } else if bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
     // Missing bytes in a short text are zero, already a stop. A high byte
     // cannot match printable ASCII, so use zero in its place too.
     let a = bit_and(rt_shr(stops, 8), 255)
@@ -949,6 +1002,22 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
   }
   rt_rel(s)
   at - start
+}
+
+// Without stops, check four words before locating the first non-printable byte.
+fn rt_printable(at: Int, end: Int) -> Int {
+  if end - at < 32 { rt_scan_words(at, end, 0, 0) } else {
+    let a = rt_load(at)
+    let b = rt_load(at + 8)
+    let c = rt_load(at + 16)
+    let d = rt_load(at + 24)
+    let spaces = 2314885530818453536
+    let ones = 72340172838076673
+    let low = bit_or(bit_or(a - spaces, b - spaces), bit_or(c - spaces, d - spaces))
+    let high = bit_or(bit_or(a + ones, b + ones), bit_or(c + ones, d + ones))
+    if bit_and(bit_or(low, high), -9187201950435737472) == 0 { rt_printable(at + 32, end) }
+    else { rt_scan_words(at, end, 0, 0) }
+  }
 }
 
 // A high bit marks a non-ASCII byte. Subtracting 32 marks controls, adding
@@ -1293,6 +1362,44 @@ fn rt_new_slots(m: Int, room: Int) {
   for i in 0..room { rt_store(slots + i * 8, 0) }
 }
 fn rt_map(t: Int) -> Int { rt_new_map(t, 4) }
+
+// A fresh Map<Int, Unit> can fill a vacant slot during the membership test.
+// Bound the initial reservation even when a long input has very few distinct keys.
+fn rt_word_set(xs: Int, t: Int) -> Int {
+  let n = rt_load(xs + 16)
+  let room = for i in 0..15 with size = 4 { if size < n { size * 2 } else { size } }
+  let m = rt_new_map(t, room)
+  let limit = rt_least(n, room)
+  let slots = rt_load(m + 48)
+  let entries = rt_load(m + 32)
+  let mask = room * 2 - 1
+  let used = for i in 0..limit with used = 0 {
+    let key = rt_load(xs + 32 + i * 8)
+    rt_insert_word(entries, slots, mask, key, rt_mix(key, 1), used)
+  }
+  rt_store(m + 16, used)
+  let base = if room >= 256 && used * 8 < room {
+    let small = for i in 0..used with out = rt_map(t) { rt_put_word(out, rt_load(entries + i * 16), 0) }
+    rt_rel(m)
+    small
+  } else { m }
+  for i in limit..n with out = base { rt_put_word(out, rt_load(xs + 32 + i * 8), 0) }
+}
+
+fn rt_insert_word(entries: Int, table: Int, mask: Int, key: Int, h: Int, used: Int) -> Int {
+  let i = bit_and(h, mask)
+  let word = table + rt_shr(i, 1) * 8
+  let slots = rt_load(word)
+  let shift = bit_and(i, 1) * 32
+  let n = bit_and(rt_shr(slots, shift), 4294967295)
+  if n == 0 {
+    rt_store(entries + used * 16, key)
+    rt_store(entries + used * 16 + 8, 0)
+    rt_store(word, bit_or(slots, rt_shl(used + 1, shift)))
+    used + 1
+  } else if rt_load(entries + n * 16 - 16) == key { used }
+  else { rt_insert_word(entries, table, mask, key, i + 1, used) }
+}
 
 // A slot holds the number of an entry plus one, or 0. A word has two.
 fn rt_add_slot(m: Int, entry: Int, n: Int) {

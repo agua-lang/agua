@@ -588,7 +588,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         match minimum_value(inner) { Some(n) => Gen.set_bound(id, n), None => () }
       }
     }
-    KLoop(l) => if l.apart { parallel_over(ty, l) } else if Gen.whole().layered.has("@") || !fill_list(ty, l) && !sum_bytes(ty, l) { loop_over(ty, l) }
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else if Gen.whole().layered.has("@") || !fill_list(ty, l) && !sum_bytes(ty, l) && !collect_words(ty, l) { loop_over(ty, l) }
     KProvide(name, args, body, mailbox) => provide_layer(ty, name, args, body, mailbox)
     KCancel(name) => {
       Machine.load_service(0, name)
@@ -1063,6 +1063,56 @@ fn sum_bytes(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
         Machine.jump_if(if_less(), trap_label("integer overflow in `+`", body.span))
         Gen.set_depth(depth)
         true
+      } else { false }
+      _ => false
+    }
+  }
+}
+
+// The list in xs[i], where i is the loop counter and xs comes from outside.
+fn indexed_input(e: TExpr, i: Int, acc: Int) -> Int {
+  match e.kind {
+    KIndex(index, list) => match list.kind {
+      KVar(id, _) => if id != acc && reads_id(index, i) { id } else { -1 }
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+// Borrow the inputs of two pure collection loops. Neither shortcut can read
+// its accumulator as an input. Searches still need to count individual steps.
+fn collect_words(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
+  if l.acc == None || Gen.is_raw() || Gen.whole().cases != None || Gen.whole().live { false } else {
+    let a = must(l.acc)
+    match only(l.body).kind {
+      KCall("put", _, args) => if l.end == None && ty == TyNamed("Map", [TyInt, TyUnit]) &&
+          reads_id(args[0], a.id) && reads_id(args[1], l.id) && args[2].kind == KUnit &&
+          (match a.init.kind { KCall("map", _, _) => true, _ => false }) {
+        match l.iter.kind {
+          KVar(id, _) => {
+            Machine.load_slot(0, Gen.var_slot(id))
+            Machine.address(1, TypeKey(ty), 0)
+            Machine.call_piece(raw("rt_word_set"))
+            true
+          }
+          _ => false
+        }
+      } else { false }
+      KIf(cond, yes, Some(no)) => if a.init.kind == KList([]) && constant(l.iter) == Some(0) && l.end != None &&
+          reads_id(only(no), a.id) && (ty == TyList(TyInt) || ty == TyList(TyBool)) {
+        let mask = indexed_input(cond, l.id, a.id)
+        let xs = match only(yes).kind {
+          KCall("push", _, args) => if reads_id(args[0], a.id) { indexed_input(args[1], l.id, a.id) } else { -1 }
+          _ => -1
+        }
+        if mask >= 0 && xs >= 0 && (match must(l.end).kind { KCall("len", _, of) => reads_id(of[0], xs), _ => false }) {
+          Machine.load_slot(0, Gen.var_slot(xs))
+          Machine.load_slot(1, Gen.var_slot(mask))
+          put_place(2, place_of(cond.span))
+          Machine.call_piece(raw("rt_filter_words"))
+          true
+        } else { false }
       } else { false }
       _ => false
     }

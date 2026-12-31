@@ -20,6 +20,26 @@ fn main() needs Console {
   let edited = filled.set(0, 42).set(6, 99)
   let flags = for _ in 0..3 with xs = [] { xs.push(true) }
   Console.print("${filled} ${edited} ${flags.set(1, false)}")
+  // Masks cross the four-item boundary. Keep both sources alive after the loop.
+  for n in 0..10 {
+    let xs = for i in 0..n with out = [] { out.push(i - 4) }
+    for bits in 0..512 {
+      let mask = for i in 0..n with out = [] { out.push(bit_and(shift_right(bits, i), 1) == 1) }
+      let kept = for i in 0..xs.len() with out = [] { if mask[i] { out.push(xs[i]) } else { out } }
+      let expected = for i in 0..n with out = [] { if mask[i] { out.push(i - 4) } else { out } }
+      assert kept == expected && xs.len() == n
+    }
+  }
+  // Alternate exact lengths within one allocation class, then grow a shared result.
+  for n in [8200,16000,16000,8200] {
+    let xs = for i in 0..n with out = [] { out.push(i % 997) }
+    let mask = for i in 0..n with out = [] { out.push(true) }
+    let kept = for i in 0..xs.len() with out = [] { if mask[i] { out.push(xs[i]) } else { out } }
+    assert kept == xs && kept.push(-1)[n] == -1
+    let seen = for x in xs with out = map() { out.put(x, ()) }
+    assert seen.keys() == (for i in 0..997 with out = [] { out.push(i) })
+    assert seen.has(996) && !seen.has(997) && seen.put(997, ()).has(997)
+  }
   let all = texts()
   for s in all {
     assert s ++ "/" ++ s == "${s}/${s}"

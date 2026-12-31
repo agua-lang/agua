@@ -36,18 +36,35 @@ fn scatter(xs: List<Int>, i: Int, shift: Int, sign: Int, slots: List<Int>, out: 
   }
 }
 
-fn radix(xs: List<Int>, shift: Int, different: Int) -> List<Int> {
-  let sign = if shift == 60 { 8 } else { 0 }
+fn digit(xs: List<Int>, spare: List<Int>, shift: Int) -> List<Int> {
+  let sign = if shift >= 54 { shift_left(1, 63 - shift) } else { 0 }
   let empty = for i in 0..1024 with out = [] { out.push(0) }
   let counts = for x in xs with bins = empty {
     let k = bit_xor(bit_and(shift_right(x, shift), 1023), sign)
     bins.set(k, bins[k] + 1)
   }
   let slots = for i in 1..1024 with out = [0] { out.push(out[i - 1] + counts[i - 1]) }
-  let next = scatter(xs, 0, shift, sign, slots, xs)
+  scatter(xs, 0, shift, sign, slots, spare)
+}
+
+fn radix(xs: List<Int>, spare: List<Int>, shift: Int, different: Int) -> List<Int> {
+  let next = digit(xs, spare, shift)
   // Once the minimum and maximum share the remaining prefix, every value does.
   if shift == 60 || shift_right(different, shift + 10) == 0 { next }
-  else { radix(next, shift + 10, different) }
+  else { radix(next, xs, shift + 10, different) }
+}
+
+// Two high digits usually leave few inversions. Bound the repair work even
+// if all but one key have the same prefix, then fall back to all digits.
+fn finish(xs: List<Int>, i: Int, left: Int, different: Int) -> List<Int> {
+  if i == xs.len() { xs }
+  else if xs[i - 1] <= xs[i] { finish(xs, i + 1, left, different) }
+  else if left == 0 { radix(xs, xs, 0, different) }
+  else {
+    let a = xs[i - 1]
+    let b = xs[i]
+    finish(xs.set(i - 1, b).set(i, a), if i > 1 { i - 1 } else { 1 }, left - 1, different)
+  }
 }
 
 fn ordered(xs: List<Int>, i: Int) -> Bool {
@@ -65,7 +82,13 @@ pub fn sort(xs: List<Int>) -> List<Int> ensures result.len() == xs.len() {
       for i in 0..counts.len() with out = [] {
         for j in 0..counts[i] with items = out { items.push(low + i) }
       }
-    } else if xs.len() >= 2048 { radix(xs, 0, bit_xor(low, high)) }
+    } else if xs.len() >= 2048 {
+      let different = bit_xor(low, high)
+      let shift = for i in 20..64 with n = 0 { if shift_right(different, i) == 0 { n } else { i - 19 } }
+      let first = digit(xs, xs, shift)
+      let second = digit(first, xs, shift + 10)
+      if shift == 0 { second } else { finish(second, 1, xs.len() / 4, different) }
+    }
     else { passes(xs, [], 1) }
   }
 }

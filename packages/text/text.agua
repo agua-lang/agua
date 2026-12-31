@@ -26,13 +26,33 @@ pub fn is_whitespace(c: Int) -> Bool {
 }
 
 pub fn scalar_count(s: Str) -> Int fails Int ensures result >= 0 && result <= s.size() {
-  count_from(s, 0, 0)?
+  let first = s.scan_ascii("", 0)
+  count_from(s, first, first, first)?
 }
 
-fn count_from(s: Str, start: Int, count: Int) -> Int fails Int {
-  let i = s.scan_ascii("", start)
-  let total = count + (i - start)
-  if i == s.size() { total } else { count_from(s, i + width(decode(s, i)?), total + 1)? }
+// Restart the bulk scan only after a run of printable ASCII. In mixed text
+// validate the byte ranges directly, without constructing a scalar value.
+fn count_from(s: Str, i: Int, count: Int, start: Int) -> Int fails Int {
+  if i == s.size() { count } else {
+    let a = s.byte(i)
+    if a < 128 {
+      if a < 32 || a == 127 { count_from(s, i + 1, count + 1, i + 1)? }
+      else if i - start < 7 { count_from(s, i + 1, count + 1, start)? }
+      else {
+        let end = s.scan_ascii("", i + 1)
+        count_from(s, end, count + (end - i), end)?
+      }
+    } else {
+      if a < 194 || a > 244 { fail i }
+      let next = i + (if a < 224 { 2 } else if a < 240 { 3 } else { 4 })
+      if next > s.size() { fail i }
+      let b = s.byte(i + 1)
+      if bit_and(b, 192) != 128 || a >= 224 && bit_and(s.byte(i + 2), 192) != 128
+          || a >= 240 && bit_and(s.byte(i + 3), 192) != 128 { fail i }
+      if a == 224 && b < 160 || a == 237 && b >= 160 || a == 240 && b < 144 || a == 244 && b >= 144 { fail i }
+      count_from(s, next, count + 1, next)?
+    }
+  }
 }
 
 pub fn scalars(s: Str) -> List<Int> fails Int ensures result.len() <= s.size() {
@@ -79,7 +99,7 @@ fn words(s: Str, start: Int, i: Int, out: List<Str>) -> List<Str> fails Int {
 pub fn trim_whitespace(s: Str) -> Str fails Int ensures result.size() <= s.size() {
   let i = skip_spaces(s, 0)?
   // Validate the interior in bulk. Only classify whitespace at the two edges.
-  let _ = count_from(s, i, 0)?
+  let _ = count_from(s, i, 0, i)?
   let end = if i == s.size() { i } else { trim_end(s, s.size() - 1, s.size())? }
   if i == 0 && end == s.size() { s } else { s.slice(i, end) }
 }
