@@ -159,6 +159,7 @@ fn moved_layer(t: Turn, name: Str) -> Taking fails Str {
     None => fail "it is gone"
   }
   if old.implements != new.implements || changed(t, [old.implements]) != [] { fail "its service changed" }
+  if old.uses != new.uses || changed(t, old.uses) != [] { fail "the services it needs changed" }
   let types = for p in old.state with all = [] { type_names(p.ty, all) }
   let all = changed_types(t, types, map()).keys()
   let decls = for n in all with out = map() { out.put(n, old_decl(t, all, n)?) }

@@ -152,6 +152,7 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
 fn provided_by(source: Source, item: Item, testing: Bool) -> List<Str> {
   let counts = match item {
     FuncItem(_) => true
+    LayerItem(_, _, _, _) => true
     TestItem(_, _, _) => testing
     _ => false
   }
@@ -738,10 +739,10 @@ fn build_declared(
   let provides = for i in 0..n with out = [] {
     out.push(if steady && cache.items[i].whole == texts[i].whole { cache.items[i].provides } else { provided_by(source, items[i], testing) })
   }
-  let layered = if live == None {
+  let layered = if live == None && !testing {
     layered_by(provides, names)
   } else {
-    // Code that loads later may provide any of them.
+    // Tests must never fall through to a host call. Code that loads later may provide any of them.
     for name in host_services() with all = layered_by(provides, names) { all.put(name, true) }
   }
   let base = mark_of(for name in sort_strs(layered.keys()) with b = given { b.put_text(name) })

@@ -181,6 +181,7 @@ fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
     Claim { answer: "can stop", text: "fn f(xs: List<Int>) -> Int ensures xs != [] { xs[0] }" },
     // None of these are true.
     Claim { answer: "not proved", text: "fn f() -> Float ensures result == 0.3 { 0.1 + 0.2 }" },
+    Claim { answer: "not proved", text: "service Read { fn get() -> Int }\nlayer ViaClock for Read needs Clock { fn get() -> Int { Clock.now_ms() } }\nfn f() needs Clock { provide ViaClock { assert Read.get() == 0 } }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result > n { if n == 4242 { n } else { n + 1 } }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { n % 5 }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result >= 0 { bit_and(n, -2) }" },
@@ -221,6 +222,9 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     Mistake { code: "unknown_name", text: "fn f() -> Float { fp_value(9218868437227405312) }" },
     Mistake { code: "missing_need", text: "fn a() needs Console { Console.print(\"\") }\nfn b() { a() }" },
     Mistake { code: "unused_need", text: "fn a() needs Clock { }" },
+    Mistake { code: "unused_need", text: "service S { fn go() } layer Fake for S needs Clock { fn go() {} }" },
+    Mistake { code: "missing_provider", text: "service S { fn go() } layer Fake for S needs Clock { fn go() { Clock.pause(1) } } test \"t\" { provide Fake { S.go() } }" },
+    Mistake { code: "invalid_layer", text: "service A { fn a() } service B { fn b() } layer X for A needs B { fn a() { B.b() } } layer Y for B needs A { fn b() { A.a() } }" },
     Mistake { code: "missing_provider", text: "test \"t\" { Console.print(\"\") }" },
     Mistake { code: "missing_provider", text: "service Db { fn q() }\nfn main() needs Db { Db.q() }" },
     Mistake { code: "unhandled_failure", text: "fn a() needs Files { let x = Files.read(\"\") }" },
@@ -550,6 +554,7 @@ fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
     Use { file: "web/head.html", text: "<h1>", args: build, output: "" },
     // Its own test fails, but this is about the program.
     Use { file: "web/web.agua", text: page, args: ["test", app], output: "ok    own\n\n1 passed, 0 failed\n" },
+    Use { file: "web/web.agua", text: "${page}service S { fn go() } layer X for S needs Files { fn go() { Files.remove(\"\") catch { _ => () } } }", args: run, output: "error[gota_needs]" },
     Use { file: "web/web.agua", text: "${page}fn f() needs Files { Files.remove(\"\") catch { _ => () } }", args: run, output: "error[gota_needs]" },
     Use { file: "web/web.agua", text: "${page}fn f() -> Bool needs worker::Bucket { worker::Bucket.create(\"\", empty_bytes()) catch { _ => false } }", args: run, output: "error[gota_needs]" },
     Use { file: "web/web.agua", text: "${page}fn f() -> Int { store::all() }", args: run, output: "error[unknown_module]" },

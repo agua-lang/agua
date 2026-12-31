@@ -261,6 +261,11 @@ test "greets" {
 }
 ```
 
+Put `needs` on the layer, after the service it implements. For example, `layer Logged for Store needs Console`
+lets its operations call `Console`. Whoever writes `provide Logged` must supply `Console` or declare it in `needs`.
+The layer keeps the provider it was given even if another provider shadows it later. Agua rejects unused dependencies
+and cycles between services across all layer declarations, even if the layers appear in different tests.
+
 ## Processes
 
 `provide process Recorder([]) capacity 32 { ... }` gives a layer a bounded mailbox. Only its handlers can access
@@ -540,10 +545,42 @@ test "reading a blank line is different from reaching EOF" {
 order. `provide mock::ManualClock(100, 7, [])` starts wall time at 100 ms and monotonic time at 7 ms. Each
 nonnegative pause advances both without sleeping and appends its duration to `mock::ManualClock.pauses`.
 
-For your own service, [give a layer a script](../tests/mocks/services.agua) of `mock::Step { call, reply }` values.
-`mock::take(plan, call)` checks the next call and returns a reply and the remaining script. Use `become plan = turn.rest`
-before returning or failing. Wrong and extra calls stop the test immediately. Call `mock::verify(Fake.plan)` before
-leaving `provide` to catch missing calls. Agua does not run this check automatically.
+For a fixed reply, a small layer that records calls is often enough. For a sequence of replies, turn a list of
+`mock::Step` values into a `mock::Script` with `mock::script(steps)`. Check the arguments with `mock::take`.
+Save `turn.rest` before returning or failing. Wrong and extra calls stop the test immediately. Call `mock::verify`
+to catch missing calls. Agua does not run this check automatically.
+
+To check ordering across services, give the layers one `mock::Recorder`. Separate lists cannot tell you whether
+a pause came before or after the next call. `mock::PauseLog` records pauses as `"pause N"` and rejects time reads.
+
+```rust
+service Queue { fn poll(id: Int) -> Bool }
+layer Fake(plan: mock::Script<Int, Bool>) for Queue needs mock::History {
+  fn poll(id: Int) -> Bool {
+    mock::History.record("poll")
+    let turn = mock::take(plan, id)
+    become plan = turn.rest
+    turn.reply
+  }
+}
+
+test "wait between polls" {
+  let steps = [mock::Step { call: 4, reply: false }, mock::Step { call: 4, reply: true }]
+  provide mock::Recorder([]) {
+    provide mock::PauseLog {
+      provide Fake(mock::script(steps)) {
+        if !Queue.poll(4) { Clock.pause(5) }
+        assert Queue.poll(4)
+        mock::verify(Fake.plan)
+      }
+    }
+    assert mock::Recorder.events == ["poll", "pause 5", "poll"]
+  }
+}
+```
+
+For several methods, use an enum for calls and keep arguments typed. If a missing value has a fallback, test a
+present value equal to that fallback too. See [a scripted failure](../tests/mocks/services.agua).
 
 ### Selecting and reporting tests
 
@@ -575,7 +612,8 @@ Add `--json` to write one JSON object per line on stdout. Read `event` to tell t
 
 A `result` gives `status` (`passed` or `failed`), `cached` and `inputs`. The count includes the failing input, excludes
 shrinking attempts and comes from the original run for a cached pass. A `failure` gives `message` and `at`, plus a
-`counterexample` array for a minimized input. Comparison assertions include `operator`. For `==`, `actual` is the left
+`counterexample` array for a minimized input. When the failure involves scheduling choices, `schedule` holds the
+minimized draws. Comparison assertions include `operator`. For `==`, `actual` is the left
 operand and `expected` the right. Other comparisons use `left` and `right`. Operands and arguments are strings in
 Agua's display format, so even large integers keep their digits. Invalid UTF-8 is replaced with `�`.
 

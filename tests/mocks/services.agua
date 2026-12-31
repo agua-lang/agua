@@ -1,21 +1,28 @@
 service Directory { fn find(key: Str) -> Str fails Str }
 
-layer Fake(plan: mock::Script<Str, Option<Str>>) for Directory {
+layer Fake(plan: mock::Script<Str, Option<Str>>) for Directory needs mock::History {
   fn find(key: Str) -> Str fails Str {
+    mock::History.record("find")
     let turn = mock::take(plan, key)
     become plan = turn.rest
     match turn.reply { Some(value) => value, None => fail key }
   }
 }
 
-test "a failed call consumes one step" (key: Str) {
+test "a failed call consumes one step before the pause and retry" (key: Str) {
   let plan = mock::script([mock::Step { call: key, reply: Some("first") },
     mock::Step { call: "absent", reply: None }, mock::Step { call: key, reply: Some("last") }])
-  provide Fake(plan) {
-    assert Directory.find(key)? == "first"
-    assert (Directory.find("absent") catch { e => e }) == "absent"
-    assert Directory.find(key)? == "last"
-    mock::verify(Fake.plan)
+  provide mock::Recorder([]) {
+    provide Fake(plan) {
+      provide mock::PauseLog {
+        assert Directory.find(key)? == "first"
+        assert (Directory.find("absent") catch { e => e }) == "absent"
+        Clock.pause(17)
+        assert Directory.find(key)? == "last"
+        mock::verify(Fake.plan)
+      }
+    }
+    assert mock::Recorder.events == ["find", "find", "pause 17", "find"]
   }
 }
 

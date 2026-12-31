@@ -209,8 +209,37 @@ fn declare(items: List<Item>, source: Source, empty: Names) -> Declaring fails D
   let types = for item in items with names = named_types { declare_type(item, names_at(names, source, item))? }
   let services = for item in items with names = types { declare_service(item, names_at(names, source, item))? }
   let all = for item in items with names = services { declare_value(item, names_at(names, source, item))? }
+  // A service must never re-enter the layer whose state is being replaced, even through another provider.
+  let edges = for name in all.layers.keys() with edges: Map<Str, List<Str>> = map() {
+    let l = must(all.layers.lookup(name))
+    if l.uses == [] { edges } else { edges.put(l.implements, edges.lookup(l.implements).or([]) ++ l.uses) }
+  }
+  if edges != map() {
+    let _ = for item in items with done: Map<Str, Bool> = map() {
+      match item {
+        LayerItem(n, _, services, _) => if services.uses == [] { done } else {
+          check_dependencies(must(all.layers.lookup(n.name)).implements, n.span, edges, done)?
+        }
+        _ => done
+      }
+    }
+  }
   if all.has_modules { for item in items { check_module_item(item, names_at(all, source, item))? } }
   Declared(all)
+}
+
+// A false entry is on the current path. A true one has already been checked.
+fn check_dependencies(name: Str, at: Span, edges: Map<Str, List<Str>>, seen: Map<Str, Bool>) -> Map<Str, Bool> fails Diag {
+  match seen.lookup(name) {
+    Some(true) => seen
+    Some(false) => fail oops("invalid_layer", at, "layer dependencies lead back to `${name}`")
+    None => {
+      let done = for dep in edges.lookup(name).or([]) with done = seen.put(name, false) {
+        check_dependencies(dep, at, edges, done)?
+      }
+      done.put(name, true)
+    }
+  }
 }
 
 // ---- Modules ----
@@ -300,7 +329,7 @@ fn check_module_item(item: Item, names: Names) fails Diag {
   match item {
     FuncItem(f) => {
       check_new(names, "fn", f.name, f.span, names.sigs.has(bare(f.name)) || bare(f.name) == "trap")?
-      check_allowed(names, f)?
+      check_allowed(names, f.span, must(names.sigs.lookup(f.name)).uses)?
       if f.open { check_open_sig(names, f.name, f.span, must(names.sigs.lookup(f.name)))? }
     }
     StructItem(n, _, _, _) => check_open_type(names, n)?
@@ -314,6 +343,7 @@ fn check_module_item(item: Item, names: Names) fails Diag {
     }
     LayerItem(n, _, _, _) => {
       let head = must(names.layers.lookup(n.name))
+      check_allowed(names, n.span, head.uses)?
       if n.open {
         check_open(names, n.name, n.span, "service", [head.implements] ++ head.uses)?
         for t in types_of(head.state) { check_open(names, n.name, n.span, "type", type_names(t, []))? }
@@ -324,12 +354,12 @@ fn check_module_item(item: Item, names: Names) fails Diag {
 }
 
 // A gota reaches the outside world only through services that the program allows.
-fn check_allowed(names: Names, f: Func) fails Diag {
+fn check_allowed(names: Names, at: Span, uses: List<Str>) fails Diag {
   match names.gota {
-    Some(g) => for s in must(names.sigs.lookup(f.name)).uses {
+    Some(g) => for s in uses {
       if (home_of(s) == "" || grantable_services().contains(s)) && !g.allowed.contains(s) {
         let help = "if you trust it with that, add `${s}` to what `${g.name}` needs in `gotas.txt`"
-        fail oops_help("gota_needs", f.span, "the gota `${g.name}` needs `${s}`, which the program does not allow", help)
+        fail oops_help("gota_needs", at, "the gota `${g.name}` needs `${s}`, which the program does not allow", help)
       }
     }
     None => ()
@@ -465,7 +495,7 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
       let uses = for need in named.uses with out = [] {
         let name = meant(names, "service", need.name, need.span)?
         if !names.services.has(name) { fail oops("unknown_name", need.span, "there is no service `${name}`") }
-        if name == implements { fail oops("invalid_layer", need.span, "a process cannot call its own service `${name}`") }
+        if name == implements { fail oops("invalid_layer", need.span, "a layer cannot call its own service `${name}`") }
         if out.contains(name) { fail oops("duplicate_name", need.span, "`${name}` appears twice") }
         out.push(name)
       }
@@ -620,7 +650,8 @@ fn check_layer(n: Named, ops: List<Func>) -> Outcome needs Checking fails Diag {
       fail oops("unknown_name", op.span, "`${head.implements}` has no operation `${op.name}`")
     }
   }
-  let typed = for want in wanted with out = [] {
+  let start = Layer { implements: head.implements, state: head.state, uses: [], ops: [] }
+  let typed = for want in wanted with out = start {
     let f = match (for op in ops with found = None { if found == None && op.name == want.name { Some(op) } else { found } }) {
       Some(f) => f
       None => {
@@ -639,9 +670,17 @@ fn check_layer(n: Named, ops: List<Func>) -> Outcome needs Checking fails Diag {
     Checking.set_locals(for i in 0..head.state.len() with all = [] {
       all.push(Local { name: head.state[i].name, slot: StateSlot(i), ty: head.state[i].ty })
     })
-    out.push(check_function(f, Sig { ..sig, uses: head.uses })?)
+    // Operations share the same capture slots, even when they use different subsets.
+    let op = check_function(f, Sig { ..sig, uses: head.uses })?
+    let used = for s in head.uses with used = out.uses {
+      if Checking.used(s) && !used.contains(s) { used.push(s) } else { used }
+    }
+    Layer { ..out, uses: used, ops: out.ops.push(op) }
   }
-  TypedLayer(n.name, Layer { implements: head.implements, state: head.state, uses: head.uses, ops: typed })
+  for s in head.uses {
+    if !typed.uses.contains(s) { fail oops("unused_need", n.span, "`${n.name}` never uses `${s}`") }
+  }
+  TypedLayer(n.name, Layer { ..typed, uses: head.uses })
 }
 
 fn check_function(f: Func, sig: Sig) -> TFunc needs Checking fails Diag {
@@ -833,7 +872,7 @@ fn use_service(name: Str, at: Span) needs Checking fails Diag {
       let help = "wrap this in `provide SomeLayer { .. }`, with a layer for `${name}`"
       fail oops_help("missing_provider", at, "this test uses `${name}`, but nothing provides it", help)
     } else if here.in_layer {
-      fail oops("invalid_layer", at, "declare `needs ${name}` on the layer to call an older process")
+      fail oops_help("invalid_layer", at, "this layer uses `${name}`", "add `needs ${name}` after the service the layer implements")
     } else {
       let help = "add `needs ${name}` to the signature, or `provide` a layer for it here"
       fail oops_help("missing_need", at, "this uses `${name}`, which the function does not declare", help)
@@ -1265,7 +1304,9 @@ fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr, mailbox: Op
       }
       for need in head.uses {
         let older = for p in outer with ok = false { if p.service_name == need { p.isolated } else { ok } }
-        if mailbox == None || !older {
+        if mailbox == None {
+          use_service(need, at)?
+        } else if !older {
           fail oops("invalid_layer", at, "provide `${name}` as a process inside an older process providing `${need}`")
         }
       }

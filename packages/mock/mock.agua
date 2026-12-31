@@ -42,6 +42,23 @@ test "a script can be replayed from the same starting point" (calls: List<Int>) 
   }
 }
 
+// A common timeline for layers that declare `needs mock::History`. Check arguments with typed steps.
+pub service History { fn record(label: Str) }
+
+pub layer Recorder(events: List<Str>) for History {
+  fn record(label: Str) { become events = events.push(label) }
+}
+
+// Use when a pause's position among other calls matters. Reading time is a separate expectation.
+pub layer PauseLog for Clock needs History {
+  fn now_ms() -> Int { trap("unexpected wall time read") }
+  fn monotonic_ms() -> Int { trap("unexpected elapsed time read") }
+  fn pause(ms: Int) {
+    assert ms >= 0
+    History.record("pause ${ms}")
+  }
+}
+
 // Keep reads and both output streams in one list so tests can check their order.
 pub enum Event { Read(Option<Str>), Out(Str), Err(Str) }
 
