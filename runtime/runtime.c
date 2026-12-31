@@ -549,6 +549,36 @@ static P rt_find_text(P s, P part, I from, Type *t) {
   rel(part);
   return at < 0 ? mkdata(t, 0) : some(t, at);
 }
+static P rt_utf8_length(P s, Type *t) {
+  const unsigned char *p = (const unsigned char *)S(s)->b;
+  I n = S(s)->len, count = 0;
+  for (I i = 0; i < n; count++) {
+#ifdef AGUA_PROCESSES
+    tick();
+    if (n - i >= 8) {
+      uint64_t word;
+      memcpy(&word, p + i, 8);
+      if (!(word & UINT64_C(0x8080808080808080))) { i += 8; count += 7; continue; }
+    }
+#endif
+    unsigned a = p[i++];
+    if (a < 128) continue;
+    if (a < 194 || a > 244 || i == n) goto invalid;
+    unsigned b = p[i++];
+    if ((b & 192) != 128 || (a == 224 && b < 160) || (a == 237 && b >= 160) ||
+        (a == 240 && b < 144) || (a == 244 && b >= 144)) goto invalid;
+    if (a >= 224 && (i == n || (p[i++] & 192) != 128)) goto invalid;
+    if (a >= 240 && (i == n || (p[i++] & 192) != 128)) goto invalid;
+  }
+#ifdef AGUA_PROCESSES
+  tick();
+#endif
+  rel(s);
+  return some(t, count);
+invalid:
+  rel(s);
+  return mkdata(t, 0);
+}
 static I rt_scan_ascii(P s, P stops, I from, Type *t) {
   I n = S(s)->len;
   if (from < 0 || from > n) {
@@ -557,7 +587,11 @@ static I rt_scan_ascii(P s, P stops, I from, Type *t) {
   }
   unsigned char stop[256] = {0};
   for (I i = 0; i < S(stops)->len; i++) stop[(unsigned char)S(stops)->b[i]] = 1;
-  while (from < n) {
+  for (;;) {
+#ifdef AGUA_PROCESSES
+    tick();
+#endif
+    if (from == n) break;
     unsigned char c = S(s)->b[from];
     if (c < 32 || c > 126 || stop[c]) break;
     from++;

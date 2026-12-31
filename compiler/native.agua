@@ -282,12 +282,14 @@ fn failure_exit() -> Int needs Gen, Machine {
 // A test ends after a number of steps, not after some time, so that it always ends in the same way.
 fn count_step() needs Gen, Machine {
   if !Gen.is_raw() {
-    if Gen.whole().layered.has("@") {
-      if Gen.whole().cases != None || Gen.whole().layered.has("@deadline") { Machine.call_piece(raw("rt_process_tick")) }
-      else { Machine.count_step(raw("rt_process_yield")) }
-    }
+    if Gen.whole().layered.has("@") { process_step() }
     else if Gen.whole().cases != None { Machine.count_step(raw("rt_test_too_long")) }
   }
+}
+
+fn process_step() needs Gen, Machine {
+  if Gen.whole().cases != None || Gen.whole().layered.has("@deadline") { Machine.call_piece(raw("rt_process_tick")) }
+  else { Machine.count_step(raw("rt_process_yield")) }
 }
 
 fn write_frame() needs Gen, Machine {
@@ -375,7 +377,8 @@ enum ReturnForm { AsValue, AsOption, AsSize, AsView }
 // Places in the code count from the line of `at`.
 fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) needs Machine {
   // Size the ordinary slots first. Register-only homes cannot be visited during an unwind.
-  let roots = if at >= w.source.runtime || !w.layered.has("@restart") || !w.layered.has("@") { 0 }
+  let scan = name == "rt_utf8_length" || name == "rt_scan_ascii"
+  let roots = if at >= w.source.runtime && !scan || !w.layered.has("@restart") || !w.layered.has("@") { 0 }
   else if w.target.ends_with("arm64") {
     provide Arm64([], empty_bytes(), [], [], [], 0, Start, [], false, -1, false, 0, None) {
       function_body(w, name, f, targs, at, in_layer, form) + 2
@@ -448,7 +451,16 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
     }
     Machine.place_label(top)
     if w.roots != 0 { for i in 0..inputs.len() { if is_boxed(inputs[i].ty) { watch_slot(first + i) } } }
-    count_step()
+    // The scan wrappers own their text arguments as raw words until the scan returns.
+    if g.raw && w.roots != 0 {
+      watch_slot(0)
+      if name == "rt_scan_ascii" { watch_slot(1) }
+    }
+    // Process builds use the tail-recursive scans instead of vector instructions.
+    // Charge each pass, including when the input is too large for one quantum.
+    if g.raw && w.layered.has("@") && (name == "rt_utf8_words" || name == "rt_scan_bits") {
+      process_step()
+    } else { count_step() }
     let ret = known_type(f.sig.ret)
     value(body, true)
     if f.post != [] {

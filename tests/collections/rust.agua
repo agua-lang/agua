@@ -154,6 +154,20 @@ test "malformed UTF-8 fails at the lead byte before slicing" {
   }
 }
 
+test "long UTF-8 validates across blocks and at the last byte" {
+  let base = for i in 0..520 with buf = empty_bytes() { buf.push_text("💧水a") }
+  for i in 0..64 {
+    let prefix = base.copy_text(0,4096) ++ "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!!".slice(0,i)
+    assert text::scalar_count(prefix ++ "💧é水")? == 1536 + i + 3
+    for bad in [[128],[194],[224,159,191],[237,160,128],[240,144,128],[244,144,128,128]] {
+      let buf = for b in bad with out = empty_bytes().push_text(prefix) { out.push_bytes(b,1) }
+      let s = buf.copy_text(0,buf.byte_count())
+      assert (text::scalar_count(s) catch { at => -at }) == -prefix.size()
+      assert (text::scalar_count(s ++ "hello") catch { at => -at }) == -prefix.size()
+    }
+  }
+}
+
 test "scalar traversal agrees with chars" (s: Str) {
   assert text::scalar_count(s)? == s.chars().len()
   assert text::scalars(s)?.len() == s.chars().len()

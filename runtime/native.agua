@@ -25,6 +25,7 @@ fn rt_store_byte(at: Int, value: Int)
 fn rt_shl(n: Int, by: Int) -> Int
 fn rt_shr(n: Int, by: Int) -> Int
 fn rt_skip_printable(at: Int, end: Int) -> Int
+fn rt_vector_count(s: Int) -> Int
 fn rt_global(i: Int) -> Int
 fn rt_ptr(text: Str) -> Int
 fn rt_size(text: Int) -> Int
@@ -982,6 +983,33 @@ fn rt_seek_byte(at: Int, end: Int, byte: Int) -> Int {
   if at >= end || rt_load_byte(at) == byte { at } else { rt_seek_byte(at + 1, end, byte) }
 }
 
+fn rt_utf8_length(s: Int, t: Int) -> Int {
+  let size = rt_size(s)
+  let fast = if rt_on("processes") { -1 } else if size >= 4096 { rt_vector_count(s) } else { -1 }
+  let n = if fast >= 0 { fast } else { rt_utf8_words(rt_at(s), size, 0) }
+  rt_rel(s)
+  if n < 0 { rt_none(t) } else { rt_some(t, n) }
+}
+
+fn rt_utf8_words(at: Int, left: Int, count: Int) -> Int {
+  if left == 0 { count }
+  else if left >= 8 && bit_and(rt_load(at), -9187201950435737472) == 0 { rt_utf8_words(at + 8, left - 8, count + 8) }
+  else {
+    let a = rt_load_byte(at)
+    if a < 128 { rt_utf8_words(at + 1, left - 1, count + 1) }
+    else if a < 194 || a > 244 || left < 2 { -1 }
+    else {
+      let b = rt_load_byte(at + 1)
+      if bit_and(b, 192) != 128 { -1 }
+      else if a < 224 { rt_utf8_words(at + 2, left - 2, count + 1) }
+      else if left < 3 || bit_and(rt_load_byte(at + 2), 192) != 128 || a == 224 && b < 160 || a == 237 && b >= 160 { -1 }
+      else if a < 240 { rt_utf8_words(at + 3, left - 3, count + 1) }
+      else if left < 4 || bit_and(rt_load_byte(at + 3), 192) != 128 || a == 240 && b < 144 || a == 244 && b >= 144 { -1 }
+      else { rt_utf8_words(at + 4, left - 4, count + 1) }
+    }
+  }
+}
+
 fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
   let n = rt_size(s)
   if from < 0 || from > n {
@@ -991,10 +1019,11 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
   let start = if bit_and(s, 1) == 1 { rt_at(s) } else { s + 32 }
   // Packed stop sets of zero, one or two bytes have tags 1, 3 or 5.
   // They have no owner to release after the scan.
-  let at = if stops == 1 && n - from >= 32 {
+  let counted = if rt_on("processes") { true } else { false }
+  let at = if !counted && stops == 1 && n - from >= 32 {
     if rt_on("wasm") { rt_printable(start + from, start + n) }
     else { rt_scan_words(rt_skip_printable(start + from, start + n), start + n, 0, 0) }
-  } else if bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
+  } else if !counted && bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
     // Missing bytes in a short text are zero, already a stop. A high byte
     // cannot match printable ASCII, so use zero in its place too.
     let a = bit_and(rt_shr(stops, 8), 255)
@@ -1002,7 +1031,7 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
     let ones = 72340172838076673
     rt_scan_words(start + from, start + n, if a < 128 { a * ones } else { 0 }, if b < 128 { b * ones } else { 0 })
   } else {
-    let found = rt_scan_set(start + from, start + n, rt_at_too(stops), rt_size(stops), 0, 0)
+    let found = start + rt_scan_set(s, from, rt_at_too(stops), rt_size(stops), 0, 0)
     rt_rel(stops)
     found
   }
@@ -1054,20 +1083,21 @@ fn rt_scan_tail(at: Int, end: Int, a: Int, b: Int) -> Int {
 }
 
 // Larger sets take one bit per ASCII byte, independent of the input length.
-fn rt_scan_set(at: Int, end: Int, stops: Int, n: Int, low: Int, high: Int) -> Int {
-  if n == 0 { rt_scan_bits(at, end, low, high) } else {
+fn rt_scan_set(s: Int, i: Int, stops: Int, n: Int, low: Int, high: Int) -> Int {
+  if n == 0 { rt_scan_bits(s, i, rt_size(s), low, high) } else {
     let c = rt_load_byte(stops)
     let bit = rt_shl(1, bit_and(c, 63))
-    rt_scan_set(at, end, stops + 1, n - 1, if c < 64 { bit_or(low, bit) } else { low },
+    rt_scan_set(s, i, stops + 1, n - 1, if c < 64 { bit_or(low, bit) } else { low },
       if c >= 64 && c < 128 { bit_or(high, bit) } else { high })
   }
 }
-fn rt_scan_bits(at: Int, end: Int, low: Int, high: Int) -> Int {
-  if at == end { end } else {
-    let c = rt_load_byte(at)
+// A process can yield between bytes. Reacquire a packed text's scratch address.
+fn rt_scan_bits(s: Int, i: Int, end: Int, low: Int, high: Int) -> Int {
+  if i == end { end } else {
+    let c = rt_load_byte(rt_at(s) + i)
     let mask = if c < 64 { low } else { high }
-    if c < 32 || c > 126 || bit_and(mask, rt_shl(1, bit_and(c, 63))) != 0 { at }
-    else { rt_scan_bits(at + 1, end, low, high) }
+    if c < 32 || c > 126 || bit_and(mask, rt_shl(1, bit_and(c, 63))) != 0 { i }
+    else { rt_scan_bits(s, i + 1, end, low, high) }
   }
 }
 

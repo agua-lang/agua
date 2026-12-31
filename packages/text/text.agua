@@ -25,9 +25,14 @@ pub fn is_whitespace(c: Int) -> Bool {
     || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
 }
 
+// Private runtime binding. On malformed input count_from locates the first bad byte.
+fn utf8_length(s: Str) -> Option<Int>
+
 pub fn scalar_count(s: Str) -> Int fails Int ensures result >= 0 && result <= s.size() {
   let first = s.scan_ascii("", 0)
-  count_from(s, first, first)?
+  if first == s.size() { first }
+  else if s.size() < 4096 { count_from(s, first, first)? }
+  else { match s.utf8_length() { Some(n) => n, None => count_from(s, first, first)? } }
 }
 
 // A little-endian word covers eight ASCII bytes (including controls) or

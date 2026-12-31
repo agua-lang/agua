@@ -5,6 +5,8 @@ service Audit {
   fn crash()
   fn spin()
   fn batch(n: Int)
+  fn unique(xs: List<Int>)
+  fn scan(s: Str)
 }
 
 fn spin_forever(n: Int) { if n > 0 { spin_forever(n) } }
@@ -16,6 +18,11 @@ layer Log(lines: List<Str>) for Audit {
   fn crash() { let saved = lines.push("discarded"); become lines = []; trap("bad message: ${saved}") }
   fn spin() { spin_forever(1) }
   fn batch(n: Int) { become lines = parallel for i in 0..n { "item ${i}" } }
+  fn unique(xs: List<Int>) {
+    let keys = for x in xs with out = map() { out.put(x, ()) }
+    become lines = ["${keys.keys().len()}"]
+  }
+  fn scan(s: Str) { become lines = ["${s.scan_ascii("", 0)}"] }
 }
 
 fn post(text: Str) needs Audit fails SendError { send Audit.record(text)? }
@@ -112,6 +119,18 @@ fn main() needs Console, Async, FileSystem, Process, Files fails SendError {
     assert Audit.entries() == ["item 0", "item 1", "item 2"]
     send Audit.batch(4)?
     assert Audit.entries() == ["initial"]
+  }
+  // Bulk collection and text shortcuts must not bypass a handler's budget.
+  provide process Log([]) capacity 1 restarts 2 steps 8 {
+    send Audit.unique([2,1,2])?
+    assert Audit.entries() == ["2"]
+    send Audit.unique([1,2,3,4,5,6,7,8,9])?
+    assert Audit.entries() == []
+    send Audit.scan("abc")?
+    assert Audit.entries() == ["3"]
+    let block = for i in 0..32 with buf = empty_bytes() { buf.push_text("0123456789abcdef") }
+    send Audit.scan(block.copy_text(0,512))?
+    assert Audit.entries() == []
   }
   provide process Log([]) capacity 1 {
     assert (accepted("first") catch { MailboxClosed => false, _ => false })

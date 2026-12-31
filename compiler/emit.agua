@@ -971,7 +971,7 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
           }
         }
         let last = if ["fp_add", "fp_sub", "fp_mul", "fp_div"].contains(name) { spot(e.span) } else { ret }
-        Some("rt_${name}(${words.push(last).join(", ")})")
+        Some("rt_${bare(name)}(${words.push(last).join(", ")})")
       }
     }
     KSend(name, op, args) => {

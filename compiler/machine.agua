@@ -210,6 +210,8 @@ service Machine {
   fn sum_text()
   // Advance pointer 0 over whole printable ASCII blocks before end pointer 1.
   fn skip_printable()
+  // Count a heap text of at least 64 bytes, or return -1 for the portable path.
+  fn count_utf8()
   // The item of a list for a loop, which has the list and the index in slots.
   fn load_next(list: Int, index: Int, outside: Int)
   // Adds 1 to a slot, which cannot overflow.
@@ -643,6 +645,57 @@ layer X64(
     become code = code.push_bytes(147655821, 7).push_bytes(15258440, 3).push_bytes(53641, 2).push_bytes(55799, 2).push_bytes(254401, 3).push_bytes(14734152, 3)
     // movq xmm2,rax; psadbw xmm2,xmm0; paddq xmm1,xmm2; done: movq rax,xmm1
     become code = code.push_bytes(895199692902, 5).push_bytes(3505786726, 4).push_bytes(3402895206, 4).push_bytes(861108389990, 5)
+  }
+  fn count_utf8() {
+    // Keiser and Lemire's UTF-8 lookup algorithm. Keep the current-byte lookup's
+    // sign mask for the count, so validation and counting share one pass.
+    become code = for byte in [
+      // r11 = text. Preserve rbx across CPUID. Require POPCNT, OSXSAVE and AVX.
+      73,137,195, 83, 184,1,0,0,0, 15,162, 129,225,0,0,128,24, 129,249,0,0,128,24, 15,133,144,1,0,0,
+      // XGETBV: the OS must save XMM, YMM, opmask and both ZMM components.
+      49,201, 15,1,208, 37,230,0,0,0, 61,230,0,0,0, 15,133,123,1,0,0,
+      // CPUID(7,0).EBX: AVX512F and AVX512BW.
+      184,7,0,0,0, 49,201, 15,162, 129,227,0,0,1,64, 129,251,0,0,1,64, 15,133,96,1,0,0,
+      // rax = count, rcx = remaining, r11 = data. The three bytes of lookbehind
+      // in the header must act as ASCII, otherwise use the portable path.
+      73,139,67,16, 72,137,193, 73,131,195,32, 65,247,67,252,0,128,128,128, 15,133,71,1,0,0,
+      // vbroadcasti32x4 zmm16..18 from the three tables below.
+      98,226,125,72,90,5,70,1,0,0, 98,226,125,72,90,13,76,1,0,0, 98,226,125,72,90,21,82,1,0,0,
+      // vpbroadcastb zmm19..22 (15,128,96,112); clear accumulated errors zmm23.
+      98,226,125,72,120,29,88,1,0,0, 98,226,125,72,120,37,79,1,0,0,
+      98,226,125,72,120,45,70,1,0,0, 98,226,125,72,120,53,61,1,0,0, 98,161,69,64,239,255,
+      // loop: vmovdqu8 zmm0..3 from r11 and one, two and three bytes earlier.
+      98,209,127,72,111,3, 98,209,127,72,111,139,255,255,255,255,
+      98,209,127,72,111,147,254,255,255,255, 98,209,127,72,111,155,253,255,255,255,
+      // check: vpsrlw and vpandd to isolate current high, previous high and low nibbles.
+      98,241,93,72,113,208,4, 98,241,85,72,113,209,4,
+      98,177,93,72,219,227, 98,177,85,72,219,235, 98,177,117,72,219,203,
+      // vpshufb for each lookup; vpmovb2m k1,zmm4; vpternlogd intersects the three.
+      98,242,109,64,0,228, 98,242,125,64,0,237, 98,242,117,64,0,201,
+      98,242,126,72,41,204, 98,243,93,72,37,205,128,
+      // vpsubusb sets bit 7 for a lead >= E0 two back or >= F0 three back.
+      // Consecutive continuations must match that bit. OR violations into zmm23.
+      98,177,109,72,216,213, 98,177,101,72,216,222, 98,241,109,72,235,211,
+      98,179,109,72,37,204,120, 98,225,69,64,235,249,
+      // kmovq; popcnt; subtract continuations. Repeat while another 64 bytes fit.
+      196,225,251,147,209, 243,72,15,184,210, 72,41,208, 73,131,195,64,
+      72,131,233,64, 72,131,249,64, 15,141,95,255,255,255, 72,133,201, 120,69,
+      // Always check a zero-padded tail, even after an exact block. k2 enables
+      // only the remaining bytes, then one more lookbehind lane to catch truncation.
+      72,199,194,1,0,0,0, 72,211,226, 72,255,202, 196,225,251,146,210,
+      98,209,127,202,111,3, 72,141,84,18,1, 196,225,251,146,210,
+      98,209,127,202,111,139,255,255,255,255, 98,209,127,202,111,147,254,255,255,255,
+      98,209,127,202,111,155,253,255,255,255, 233,57,255,255,255,
+      // vptestmb; kortestq; vzeroupper; keep count if clean, otherwise -1.
+      98,178,69,64,38,207, 196,225,248,152,201, 197,248,119, 116,61, 72,199,192,255,255,255,255, 235,52,
+      // Nibble tables adapted from Blood 0.0.28 std/bytes.blood (see LICENSE-Blood).
+      // Bits 0..6: missing/extra continuation, overlong 3, too large, surrogate,
+      // overlong 2, overlong 4 or invalid lead. Bit 7: two continuations.
+      2,2,2,2,2,2,2,2,128,128,128,128,33,1,21,73,
+      231,163,131,131,139,203,203,203,203,203,203,203,203,219,203,203,
+      1,1,1,1,1,1,1,1,230,174,186,186,1,1,1,1,
+      15,128,96,112, 91, // constants; pop rbx
+    ] with out = code { out.push_bytes(byte, 1) }
   }
   fn skip_printable() {
     // SSE2: adding one to a byte and comparing signed > 32 accepts exactly 32..126.
@@ -1378,6 +1431,7 @@ layer Arm64(
       }
     }
   }
+  fn count_utf8() { become code = a_number(code, 0, -1) }
   fn skip_printable() {
     become code = for word in [
       // movi v2.16b,32; sub x1,x1,32; cmp x0,x1; b.hi done

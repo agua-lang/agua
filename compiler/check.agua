@@ -445,7 +445,14 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
       if f.name == "trap" || names.sigs.has(f.name) {
         fail oops("duplicate_name", f.span, "the function `${f.name}` already exists")
       }
-      if f.body == None && !is_builtin(f.name) { fail oops("syntax_error", f.span, "`${f.name}` has no body") }
+      if f.body == None && !is_builtin(f.name) {
+        // The text gota binds this operation privately, under its local module name.
+        // Check the entire ABI before allowing a call into the runtime.
+        if bare(f.name) != "utf8_length" || f.open || f.tparams != [] || f.uses != [] || f.failure != None ||
+            f.pre != [] || f.post != [] || types_of(sig.params) != [TyStr] || sig.ret != TyNamed("Option", [TyInt]) {
+          fail oops("syntax_error", f.span, "`${f.name}` has no body")
+        }
+      }
       Names { ..names, sigs: names.sigs.put(f.name, sig) }
     }
     LayerItem(n, state, named, _) => {
@@ -468,7 +475,7 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
   }
 }
 
-// Only the prelude and the runtime may leave out bodies, and only of these.
+// Builtins declared by the prelude and runtime.
 fn is_builtin(name: Str) -> Bool {
   let known = [
     "len", "push", "set", "chars", "split", "join", "trim", "parse_int", "size", "byte", "slice", "map", "put",
@@ -477,7 +484,7 @@ fn is_builtin(name: Str) -> Bool {
     "fp_add", "fp_sub", "fp_mul", "fp_div", "fp_sqrt", "fp_trunc", "fp_value", "fp_short", "float_bits", "to_float",
     "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_size", "rt_text_type",
     "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_call_far", "rt_call_wide", "rt_syscall", "rt_library", "rt_library_long",
-    "rt_on", "rt_worker_address", "rt_linux_thread", "rt_skip_printable",
+    "rt_on", "rt_worker_address", "rt_linux_thread", "rt_skip_printable", "rt_vector_count",
   ]
   known.contains(name)
 }

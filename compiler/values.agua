@@ -1907,7 +1907,7 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         stream_value(must(own).params.len())
         false
       } else if !sig.has_body {
-        if !instruction(name, args, e.span) { runtime_call("rt_${name}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
+        if !instruction(name, args, e.span) { runtime_call("rt_${bare(name)}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
         let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form) }
@@ -2302,6 +2302,11 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     "rt_skip_printable" => {
       into_second(two(args[0], args[1]))
       Machine.skip_printable()
+      true
+    }
+    "rt_vector_count" => {
+      value(args[0], false)
+      Machine.count_utf8()
       true
     }
     "shift_left" => is_small(args[1]) && shift_value(true, args)
