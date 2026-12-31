@@ -2299,6 +2299,11 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "rt_shl" => shift_value(true, args)
     "rt_shr" => shift_value(false, args)
+    "rt_skip_printable" => {
+      into_second(two(args[0], args[1]))
+      Machine.skip_printable()
+      true
+    }
     "shift_left" => is_small(args[1]) && shift_value(true, args)
     "shift_right" => is_small(args[1]) && shift_value(false, args)
     "bit_and" => bits(OpAnd, args)

@@ -24,6 +24,7 @@ fn rt_load_byte(at: Int) -> Int
 fn rt_store_byte(at: Int, value: Int)
 fn rt_shl(n: Int, by: Int) -> Int
 fn rt_shr(n: Int, by: Int) -> Int
+fn rt_skip_printable(at: Int, end: Int) -> Int
 fn rt_global(i: Int) -> Int
 fn rt_ptr(text: Str) -> Int
 fn rt_size(text: Int) -> Int
@@ -991,7 +992,8 @@ fn rt_scan_ascii(s: Int, stops: Int, from: Int) -> Int {
   // Packed stop sets of zero, one or two bytes have tags 1, 3 or 5.
   // They have no owner to release after the scan.
   let at = if stops == 1 && n - from >= 32 {
-    rt_printable(start + from, start + n)
+    if rt_on("wasm") { rt_printable(start + from, start + n) }
+    else { rt_scan_words(rt_skip_printable(start + from, start + n), start + n, 0, 0) }
   } else if bit_and(stops, 255) <= 5 && bit_and(stops, 1) == 1 {
     // Missing bytes in a short text are zero, already a stop. A high byte
     // cannot match printable ASCII, so use zero in its place too.
@@ -1384,7 +1386,8 @@ fn rt_word_set(xs: Int, t: Int) -> Int {
   let slots = rt_load(m + 48)
   let entries = rt_load(m + 32)
   let mask = room * 2 - 1
-  let used = for i in 0..limit with used = 0 {
+  let prefix = rt_add_increasing(xs + 32, limit, slots, mask, entries, 0)
+  let used = for i in prefix..limit with used = prefix {
     let key = rt_load(xs + 32 + i * 8)
     let x = bit_xor(key, 1) * -7046029254386353131
     let home = bit_and(bit_xor(x, rt_shr(x, 44)), mask)
@@ -1406,6 +1409,28 @@ fn rt_word_set(xs: Int, t: Int) -> Int {
     small
   } else { m }
   for i in limit..n with out = base { rt_put_word(out, rt_load(xs + 32 + i * 8), 0) }
+}
+
+// Strictly increasing keys cannot repeat. On collision we need only a
+// vacant slot, without following the other keys back into the entries.
+fn rt_add_increasing(xs: Int, n: Int, slots: Int, mask: Int, entries: Int, i: Int) -> Int {
+  if i >= n || i > 0 && rt_load(xs + i * 8 - 8) >= rt_load(xs + i * 8) { i } else {
+    let key = rt_load(xs + i * 8)
+    let x = bit_xor(key, 1) * -7046029254386353131
+    let home = bit_and(bit_xor(x, rt_shr(x, 44)), mask)
+    let word = slots + rt_shr(home, 1) * 8
+    let pair = rt_load(word)
+    if bit_and(rt_shr(pair, home * 32), 4294967295) == 0 {
+      rt_store(word, bit_or(pair, rt_shl(i + 1, home * 32)))
+    } else {
+      let slot = rt_free_slot(slots, bit_and(home + 1, mask), mask)
+      let at = slots + rt_shr(slot, 1) * 8
+      rt_store(at, bit_or(rt_load(at), rt_shl(i + 1, slot * 32)))
+    }
+    rt_store(entries + i * 16, key)
+    rt_store(entries + i * 16 + 8, 0)
+    rt_add_increasing(xs, n, slots, mask, entries, i + 1)
+  }
 }
 
 // On collision return a vacant slot, or -1 for a duplicate.

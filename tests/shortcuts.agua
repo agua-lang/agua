@@ -20,6 +20,16 @@ fn main() needs Console {
   let edited = filled.set(0, 42).set(6, 99)
   let flags = for _ in 0..3 with xs = [] { xs.push(true) }
   Console.print("${filled} ${edited} ${flags.set(1, false)}")
+  // An unaligned block can stop in either half or in the scalar tail.
+  let block = " 0123456789abcd~ 0123456789abcd~"
+  for i in 0..65 {
+    let before = "!" ++ (block ++ block).slice(0, i)
+    for c in [0,31,32,126,127,128,255] {
+      let bytes = empty_bytes().push_text(before).push_bytes(c, 1).push_text(block)
+      let s = bytes.copy_text(0, bytes.byte_count())
+      assert s.scan_ascii("", 1) == (if c < 32 || c > 126 { i + 1 } else { s.size() })
+    }
+  }
   // Masks cross the four-item boundary. Keep both sources alive after the loop.
   for n in 0..10 {
     let xs = for i in 0..n with out = [] { out.push(i - 4) }

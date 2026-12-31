@@ -1,2 +1,3 @@
 <p>When you filter a list of integers or booleans with a list of booleans, Agua can reserve the output in one go. When you collect integers into a <code>Map&lt;Int, Unit&gt;</code>, Agua can insert each new key while checking for duplicates. Keys still come out in the order you first added them.</p>
+<p>On x86-64 and ARM64, <code>scan_ascii</code> now checks 32 bytes at a time when you supply an empty stop string. It still stops at the first control or non-ASCII byte.</p>
 <p>The local <code>collections</code> gota uses these loops. It also sorts integers and orders items by text labels. The <code>text</code> gota counts Unicode scalars and splits or trims Unicode whitespace. It reports the byte offset of malformed UTF-8. Neither gota is in the registry yet.</p>

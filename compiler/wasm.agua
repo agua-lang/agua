@@ -311,6 +311,7 @@ layer Wasm(
   fn shift(left: Bool) { become code = w_set(w_op(w_get(w_get(code, 0), 1), if left { 134 } else { 136 }), 0) }
   fn sum_text() { trap("WebAssembly uses the ordinary byte loop") }
   fn accumulate(step: SumStep) { trap("WebAssembly uses the ordinary Float loop") }
+  fn skip_printable() { trap("WebAssembly uses the ordinary word scan") }
   fn shift_by(left: Bool, n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), if left { 134 } else { 136 }), 0) }
   fn rotate_left(n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), 137), 0) }
   fn release_last(slot: Int) -> Bool { false }

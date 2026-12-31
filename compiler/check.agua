@@ -477,7 +477,7 @@ fn is_builtin(name: Str) -> Bool {
     "fp_add", "fp_sub", "fp_mul", "fp_div", "fp_sqrt", "fp_trunc", "fp_value", "fp_short", "float_bits", "to_float",
     "rt_load", "rt_store", "rt_load_byte", "rt_store_byte", "rt_shl", "rt_shr", "rt_global", "rt_ptr", "rt_size", "rt_text_type",
     "rt_paths", "rt_platform", "rt_keep", "rt_rel", "rt_claim", "rt_call_guarded", "rt_give_up", "rt_call_at", "rt_call_far", "rt_call_wide", "rt_syscall", "rt_library", "rt_library_long",
-    "rt_on", "rt_worker_address", "rt_linux_thread",
+    "rt_on", "rt_worker_address", "rt_linux_thread", "rt_skip_printable",
   ]
   known.contains(name)
 }

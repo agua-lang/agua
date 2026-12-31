@@ -208,6 +208,8 @@ service Machine {
   // Sum a validated text range (owner, offset, length in 0, 1, 2).
   // Work backwards: the header makes a partial first word safe to load.
   fn sum_text()
+  // Advance pointer 0 over whole printable ASCII blocks before end pointer 1.
+  fn skip_printable()
   // The item of a list for a loop, which has the list and the index in slots.
   fn load_next(list: Int, index: Int, outside: Int)
   // Adds 1 to a slot, which cannot overflow.
@@ -641,6 +643,18 @@ layer X64(
     become code = code.push_bytes(147655821, 7).push_bytes(15258440, 3).push_bytes(53641, 2).push_bytes(55799, 2).push_bytes(254401, 3).push_bytes(14734152, 3)
     // movq xmm2,rax; psadbw xmm2,xmm0; paddq xmm1,xmm2; done: movq rax,xmm1
     become code = code.push_bytes(895199692902, 5).push_bytes(3505786726, 4).push_bytes(3402895206, 4).push_bytes(861108389990, 5)
+  }
+  fn skip_printable() {
+    // SSE2: adding one to a byte and comparing signed > 32 accepts exactly 32..126.
+    // Broadcast 32 in xmm2 and -1 in xmm3. Check the last safe start before loading.
+    become code = code.push_bytes(137977929914, 5).push_bytes(3530428262, 4).push_bytes(3530559334, 5).push_bytes(3681816422, 4)
+    become code = code.push_bytes(552174408, 4).push_bytes(13121864, 3).push_bytes(12919, 2)
+    // movdqu xmm0,[rax]; movdqu xmm1,[rax+16]; psubb twice; pcmpgtb twice
+    become code = code.push_bytes(7278579, 4).push_bytes(69934714867, 5).push_bytes(3287813990, 4).push_bytes(3422031718, 4)
+    become code = code.push_bytes(3261337446, 4).push_bytes(3395555174, 4)
+    // pand; pmovmskb edx,xmm0; cmp edx,65535; jne done; add rax,32; cmp rax,rcx; jbe loop
+    become code = code.push_bytes(3252359014, 4).push_bytes(3503755110, 4).push_bytes(4294965889, 6).push_bytes(2421, 2)
+    become code = code.push_bytes(549487432, 4).push_bytes(13121864, 3).push_bytes(52854, 2)
   }
   fn shift(left: Bool) { become code = code.push_bytes(if left { 14734152 } else { 15258440 }, 3) }
   fn shift_by(left: Bool, n: Int) {
@@ -1363,6 +1377,16 @@ layer Arm64(
         a_word(term, 509749248)
       }
     }
+  }
+  fn skip_printable() {
+    become code = for word in [
+      // movi v2.16b,32; sub x1,x1,32; cmp x0,x1; b.hi done
+      1325523970, 3506470945, 3942711327, 1409286536,
+      // ld1 two vectors; subtract 32 in each byte; umax; umaxv; umov w16,v0.b[0]
+      1279303680, 1847755776, 1847755809, 1847682048, 1848682496, 234961936,
+      // cmp w16,94; b.hi done; add x0,x0,32; cmp x0,x1; b.ls loop
+      1895922207, 1409286280, 2432729088, 3942711327, 1426063049,
+    ] with out = code { a_word(out, word) }
   }
   fn shift(left: Bool) { become code = a_regs(code, if left { 2596282368 } else { 2596283392 }, 0, 0, 1) }
   fn shift_by(left: Bool, n: Int) {

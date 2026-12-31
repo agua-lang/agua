@@ -33,14 +33,19 @@ pub fn scalar_count(s: Str) -> Int fails Int ensures result >= 0 && result <= s.
 // A little-endian word covers eight ASCII bytes (including controls) or
 // several complete scalars. Only advance over bytes whose shape we checked.
 fn count_from(s: Str, i: Int, count: Int) -> Int fails Int {
-  if i == s.size() { count }
-  else if s.size() - i < 8 { count_from(s, i + width(decode(s, i)?), count + 1)? }
+  let remaining = s.size() - i
+  if remaining == 0 { count }
+  else if remaining < 8 { count_from(s, i + width(decode(s, i)?), count + 1)? }
   else {
     let word = empty_bytes().push_text(s).number_at(i, 8)
     let high = bit_and(word, -9187201950435737472) // 80 in each byte
     let a = bit_and(word, 255)
-    if high == 0 { count_from(s, i + 8, count + 8)? }
-    else if a < 128 {
+    if high == 0 {
+      let next = i + 8
+      if remaining >= 16 && bit_and(empty_bytes().push_text(s).number_at(next, 8), -9187201950435737472) == 0 {
+        count_from(s, i + 16, count + 16)?
+      } else { count_from(s, next, count + 8)? }
+    } else if a < 128 {
       // The first set bit marks the next lead or malformed byte. Shift
       // down before negating so even a lone high bit cannot overflow.
       let bits = shift_right(high, 7)
@@ -53,6 +58,7 @@ fn count_from(s: Str, i: Int, count: Int) -> Int fails Int {
     } else if a < 224 {
       if a < 194 || bit_and(word, 49152) != 32768 { fail i }
       if high == 32896 { count_from(s, i + 8, count + 7)? }
+      else if bit_and(high, 551911719040) == 32896 { count_from(s, i + 5, count + 4)? }
       else if bit_and(high, 8421504) == 32896 { count_from(s, i + 3, count + 2)? }
       else { count_from(s, i + 2, count + 1)? }
     } else if a < 240 {
