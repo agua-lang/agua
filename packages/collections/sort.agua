@@ -1,0 +1,79 @@
+// Merge adjacent runs into one output per pass. Take the left item on ties.
+// With no labels the integers are values; otherwise they index the labels.
+fn before(a: Int, b: Int, labels: List<Str>) -> Bool {
+  if labels.len() == 0 { a <= b } else { labels[a] <= labels[b] }
+}
+
+fn merge(xs: List<Int>, labels: List<Str>, i: Int, mid: Int, j: Int, end: Int, out: List<Int>) -> List<Int> {
+  if i == mid && j == end { out }
+  else if j == end || i < mid && before(xs[i], xs[j], labels) {
+    merge(xs, labels, i + 1, mid, j, end, out.push(xs[i]))
+  } else { merge(xs, labels, i, mid, j + 1, end, out.push(xs[j])) }
+}
+
+fn passes(xs: List<Int>, labels: List<Str>, width: Int) -> List<Int> {
+  let n = xs.len()
+  if width >= n { xs } else {
+    let step = width * 2
+    let next = for run in 0..((n + step - 1) / step) with out = [] {
+      let start = run * step
+      let mid = if start + width < n { start + width } else { n }
+      let end = if start + step < n { start + step } else { n }
+      merge(xs, labels, start, mid, mid, end, out)
+    }
+    passes(next, labels, step)
+  }
+}
+
+// Each pass places values at the next free slot for their digit, preserving
+// the order established by lower digits. Flip the sign bit in the last digit.
+fn scatter(xs: List<Int>, i: Int, shift: Int, sign: Int, slots: List<Int>, out: List<Int>) -> List<Int> {
+  if i == xs.len() { out } else {
+    let x = xs[i]
+    let k = bit_xor(bit_and(shift_right(x, shift), 1023), sign)
+    let j = slots[k]
+    scatter(xs, i + 1, shift, sign, slots.set(k, j + 1), out.set(j, x))
+  }
+}
+
+fn radix(xs: List<Int>, shift: Int, different: Int) -> List<Int> {
+  let sign = if shift == 60 { 8 } else { 0 }
+  let empty = for i in 0..1024 with out = [] { out.push(0) }
+  let counts = for x in xs with bins = empty {
+    let k = bit_xor(bit_and(shift_right(x, shift), 1023), sign)
+    bins.set(k, bins[k] + 1)
+  }
+  let slots = for i in 1..1024 with out = [0] { out.push(out[i - 1] + counts[i - 1]) }
+  let next = scatter(xs, 0, shift, sign, slots, xs)
+  // Once the minimum and maximum share the remaining prefix, every value does.
+  if shift == 60 || shift_right(different, shift + 10) == 0 { next }
+  else { radix(next, shift + 10, different) }
+}
+
+fn ordered(xs: List<Int>, i: Int) -> Bool {
+  if i >= xs.len() { true } else if xs[i - 1] > xs[i] { false } else { ordered(xs, i + 1) }
+}
+
+pub fn sort(xs: List<Int>) -> List<Int> ensures result.len() == xs.len() {
+  if ordered(xs, 1) { xs } else if xs.len() < 64 { passes(xs, [], 1) } else {
+    let low = for x in xs with a = xs[0] { if x < a { x } else { a } }
+    let high = for x in xs with a = xs[0] { if x > a { x } else { a } }
+    // Limit the histogram to one slot per input. Test the span without subtracting extremes.
+    if low > 9223372036854775807 - xs.len() || high < low + xs.len() {
+      let empty = for i in 0..(high - low + 1) with out = [] { out.push(0) }
+      let counts = for x in xs with bins = empty { bins.set(x - low, bins[x - low] + 1) }
+      for i in 0..counts.len() with out = [] {
+        for j in 0..counts[i] with items = out { items.push(low + i) }
+      }
+    } else if xs.len() >= 2048 { radix(xs, 0, bit_xor(low, high)) }
+    else { passes(xs, [], 1) }
+  }
+}
+
+pub fn sort_by_text<T>(xs: List<T>, labels: List<Str>) -> List<T>
+  requires xs.len() == labels.len()
+  ensures result.len() == xs.len()
+{
+  let indices = for i in 0..xs.len() with out = [] { out.push(i) }
+  for i in passes(indices, labels, 1) with out = [] { out.push(xs[i]) }
+}

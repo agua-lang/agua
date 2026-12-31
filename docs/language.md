@@ -441,6 +441,33 @@ fn main() {
 unchanged. The same `Int` seed gives the same sequence across targets and Agua releases. Four successive SplitMix64
 words initialize xoshiro256++. Seeds and outputs use all 64 bits, interpreted as signed `Int` in Agua.
 
+## Collections and Unicode text
+
+The local `collections` and `text` gotas need no services. Add their paths to `gotas.txt` as in
+[the tests](../tests/collections/gotas.txt) and lock the program. Neither is published yet.
+
+```rust
+fn main() needs Console fails Int {
+  let names = text::split_whitespace("café  水　café")?
+  let unique = collections::from_list(names).keys()
+  Console.print(collections::sort_by_text(unique, unique).join(", ")) // café, 水
+}
+```
+
+`collections::sort` orders integers from least to greatest. `sort_by_text(items, labels)` orders items by
+their `Str` labels using `<`, keeping ties in input order. `filter(items, mask)` keeps each item whose
+corresponding `Bool` is true. Both require lists of equal length. `compact` drops `None` and unwraps
+`Some` values. `flatten` joins a list of lists. Both preserve order.
+
+`from_list` makes a set, a `Map<T, Unit>`. Use `put(x, ())` to add an element, `has(x)` for membership and
+`keys()` to list elements in first-seen order. Equality ignores order. `intersection` and `difference` keep
+the left set's order. `union` appends new elements in the right set's order.
+
+`text::scalars` returns Unicode scalar values as integers. `scalar_count` counts them without building a list.
+A combining mark counts separately. `is_whitespace` tests the Unicode White_Space property. `trim_whitespace`
+removes it from both ends, and `split_whitespace` returns nonempty runs between separators. All four operations
+on `Str` validate UTF-8 and fail with the zero-based byte offset of the first malformed sequence.
+
 ## Dates and times
 
 The [time gota](../packages/time) needs no services. For a program in a folder next to `packages`, put

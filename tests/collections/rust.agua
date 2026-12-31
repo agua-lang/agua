@@ -1,0 +1,154 @@
+// Ported from rust-lang/rust 1.101.0 (4fe83d837), MIT, see LICENSE-MIT.
+// library/alloctests/tests/sort/tests.rs: basic_impl and int_edge_impl (signed cases).
+test "Rust basic and integer edge sorts" {
+  let low = -9223372036854775807 - 1
+  let high = 9223372036854775807
+  for xs in [[], [77], [2,3], [2,3,6], [2,3,99,6], [2,7709,400,90932], [15,-1,3,-1,-3,-1,7],
+    [low,high], [high,low], [low,3], [low,-3], [low,-3,high], [low,-3,high,low,5],
+    [high,3,low,5,low,-3,60,200,50,7,10]] { check_sort(xs) }
+}
+
+fn check_sort(xs: List<Int>) {
+  let ys = collections::sort(xs)
+  assert ys.len() == xs.len()
+  for i in 1..ys.len() { assert ys[i - 1] <= ys[i] }
+  for x in xs { assert occurrences(xs, x) == occurrences(ys, x) }
+}
+
+fn occurrences(xs: List<Int>, x: Int) -> Int {
+  for y in xs with n = 0 { if y == x { n + 1 } else { n } }
+}
+
+test "sorting preserves multiplicities" (xs: List<Int>) { check_sort(xs) }
+
+test "dense and sparse sorts at the limits of Int" {
+  let high = 9223372036854775807
+  for n in [63,64,65] {
+    let near = for i in 0..n with out = [] { out.push(high - i) }
+    let far = for i in 0..n with out = [] { out.push(if i == 1 { -high - 1 } else { high - i }) }
+    check_sort(near)
+    check_sort(far)
+    check_sort(for i in 0..n with out = [] { out.push(i % 5 - 2) })
+  }
+}
+
+test "large sparse sorts preserve sign, low digits and repeated values" {
+  let high = 9223372036854775807
+  for n in [2047,2048,2049] {
+    let values = [-high - 1, -high, -2049, -1, 0, 1, 2048, 2049, high]
+    let xs = for i in 0..n with out = [] { out.push(values[i % values.len()]) }
+    let ys = collections::sort(xs)
+    for i in 1..n { assert ys[i - 1] <= ys[i] }
+    for x in values { assert occurrences(xs, x) == occurrences(ys, x) }
+  }
+}
+
+test "stable text keys across unequal runs" {
+  assert collections::sort_by_text([1,2,3,4,5], ["é","a","é","","a"]) == [4,2,5,1,3]
+}
+
+test "text sorting keeps the order of ties" (labels: List<Str>) {
+  let ids = for i in 0..labels.len() with out = [] { out.push(i) }
+  let order = collections::sort_by_text(ids, labels)
+  assert collections::sort(order) == ids
+  for i in 1..order.len() {
+    let a = order[i - 1]
+    let b = order[i]
+    assert labels[a] < labels[b] || labels[a] == labels[b] && a < b
+  }
+}
+
+// library/std/src/collections/hash/set/tests.rs: test_eq (insert regression),
+// test_intersection, test_difference and test_union. Also check Agua's iteration order.
+test "Rust set operations" {
+  let a = collections::from_list([1,2,3])
+  let b = collections::from_list([1,2])
+  assert a != b && a == b.put(3, ()) && a == collections::from_list([3,2,1,2])
+  let empty = collections::difference(a, a)
+  assert collections::intersection(empty, empty) == empty && collections::union(empty, empty) == empty
+  let x = collections::from_list([11,1,3,77,103,5,-5])
+  let y = collections::from_list([2,11,77,-9,-42,5,3])
+  assert collections::intersection(x, y).keys() == [11,3,77,5]
+  assert collections::difference(collections::from_list([1,3,5,9,11]), collections::from_list([3,9])).keys() == [1,5,11]
+  let left = collections::from_list([1,3,11,16,19,24])
+  let right = collections::from_list([-2,1,5,9,13,19])
+  assert collections::union(left, right).keys() == [1,3,11,16,19,24,-2,5,9,13]
+}
+
+test "set membership follows the input lists" (xs: List<Int>, ys: List<Int>, k: Int) {
+  let a = collections::from_list(xs)
+  let b = collections::from_list(ys)
+  for x in xs ++ ys ++ [k] {
+    assert collections::union(a,b).has(x) == (xs.contains(x) || ys.contains(x))
+    assert collections::intersection(a,b).has(x) == (xs.contains(x) && ys.contains(x))
+    assert collections::difference(a,b).has(x) == (xs.contains(x) && !ys.contains(x))
+  }
+}
+
+// library/coretests/tests/iter/adapters/{filter_map,flatten}.rs
+test "Rust test_filter_map and test_iterator_flatten" {
+  let squares = for i in 0..10 with out = [] { out.push(if i % 2 == 0 { Some(i*i) } else { None }) }
+  assert collections::compact(squares) == [0,4,16,36,64]
+  let rows = for i in [0,3,6] with out = [] { out.push([i,i+1,i+2]) }
+  assert collections::flatten(rows) == [0,1,2,3,4,5,6,7,8]
+}
+
+test "masks and optional values keep the same subsequence" (xs: List<Str>) {
+  let mask = for s in xs with out = [] { out.push(s.size() > 3) }
+  let options = for s in xs with out = [] { out.push(if s.size() > 3 { Some(s) } else { None }) }
+  let wanted = for s in xs with out = [] { if s.size() > 3 { out.push(s) } else { out } }
+  assert collections::filter(xs, mask) == wanted
+  assert collections::compact(options) == wanted
+  assert collections::flatten([[], wanted, [], xs]) == wanted ++ xs
+}
+
+// library/alloctests/tests/str.rs: test_trim, test_split_whitespace and utf8_char_counts.
+test "Rust trim and whitespace splitting" {
+  assert text::trim_whitespace("")? == ""
+  assert text::trim_whitespace("a")? == "a"
+  assert text::trim_whitespace("    ")? == ""
+  assert text::trim_whitespace("    blah     ")? == "blah"
+  assert text::trim_whitespace("\nwut   　一  ")? == "wut   　一"
+  assert text::trim_whitespace("\nwut   　  ")? == "wut"
+  assert text::trim_whitespace(" hey dude ")? == "hey dude"
+  assert text::split_whitespace("\n \tMäry   häd\tä  little lämb\nLittle lämb\n")? == ["Märy","häd","ä","little","lämb","Little","lämb"]
+  assert text::split_whitespace(" a b　c​d ")? == ["a","b","c​d"]
+}
+
+test "long words stop at Unicode and ASCII boundaries" {
+  let word = "abcdefgh12345678"
+  assert text::split_whitespace(word ++ "　" ++ word ++ "\t" ++ word ++ "é")? == [word,word,word ++ "é"]
+  let bad = empty_bytes().push_text(word).push_bytes(128, 1).copy_text(0, 17)
+  assert (text::split_whitespace(bad) catch { i => ["bad ${i}"] }) == ["bad 16"]
+}
+
+test "Rust UTF-8 counts around scan boundaries" {
+  assert text::scalars("eé€𐀀")? == [101,233,8364,65536]
+  for unit in ["e","é","€","𐀀","eé€𐀀"] {
+    for base in [8,64,256,512,1024,65536] {
+      let prefix = for i in 0..(base - 8) with out = empty_bytes() { out.push_text(unit) }
+      let _ = for n in (base - 8)..(base + 9) with buf = prefix {
+        assert text::scalar_count(buf.copy_text(0,buf.byte_count()))? == n * unit.chars().len()
+        buf.push_text(unit)
+      }
+    }
+  }
+}
+
+// Rust's invalid prefixes, plus overlong encodings, surrogates and out-of-range scalars.
+test "malformed UTF-8 fails at the lead byte before slicing" {
+  for bytes in [[128],[192],[192,16],[224],[224,16],[224,255,16],[240],[240,16],[240,255,16],[240,255,255,16],
+    [224,159,191],[237,160,128],[240,143,191,191],[244,144,128,128],[245,128,128,128],[194,32],[226,130,32]] {
+    let b = for byte in bytes with buf = empty_bytes().push_text("é a") { buf.push_bytes(byte,1) }
+    let s = b.copy_text(0,b.byte_count())
+    assert (text::scalar_count(s) catch { i => -i }) == -4
+    assert (text::scalars(s) catch { i => [-i] }) == [-4]
+    assert (text::split_whitespace(s) catch { i => ["bad ${i}"] }) == ["bad 4"]
+    assert (text::trim_whitespace(s) catch { i => "bad ${i}" }) == "bad 4"
+  }
+}
+
+test "scalar traversal agrees with chars" (s: Str) {
+  assert text::scalar_count(s)? == s.chars().len()
+  assert text::scalars(s)?.len() == s.chars().len()
+}

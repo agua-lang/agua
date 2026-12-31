@@ -1,0 +1,31 @@
+// A set is a map with no payload. Equality ignores order; keys retain first occurrence.
+pub fn from_list<T>(xs: List<T>) -> Map<T, Unit> {
+  for x in xs with out = map() { out.put(x, ()) }
+}
+
+pub fn union<T>(a: Map<T, Unit>, b: Map<T, Unit>) -> Map<T, Unit> {
+  for x in b.keys() with out = a { out.put(x, ()) }
+}
+
+pub fn intersection<T>(a: Map<T, Unit>, b: Map<T, Unit>) -> Map<T, Unit> {
+  for x in a.keys() with out = map() { if b.has(x) { out.put(x, ()) } else { out } }
+}
+
+pub fn difference<T>(a: Map<T, Unit>, b: Map<T, Unit>) -> Map<T, Unit> {
+  for x in a.keys() with out = map() { if b.has(x) { out } else { out.put(x, ()) } }
+}
+
+pub fn filter<T>(xs: List<T>, keep: List<Bool>) -> List<T>
+  requires xs.len() == keep.len()
+  ensures result.len() <= xs.len()
+{
+  for i in 0..xs.len() with out = [] { if keep[i] { out.push(xs[i]) } else { out } }
+}
+
+pub fn compact<T>(xs: List<Option<T>>) -> List<T> ensures result.len() <= xs.len() {
+  for x in xs with out = [] { match x { Some(v) => out.push(v), None => out } }
+}
+
+pub fn flatten<T>(xs: List<List<T>>) -> List<T> {
+  for row in xs with out = [] { for x in row with items = out { items.push(x) } }
+}
