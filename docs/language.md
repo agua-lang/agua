@@ -521,6 +521,32 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 }
 ```
 
+### Reusable mocks
+
+Add `mock ../packages/mock` to `gotas.txt` (adjust the path to your checkout). Each `provide` starts with the
+values you give it, even inside another test layer or on a new generated input.
+
+```rust
+test "reading a blank line is different from reaching EOF" {
+  provide mock::Capture([""], 0, []) {
+    assert Console.read_line() == Some("")
+    assert Console.read_line() == None
+    assert mock::Capture.events == [mock::Read(Some("")), mock::Read(None)]
+  }
+}
+```
+
+`Capture` takes input lines, a starting index and an event list. `Out` and `Err` appear alongside `Read` in call
+order. `provide mock::ManualClock(100, 7, [])` starts wall time at 100 ms and monotonic time at 7 ms. Each
+nonnegative pause advances both without sleeping and appends its duration to `mock::ManualClock.pauses`.
+
+For your own service, [give a layer a script](../tests/mocks/services.agua) of `mock::Step { call, reply }` values.
+`mock::take(plan, call)` checks the next call and returns a reply and the remaining script. Use `become plan = turn.rest`
+before returning or failing. Wrong and extra calls stop the test immediately. Call `mock::verify(Fake.plan)` before
+leaving `provide` to catch missing calls. Agua does not run this check automatically.
+
+### Selecting and reporting tests
+
 `agua test examples/bank.agua --affected` lists the tests and contract searches that would run, with their source
 locations. It checks the program but does not link or run the test executable or save results. An empty list means
 there is nothing to rerun. A successful preview says nothing about whether the selected cases pass.

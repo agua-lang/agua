@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "mock-fixtures", title: "Reuse console, clock and service mocks", date: "2026-12-31", version: "0.20.0",
+      summary: "Check console events in order, advance time without sleeping and script replies for your own services.",
+      body: embed "changelog/mock-fixtures.html",
+    },
+    Update {
       slug: "test-selection", title: "See which tests an edit affects", date: "2026-12-31", version: "0.20.0",
       summary: "Preview the tests and contracts Agua would run, or run them and see which results it reused.",
       body: embed "changelog/test-selection.html",

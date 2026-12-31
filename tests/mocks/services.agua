@@ -1,0 +1,41 @@
+service Directory { fn find(key: Str) -> Str fails Str }
+
+layer Fake(plan: mock::Script<Str, Option<Str>>) for Directory {
+  fn find(key: Str) -> Str fails Str {
+    let turn = mock::take(plan, key)
+    become plan = turn.rest
+    match turn.reply { Some(value) => value, None => fail key }
+  }
+}
+
+test "a failed call consumes one step" (key: Str) {
+  let plan = mock::script([mock::Step { call: key, reply: Some("first") },
+    mock::Step { call: "absent", reply: None }, mock::Step { call: key, reply: Some("last") }])
+  provide Fake(plan) {
+    assert Directory.find(key)? == "first"
+    assert (Directory.find("absent") catch { e => e }) == "absent"
+    assert Directory.find(key)? == "last"
+    mock::verify(Fake.plan)
+  }
+}
+
+test "capture keeps EOF and both streams in order" (line: Str) {
+  provide mock::Capture([line], 0, []) {
+    assert Console.read_line() == Some(line)
+    Console.print(line)
+    assert Console.read_line() == None
+    Console.print_error("end")
+    assert Console.read_line() == None
+    assert mock::Capture.events == [mock::Read(Some(line)), mock::Out(line), mock::Read(None), mock::Err("end"), mock::Read(None)]
+  }
+}
+
+test "inner pauses leave the outer clock alone" {
+  provide mock::ManualClock(100, 7, []) {
+    Clock.pause(3)
+    provide mock::ManualClock(0, 0, []) { Clock.pause(11) }
+    assert Clock.now_ms() == 103
+    assert Clock.monotonic_ms() == 10
+    assert mock::ManualClock.pauses == [3]
+  }
+}

@@ -1,0 +1,68 @@
+// One script per provide. The caller chooses the types for both the call and its reply.
+pub struct Step<A, B> { call: A, reply: B }
+pub struct Script<A, B> { steps: List<Step<A, B>>, used: Int }
+  where used >= 0 && used <= steps.len()
+pub struct Turn<A, B> { reply: B, rest: Script<A, B> }
+
+pub fn script<A, B>(steps: List<Step<A, B>>) -> Script<A, B>
+  ensures result.used == 0 && result.steps == steps
+{
+  Script { steps, used: 0 }
+}
+
+// Store rest with `become` before returning the reply, even if it represents a typed failure.
+pub fn take<A, B>(plan: Script<A, B>, call: A) -> Turn<A, B>
+  ensures result.rest.used == plan.used + 1
+  ensures result.reply == plan.steps[plan.used].reply
+{
+  if plan.used == plan.steps.len() { trap("unexpected call ${plan.used + 1}: ${call}") }
+  let next = plan.steps[plan.used]
+  assert call == next.call
+  Turn { reply: next.reply, rest: Script { ..plan, used: plan.used + 1 } }
+}
+
+pub fn verify<A, B>(plan: Script<A, B>) {
+  if plan.used < plan.steps.len() {
+    trap("missing call ${plan.used + 1} of ${plan.steps.len()}: ${plan.steps[plan.used].call}")
+  }
+}
+
+test "a script can be replayed from the same starting point" (calls: List<Int>) {
+  let steps = for call in calls with xs: List<Step<Int, Str>> = [] {
+    xs.push(Step { call, reply: "${xs.len()}" })
+  }
+  let start = script(steps)
+  for pass in 0..2 {
+    let end = for i in 0..calls.len() with plan = start {
+      let turn = take(plan, calls[i])
+      assert turn.reply == "${i}"
+      turn.rest
+    }
+    verify(end)
+  }
+}
+
+// Keep reads and both output streams in one list so tests can check their order.
+pub enum Event { Read(Option<Str>), Out(Str), Err(Str) }
+
+pub layer Capture(input: List<Str>, position: Int, events: List<Event>) for Console {
+  fn read_line() -> Option<Str> {
+    let line = input.get(position)
+    if line != None { become position = position + 1 }
+    become events = events.push(Read(line))
+    line
+  }
+  fn print(line: Str) { become events = events.push(Out(line)) }
+  fn print_error(line: Str) { become events = events.push(Err(line)) }
+}
+
+pub layer ManualClock(wall: Int, elapsed: Int, pauses: List<Int>) for Clock {
+  fn now_ms() -> Int { wall }
+  fn monotonic_ms() -> Int { elapsed }
+  fn pause(ms: Int) {
+    assert ms >= 0
+    become wall = wall + ms
+    become elapsed = elapsed + ms
+    become pauses = pauses.push(ms)
+  }
+}
