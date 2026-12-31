@@ -631,10 +631,10 @@ fn asked(w: Whole, key: Key) -> Bytes {
 
 // The program, which is empty if it has mistakes or no `main`. `kept` is for the next build, unless the cache will do.
 // `loaded` is what later images of a live program build on.
-// `marks` has one for each case of a program that tests.
-struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache>, loaded: Option<Loaded>, marks: List<Mark> }
+// `judged` has the selection for each case, even when we only list them.
+struct Built { program: Bytes, diags: List<Diag>, kept: Option<Cache>, loaded: Option<Loaded>, judged: List<Judged> }
 
-fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None, loaded: None, marks: [] } }
+fn not_built(diags: List<Diag>) -> Built { Built { program: empty_bytes(), diags, kept: None, loaded: None, judged: [] } }
 
 struct Wheres { names: Names, wrong: Map<Int, Diag> }
 
@@ -696,7 +696,8 @@ fn by_name(items: List<Item>) -> Map<Str, Item> {
 }
 
 // What a program that tests needs to know: how many inputs to try, and what held before.
-struct Testing { runs: Str, held: Map<Mark, Int> }
+enum TestMode { RunTests, ExplainTests, ListAffected }
+struct Testing { runs: Str, held: Map<Mark, Int>, mode: TestMode }
 
 // `compiler` stands for the compiler itself, since any change to it can change every unit. With `testing`, the program
 // searches for counterexamples instead of running `main`.
@@ -800,33 +801,36 @@ fn build_declared(
       Some(units) => {
         let program = link(placed_again(w, cache, units), cache.targets, target, names.services.has("net" ++ "::Tls"))
         let kept = if plan.todo == [] { None } else { Some(Cache { ..cache, items: before, kept: units }) }
-        Built { program, diags: [], kept, loaded: None, marks: [] }
+        Built { program, diags: [], kept, loaded: None, judged: [] }
       }
       None => {
         let roots = if testing { case_roots(w) } else { [EntryKey] ++ ask.roots }
         let first = gather_all(w, plan, results.units, numbers, ask.services, roots)
         // What each case runs has to be known before the program that runs them can be put together.
-        let judged = for t in listed(tests) with all = [] { all ++ judge(w, first, items, numbers, t, given) }
-        let cases = for j in judged with cases = [] { cases.push(j.case) }
-        let all = if testing {
-          gather_all(Whole { ..w, cases: Some(cases) }, Plan { ..plan, todo: [] }, first.units, numbers, ask.services, [EntryKey])
-        } else {
-          first
+        let judged = for t in listed(tests) with all = [] {
+          // Only the quick plan's todo list consists of actual source edits.
+          let edits = if alike && t.mode == ExplainTests { plan.todo } else { [] }
+          judge(w, first, items, numbers, t, given, edits)
         }
-        let image = match live {
-          Some(l) => live_image(must(renewing), all, ask, target, must(marking), numbers, names, seen_in(source, items, texts))
-          None => Image { program: link(all.placed, all.targets, target, names.services.has("net" ++ "::Tls")), loaded: None }
-        }
-        let program = image.program
-        let loaded = image.loaded
-        let marks = for j in judged with marks = [] { marks.push(j.mark) }
-        if first.fresh || all.fresh || !alike {
-          let used = used_units(if testing { Gathered { ..all, placed: first.placed ++ all.placed } } else { all })
-          let order = if testing { empty_bytes() } else { put_order(all, used) }
-          let kept = Cache { compiler, heads, base, items: before, kept: units_of(all, used), order, targets: all.targets }
-          Built { program, diags: [], kept: Some(kept), loaded, marks }
+        if testing && must(tests).mode == ListAffected {
+          Built { program: empty_bytes(), diags: [], kept: None, loaded: None, judged }
         } else {
-          Built { program, diags: [], kept: None, loaded, marks }
+          let all = if testing {
+            let cases = for j in judged with cases = [] { cases.push(j.case) }
+            gather_all(Whole { ..w, cases: Some(cases) }, Plan { ..plan, todo: [] }, first.units, numbers, ask.services, [EntryKey])
+          } else {
+            first
+          }
+          let image = match live {
+            Some(l) => live_image(must(renewing), all, ask, target, must(marking), numbers, names, seen_in(source, items, texts))
+            None => Image { program: link(all.placed, all.targets, target, names.services.has("net" ++ "::Tls")), loaded: None }
+          }
+          let kept = if first.fresh || all.fresh || !alike {
+            let used = used_units(if testing { Gathered { ..all, placed: first.placed ++ all.placed } } else { all })
+            let order = if testing { empty_bytes() } else { put_order(all, used) }
+            Some(Cache { compiler, heads, base, items: before, kept: units_of(all, used), order, targets: all.targets })
+          } else { None }
+          Built { program: image.program, diags: [], kept, loaded: image.loaded, judged }
         }
       }
     }
@@ -1063,7 +1067,7 @@ fn units_of(g: Gathered, numbers: List<Int>) -> List<Kept> {
 // the types that its inputs are made from, and the numbers and texts in the items that code comes from. The mark of a case
 // covers exactly that. Where the code is in the source does not count, since only a failure shows it.
 
-struct Judged { case: Case, mark: Mark }
+struct Judged { case: Case, mark: Mark, edits: List<Int> }
 
 fn roots_of(c: Case, i: Int) -> List<Key> {
   let start = if asks_first(c) { [CaseKey(i, false), CaseKey(i, true)] } else { [CaseKey(i, false)] }
@@ -1113,8 +1117,9 @@ fn walk(steps: List<Step>, id: Int, w: Walked) -> Walked {
 }
 
 // Finds out what each case tries, and whether it is known to hold.
-fn judge(w: Whole, g: Gathered, items: List<Item>, numbers: Map<Str, Int>, t: Testing, given: Bytes) -> List<Judged> {
+fn judge(w: Whole, g: Gathered, items: List<Item>, numbers: Map<Str, Int>, t: Testing, given: Bytes, edits: List<Int>) -> List<Judged> {
   let cases = w.cases.or([])
+  let changed = for i in edits with set = map() { set.put(i, true) }
   let steps = for i in 0..g.placed.len() with steps = [] { steps.push(step_of(g, g.placed[i], key_of(g.names[i]), numbers)) }
   parallel for i in 0..cases.len() {
     let c = cases[i]
@@ -1122,12 +1127,17 @@ fn judge(w: Whole, g: Gathered, items: List<Item>, numbers: Map<Str, Int>, t: Te
     let done = for key in roots_of(c, i) with done = start {
       walk(steps, must(g.ids.lookup(key_digest(empty_bytes().put_key(key)))), done)
     }
-    let found = for i in done.items.keys() with all = (Literals { ints: map(), texts: map() }) { with_literals(all, w.source, items[i]) }
+    let reached = done.items.keys()
+    let found = for i in reached with all = (Literals { ints: map(), texts: map() }) { with_literals(all, w.source, items[i]) }
     let ints = found.ints.keys()
     let texts = found.texts.keys()
     let counted = for n in ints with b = done.marks.push_bytes(ints.len(), 4) { b.push_bytes(n, 8) }
     let mark = mark_of(for s in texts with b = counted { b.put_text(s) })
-    Judged { case: Case { ..c, ints, texts, held: t.held.lookup(mark) }, mark }
+    let held = t.held.lookup(mark)
+    let touched = if held != None || edits == [] { [] } else {
+      for i in reached with out = [] { if changed.has(i) { out.push(i) } else { out } }
+    }
+    Judged { case: Case { ..c, ints, texts, held }, mark, edits: touched }
   }
 }
 

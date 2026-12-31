@@ -9,6 +9,8 @@ fn usage() -> Str {
     "  agua dev   FILE [ARGS..]        run `main`, and load every edit into the running program",
     "  agua eval  FILE EXPRESSION      print a value from the program that `agua dev` runs",
     "  agua test  FILE [--runs N]      run tests, and search every contract with N inputs (default 500)",
+    "             [--affected]         list only the cases that would run, without running them",
+    "             [--explain]          show which cases run and which reuse a passing result",
     "  agua prove FILE                 show that contracts hold for every input",
     "  agua build FILE [-o OUTPUT]     write a native executable",
     "             [--optimize]         with --target wasm, let wasm-opt optimize it: smaller and faster, but slower to build",
@@ -84,10 +86,16 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process, Async, 
     offer(file, args[2], args[3])?
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
-  } else if verb == "test" && args.len() == 2 {
-    search(file, "500")?
-  } else if verb == "test" && args.len() == 4 && args[2] == "--runs" && args[3].parse_int().or(0) > 0 {
-    search(file, args[3])?
+  } else if verb == "test" {
+    let mode = if args.contains("--affected") { ListAffected } else if args.contains("--explain") { ExplainTests } else { RunTests }
+    let rest = for a in without_first(args) with out = [] { if a == "--affected" || a == "--explain" { out } else { out.push(a) } }
+    if args.len() != rest.len() + (if mode == RunTests { 1 } else { 2 }) { fail "choose only one of --affected and --explain" }
+    if rest.get(0).or("").starts_with("--") { fail usage() }
+    if rest.len() == 1 {
+      search(host_path(rest[0]), "500", mode)?
+    } else if rest.len() == 3 && rest[1] == "--runs" && rest[2].parse_int().or(0) > 0 {
+      search(host_path(rest[0]), rest[2], mode)?
+    } else { fail usage() }
   } else if worker && (args.len() == 2 || args.len() == 4 && args[2] == "-o") {
     write_worker(file, without_slash(host_path(args.get(3).or("${without_extension(without_slash(file))}-worker"))))?
     0
@@ -555,36 +563,68 @@ fn write_native(file: Str, out: Str, target: Str) needs Files, Process, Async, n
   Files.write_program(out, to_program(file, target, true)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
+fn selection_name(source: Source, item: Item) -> Str {
+  let p = place(source, extent(item).start)
+  let name = match item {
+    FuncItem(f) => f.name
+    TestItem(n, _, _) => "test " ++ n.name.split("\n").join("\\n")
+    LayerItem(n, _, _, _) => n.name
+    _ => trap("only functions, tests and layers have compiled bodies")
+  }
+  "${name} (${p.path}:${p.line}:${p.column})"
+}
+
 // Runs the tests, except for those that held before and cannot turn out differently now. What a failure looks like is never
 // kept, so it is always seen again.
-fn search(file: Str, runs: Str) -> Int needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn search(file: Str, runs: Str, mode: TestMode) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   let source = load(file, true)?
   let compiler = this_compiler()
   let slot = if compiler.b == 0 { "" } else { cache_file(file, "${Process.platform()} test").or("") }
   let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
   let before = if slot == "" { empty_bytes() } else { Files.read_bytes("${slot}.held") catch { _ => empty_bytes() } }
   let held = read_held(before)
-  let built = build_program(parse_all(source)?, source, Process.platform(), compiler, read_cache(old, compiler), None, Some(Testing { runs, held }))
+  let items = parse_all(source)?
+  let built = build_program(items, source, Process.platform(), compiler, read_cache(old, compiler), None, Some(Testing { runs, held, mode }))
   reject(built.diags, source)?
-  let folder = Process.temp_dir()
-  let report = "${folder}/report"
-  let status = run_in(folder, built.program, [runs, report])?
-  // One number for each case: for how many inputs it held, or -1.
-  let counts = (Files.read(report) catch { _ => "" }).split("\n")
-  Files.remove(report) catch { _ => () }
-  Files.remove(folder) catch { _ => () }
-  if slot != "" {
-    match built.kept {
-      Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
-      None => ()
+  if mode != RunTests {
+    for j in built.judged {
+      if mode == ExplainTests || j.case.held == None {
+        let label = selection_name(source, j.case.item)
+        if mode == ListAffected {
+          Console.print(label)
+        } else if j.case.held != None {
+          Console.print("reuse ${label}: matching pass")
+        } else {
+          let reason = if slot == "" { "cache disabled" } else if before.byte_count() == 0 { "no previous results" } else { "no matching pass" }
+          Console.print("run   ${label}: ${reason}")
+          for i in j.edits { Console.print("      edited: ${selection_name(source, items[i])}") }
+        }
+      }
     }
-    let now = for i in 0..built.marks.len() with now = map() {
-      let count = counts.get(i).or("").parse_int().or(-1)
-      if count > 0 { now.put(built.marks[i], count) } else { now }
-    }
-    if now != held { Files.replace("${slot}.held", put_held(now)) catch { _ => () } }
   }
-  status
+  if mode == ListAffected {
+    0
+  } else {
+    let folder = Process.temp_dir()
+    let report = "${folder}/report"
+    let status = run_in(folder, built.program, [runs, report])?
+    // One number for each case: for how many inputs it held, or -1.
+    let counts = (Files.read(report) catch { _ => "" }).split("\n")
+    Files.remove(report) catch { _ => () }
+    Files.remove(folder) catch { _ => () }
+    if slot != "" {
+      match built.kept {
+        Some(kept) => Files.replace(slot, put_cache(kept)) catch { _ => () }
+        None => ()
+      }
+      let now = for i in 0..built.judged.len() with now = map() {
+        let count = counts.get(i).or("").parse_int().or(-1)
+        if count > 0 { now.put(built.judged[i].mark, count) } else { now }
+      }
+      if now != held { Files.replace("${slot}.held", put_held(now)) catch { _ => () } }
+    }
+    status
+  }
 }
 
 fn run_program(program: Bytes, args: List<Str>) -> Int needs Files, Process fails Str { run_in(Process.temp_dir(), program, args)? }

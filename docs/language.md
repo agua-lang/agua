@@ -521,6 +521,17 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 }
 ```
 
+`agua test examples/bank.agua --affected` lists the tests and contract searches that would run, with their source
+locations. It checks the program but does not link or run the test executable or save results. An empty list means
+there is nothing to rerun. A successful preview says nothing about whether the selected cases pass.
+
+`agua test examples/bank.agua --explain` runs the search and prints `run` or `reuse` for each case before the usual
+results. When only bodies changed, it shows edited items each selected case reaches, including indirect calls.
+If declarations changed, Agua can still select cases without knowing which source edit to name.
+
+Both flags use the [same cache](design.md#how-results-are-cached) as an ordinary run, not a Git diff. Use the same
+`--runs N` for the preview and the run. Without cached passes, Agua selects everything. Failures always run again.
+
 ## Servers
 
 A server is a program with `respond` instead of `main`. It is a function like any other, so tests call it and

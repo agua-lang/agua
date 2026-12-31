@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "test-selection", title: "See which tests an edit affects", date: "2026-12-31", version: "0.20.0",
+      summary: "Preview the tests and contracts Agua would run, or run them and see which results it reused.",
+      body: embed "changelog/test-selection.html",
+    },
+    Update {
       slug: "collections", title: "Filter lists and build integer sets faster", date: "2026-12-31", version: "0.23.0",
       summary: "Agua recognizes two collection loops and reuses buffers when you build lists and maps repeatedly.",
       body: embed "changelog/collections.html",
