@@ -115,7 +115,17 @@ fn name_end(text: Str, i: Int) -> Int {
 // The marks of an item's text. Messages contain columns, so an item that moves sideways changes.
 struct TextMarks { head: Mark, whole: Mark }
 
-// Callers may inline a small Option guard. Its body and the names it uses then belong to its public mark.
+// Callers may inline a small Option guard or a forwarding send. Its body and
+// the names it uses then belong to its public mark.
+fn small_sender(item: Item) -> Bool {
+  match item {
+    FuncItem(f) => f.tparams == [] && f.pre == [] && f.post == [] && f.uses != [] &&
+      (match f.failure { Some(t) => t.name == "SendError", None => false }) && f.body != None &&
+      must(f.body).span.end - must(f.body).span.start <= 96
+    _ => false
+  }
+}
+
 fn small_guard(item: Item) -> Bool {
   match item {
     FuncItem(f) => f.params.len() == 1 && f.params[0].ty.name == "Int" && f.tparams == [] && f.pre == [] && f.post == [] && f.uses == [] &&
@@ -133,7 +143,7 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
     Some(g) => start.put_text("${file.home} ${g.uses}")
     None => start.push_text(file.home)
   }
-  let end = if small_guard(item) { at.end } else { at.head }
+  let end = if small_guard(item) || small_sender(item) { at.end } else { at.head }
   let head = mark_of(seen.push_text(source.text.slice(at.start, end)))
   TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(end, at.end))) }
 }
@@ -146,11 +156,33 @@ fn provided_by(source: Source, item: Item, testing: Bool) -> List<Str> {
     _ => false
   }
   let at = extent(item)
-  let parts = if counts { source.text.slice(at.start, at.end).split("provide ") } else { [] }
+  let text = if counts { source.text.slice(at.start, at.end) } else { "" }
+  let parts = text.split("provide ")
   let home = file_at(source, at.start).home
-  for i in 1..parts.len() with out = [] {
+  let ordinary = for i in 1..parts.len() with out = [] {
     let name = parts[i].slice(0, name_end(parts[i], 0))
     if home == "" { out.push(name) } else { out.push(name).push(home ++ name) }
+  }
+  process_bindings(text, home, ordinary)
+}
+
+// Process bindings affect callers in other units too, including through `needs`.
+fn process_bindings(text: Str, home: Str, names: List<Str>) -> List<Str> {
+  if text.find_text("process", 0) == None { names } else {
+    let tokens = lex(text, 0) catch { _ => [] }
+    for i in 0..tokens.len() with out = names {
+      match tokens[i].tok {
+        TokLower("restarts") => out.push("@restart")
+        TokLower("deadline") => out.push("@deadline")
+        TokStr(parts) => for part in parts with found = out {
+          match part { PartCode(a, b) => process_bindings(text.slice(a, b), home, found), _ => found }
+        }
+        TokUpper(name) => if i >= 2 && tokens[i - 2].tok == TokWord("provide") && tokens[i - 1].tok == TokLower("process") {
+          out.push("@" ++ name).push("@" ++ home ++ name)
+        } else { out }
+        _ => out
+      }
+    }
   }
 }
 
@@ -159,7 +191,7 @@ fn outline(source: Source, item: Item, marks: TextMarks, shared: Int, owners: Ma
   let home = file_at(source, at.start).home
   let heads = named_in(source.text, home, shared, at.start, at.head, owners, map())
   let all = named_in(source.text, home, shared, at.head, at.end, owners, heads)
-  Outline { head: marks.head, whole: marks.whole, heads: if small_guard(item) { all.keys() } else { heads.keys() }, all: all.keys() }
+  Outline { head: marks.head, whole: marks.whole, heads: if small_guard(item) || small_sender(item) { all.keys() } else { heads.keys() }, all: all.keys() }
 }
 
 struct Reached { seen: Map<Int, Bool>, marks: Bytes }
@@ -190,6 +222,7 @@ fn key_mark(base: Mark, outlines: List<Outline>, owners: Map<Str, List<Int>>, ke
     PreKey(name, targs) => for t in targs with out = [name] { type_names(t, out) }
     WhereKey(t) => type_names(t, [])
     LayerOpKey(name, _) => [name]
+    MessageKey(name, _) => [name]
     EntryKey => ["main"]
     _ => []
   }
@@ -253,6 +286,7 @@ fn put_key(b: Bytes, key: Key) -> Bytes {
     WhereKey(t) => b.push_bytes(2, 1).put_type(t)
     LayerOpKey(name, op) => b.push_bytes(3, 1).put_text(name).push_bytes(op, 2)
     HostOpKey(name, op) => b.push_bytes(4, 1).put_text(name).push_bytes(op, 2)
+    MessageKey(name, op) => b.push_bytes(20, 1).put_text(name).push_bytes(op, 2)
     EntryKey => b.push_bytes(5, 1)
     ReleaseKey => b.push_bytes(6, 1)
     TextKey(s) => b.push_bytes(7, 1).put_text(s)
@@ -402,6 +436,10 @@ fn read_key() -> Key needs Reading {
       CaseKey(i, Reading.number(1) == 1)
     }
     17 => TestsKey
+    20 => {
+      let name = Reading.text()
+      MessageKey(name, Reading.number(2))
+    }
     19 => {
       let name = Reading.text()
       let types = read_types()
@@ -621,9 +659,12 @@ fn check_wheres(items: List<Item>, names: Names, source: Source) -> Wheres {
 fn layered_by(provides: List<List<Str>>, names: Names) -> Map<Str, Bool> {
   for all in provides with seen = map() {
     for name in all with seen = seen {
-      match names.layers.lookup(name) {
-        Some(l) => seen.put(l.implements, true)
-        None => seen
+      let isolated = name.starts_with("@")
+      if name == "@restart" || name == "@deadline" { seen.put(name, true) } else {
+        match names.layers.lookup(if isolated { name.slice(1, name.size()) } else { name }) {
+          Some(l) => if isolated { seen.put(l.implements, true).put("@" ++ l.implements, true).put("@", true) } else { seen.put(l.implements, true) }
+          None => seen
+        }
       }
     }
   }
@@ -704,7 +745,7 @@ fn build_declared(
   let named = by_name(items)
   let changed = if live != None { live_items(named) } else if testing { test_items(named) } else { named }
   let cases = if testing { Some(cases_of(items, names, source)) } else { None }
-  let w = Whole { target, live: live != None, names, items: changed, source, layered, cases }
+  let w = Whole { target, live: live != None, names, items: changed, source, layered, cases, roots: 0 }
 
   let alike = steady && cache.base == base
   let shape = mark_of(for t in texts with b = given.put_mark(files) { b.put_mark(t.head) })
@@ -721,10 +762,12 @@ fn build_declared(
     Some(Marking { base, outlines: own.push(Outline { head: files, whole: files, heads: [], all: [] }), owners })
   }
   let plan = if alike { quick_plan(items, texts, cache) } else { careful_plan(items, must(marking), n, cache) }
-  let attempts = parallel for i in plan.todo { attempt(w, items[i]) }
+  let unsupported = layered.has("@") && (target == "wasm" || live != None)
+  let todo = if unsupported { [] } else { plan.todo }
+  let attempts = parallel for i in todo { attempt(w, items[i]) }
   let start = Results { units: plan.kept, wrong: wheres.wrong }
-  let results = for k in 0..plan.todo.len() with s = start {
-    let i = plan.todo[k]
+  let results = for k in 0..todo.len() with s = start {
+    let i = todo[k]
     match attempts[k] {
       Ready(unit) => {
         let kept = Kept { mark: plan.marks.lookup(i).or(no_mark()), origin: i, own: true, unit: whole_unit(unit) }
@@ -733,7 +776,12 @@ fn build_declared(
       Wrong(d) => Results { ..s, wrong: s.wrong.put(i, d) }
     }
   }
-  if results.wrong.keys() != [] || !testing && !names.sigs.has("main") {
+  if unsupported {
+    let at = for i in 0..n with at = 0 {
+      for name in provides[i] with found = at { if name.starts_with("@") { extent(items[i]).start } else { found } }
+    }
+    not_built([oops("unsupported_target", Span { start: at, end: at + 1 }, "process layers need a native build without live reload")])
+  } else if results.wrong.keys() != [] || !testing && !names.sigs.has("main") {
     let wrong = for i in 0..items.len() with out = [] { out ++ listed(results.wrong.lookup(i)) }
     not_built(unread_first(items, source, wrong))
   } else {
@@ -981,10 +1029,12 @@ fn place_piece(g: Gathered, w: Whole, services: Map<Str, Int>, i: Int) -> Gather
     }
   }
   let kind = g.names[i].data.byte_at(g.names[i].at)
-  let is_code = kind < 7 || kind == 16 || kind == 19
-  let one = placed_at(w, u, Position { unit: found.unit, piece: found.piece, targets: first, is_code, here: next.here })
+  let one = placed_at(w, u, Position { unit: found.unit, piece: found.piece, targets: first, is_code: code_kind(kind), here: next.here })
   Gathered { ..g, ids: next.ids, names: next.names, placed: g.placed.push(one), targets: next.targets }
 }
+
+// A variable-length instruction stream among constants can turn a text address odd.
+fn code_kind(kind: Int) -> Bool { kind < 7 || kind == 16 || kind == 19 || kind == 20 }
 
 // The numbers that the units the next build can use will have. The others have -1.
 fn used_units(g: Gathered) -> List<Int> {
@@ -1165,7 +1215,11 @@ test "names survive being written and read" {
     TextKey("é"), TextsKey(["é", ""]), NothingKey(TyBool), TypeKey(t), LayerOpsKey("L"), HostOpsKey("H"), PathsKey, PlaceKey,
     ServiceKey("Log"), CaseKey(300, true), CaseKey(0, false), TestsKey, LibraryKey("open"), OptionKey("get", [t], AsOption), OptionKey("get", [TyStr], AsSize), OptionKey("get", [TyStr], AsView),
   ]
-  for key in keys { assert key_of(NameAt { data: empty_bytes().put_key(key), at: 0, digest: 0 }) == key }
+  for key in keys.push(MessageKey("Log", 3)) {
+    let data = empty_bytes().put_key(key)
+    assert key_of(NameAt { data, at: 0, digest: 0 }) == key
+    assert code_kind(data.byte_at(0)) == is_code(key)
+  }
 }
 
 test "a cache survives being written and read, unless it is damaged" {

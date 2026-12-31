@@ -30,12 +30,15 @@ enum Kind {
   ATry(Expr),
   ACatch(Expr, List<Arm>),
   AFail(Expr),
-  AProvide(Str, List<Expr>, Expr),
+  AProvide(Str, List<Expr>, Expr, Option<Mailbox>),
+  ASend(Str, Str, List<Expr>),
+  ACancel(Str),
   AnAssert(Expr),
   ABecome(Str, Expr),
   AnUnread, // a body that is only looked at when something needs it
 }
 
+struct Mailbox { capacity: Int, restarts: Int, steps: Int, deadline: Int }
 enum StrPart { StrText(Str), StrExpr(Expr) }
 
 struct FieldValue { name: Str, span: Span, value: Expr }
@@ -67,13 +70,14 @@ struct Func {
 }
 
 struct VariantDecl { name: Str, span: Span, args: List<TypeExpr> }
+struct Protocol { service_name: Str, uses: List<Named> }
 
 enum Item {
   FuncItem(Func),
   StructItem(Named, List<Str>, List<Param>, Option<Expr>),
   EnumItem(Named, List<Str>, List<VariantDecl>),
   ServiceItem(Named, List<Func>),
-  LayerItem(Named, List<Param>, Str, List<Func>),
+  LayerItem(Named, List<Param>, Protocol, List<Func>),
   TestItem(Named, List<Param>, Expr),
 }
 
@@ -325,7 +329,8 @@ fn item() -> Item needs Cursor fails Diag {
     let name = named(start, open, "a layer name")?
     let state = if eat("(") { params(")")? } else { [] }
     let _ = expect_sign("for")?
-    let implements = upper("a service name")?
+    let service_name = upper("a service name")?
+    let implements = Protocol { service_name, uses: if eat("needs") { service_names([])? } else { [] } }
     let unread = Func {
       name: "", open: false, span: Cursor.peek().span, tparams: [], params: [], ret: None, uses: [], failure: None, pre: [], post: [],
       body: None,
@@ -680,7 +685,18 @@ fn primary() -> Expr needs Cursor fails Diag {
     }
     TokLower(name) => {
       Cursor.advance()
-      if joined("(") {
+      let service_ahead = !Cursor.peek().fresh && (match Cursor.peek().tok { TokUpper(_) => true, _ => false })
+      if name == "send" && service_ahead {
+        let target = upper("a service")?
+        let _ = expect_sign(".")?
+        let op = lower("an operation")?
+        let _ = expect_sign("(")?
+        let args = exprs(")")?
+        since(start, ASend(target, op, args))
+      } else if name == "cancel" && service_ahead {
+        let target = upper("a service")?
+        since(start, ACancel(target))
+      } else if joined("(") {
         Cursor.advance()
         let args = exprs(")")?
         since(start, ACall(name, args))
@@ -735,6 +751,13 @@ fn str_parts(parts: List<Part>) -> List<StrPart> needs Cursor fails Diag {
   }
 }
 
+fn mailbox_limit(low: Int) -> Int needs Cursor fails Diag {
+  match Cursor.peek().tok {
+    TokInt(n) => if n >= low && n <= 2147483647 { Cursor.advance(); n } else { fail unexpected("an integer from ${low} to 2147483647") }
+    _ => fail unexpected("an integer from ${low} to 2147483647")
+  }
+}
+
 fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
   if ["true", "false", "if", "match", "for", "parallel", "fail", "provide"].contains(word) { Cursor.advance() }
   match word {
@@ -771,10 +794,21 @@ fn keyword(word: Str, start: Span) -> Expr needs Cursor fails Diag {
       since(start, AFail(e))
     }
     "provide" => {
+      let isolated = Cursor.peek().tok == TokLower("process")
+      if isolated { Cursor.advance() }
       let name = upper("a layer name")?
       let args = if eat("(") { exprs(")")? } else { [] }
+      let mailbox = if isolated {
+        if Cursor.peek().tok != TokLower("capacity") { fail unexpected("`capacity` and a positive mailbox size") }
+        Cursor.advance()
+        let capacity = mailbox_limit(1)?
+        let restarts = if Cursor.peek().tok == TokLower("restarts") { Cursor.advance(); mailbox_limit(0)? } else { 0 }
+        let steps = if Cursor.peek().tok == TokLower("steps") { Cursor.advance(); mailbox_limit(1)? } else { 1000000 }
+        let deadline = if Cursor.peek().tok == TokLower("deadline") { Cursor.advance(); mailbox_limit(1)? } else { 0 }
+        Some(Mailbox { capacity, restarts, steps, deadline })
+      } else { None }
       let body = block()?
-      since(start, AProvide(name, args, body))
+      since(start, AProvide(name, args, body, mailbox))
     }
     _ => fail unexpected("an expression")
   }

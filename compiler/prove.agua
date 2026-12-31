@@ -733,7 +733,9 @@ fn apply(e: TExpr, vals: List<Val>, w: Within, p: Path) -> List<End> needs Provi
     }
     KBecome(_, _) => [gives(p, VUnit)]
     // Layers are not followed: what an operation returns could be anything. The arguments ran, and the body is the last.
-    KProvide(_, _, _) => [gives(p, vals[vals.len() - 1])]
+    KProvide(_, _, _, _) => [gives(p, vals[vals.len() - 1])]
+    KCancel(_) => [gives(p, VUnit)]
+    KSend(_, _, _) => [gives(p, VUnit), End { path: p, how: Refuses, val: anything(TyNamed("SendError", [])) }]
     KOp(service_name, op, _) => {
       let refused = match must(Proving.program().services.lookup(service_name))[op].sig.failure {
         Some(t) => [End { path: p, how: Refuses, val: anything(t) }]
@@ -977,7 +979,7 @@ fn called(name: Str, f: TFunc, vals: List<Val>, by: Map<Str, Ty>, p: Path) -> Li
 fn weight(e: TExpr) -> Int {
   let here = match e.kind {
     KLoop(_) => 1000
-    KProvide(_, _, _) => 1000
+    KProvide(_, _, _, _) => 1000
     KBecome(_, _) => 1000
     _ => 1
   }
@@ -1335,7 +1337,9 @@ fn in_code(e: TExpr, vars: List<Option<Ty>>, out: Map<Str, Bool>) -> Map<Str, Bo
   let here = match e.kind {
     KCall(name, targs, _) => for t in targs with out = typed.put(name, true) { in_type(resolve(vars, t), out) }
     KOp(name, _, _) => typed.put(name, true)
-    KProvide(name, _, _) => typed.put(name, true)
+    KProvide(name, _, _, _) => typed.put(name, true)
+    KSend(name, _, _) => typed.put(name, true)
+    KCancel(name) => typed.put(name, true)
     KLayerState(name, _) => typed.put(name, true)
     _ => typed
   }

@@ -16,6 +16,7 @@ enum Key {
   PreKey(Str, List<Ty>), // the check of its `requires`
   WhereKey(Ty), // the check of a type's `where`
   LayerOpKey(Str, Int),
+  MessageKey(Str, Int),
   HostOpKey(Str, Int), // an operation of the runtime, called as a layer's operation
   EntryKey,
   ReleaseKey,
@@ -430,6 +431,7 @@ layer X64(
     for h in homes { if h.kept { become code = x_mem(code, 137, 1, h.reg, 5, x_slot(h.slot)) } }
   }
   fn count_step(stop: Key) {
+    become calls = true
     // dec qword [r15 + ..]; jns +5; call stop. The frame is already open, as for a trap.
     become code = x_mem(code, 255, 1, 1, 15, 8 * steps_global()).push_bytes(121, 1).push_bytes(5, 1).push_bytes(232, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: stop, add: 0, width: 0 })
@@ -1110,11 +1112,12 @@ layer Arm64(
     for h in homes { if h.kept { become code = a_mem(code, false, h.reg, 29, -8 * (h.slot + 1)) } }
   }
   fn count_step(stop: Key) {
-    // ldr x16, [x28, ..]; subs x16, x16, 1; str x16, [x28, ..]; b.pl +8; b ..
+    // ldr x16, [x28, ..]; subs x16, x16, 1; str x16, [x28, ..]; b.pl +8; bl ..
+    become calls = true
     let counted = a_mem(a_word(a_mem(code, true, 16, 28, 8 * steps_global()), 4043310608), false, 16, 28, 8 * steps_global())
     become code = a_word(counted, 1409286213)
     become refs = refs.push(Ref { at: code.byte_count(), to: stop, add: 0, width: -1 })
-    become code = a_word(code, 335544320)
+    become code = a_word(code, 2483027968)
   }
   fn close_frame(words: Int) {
     let size = (words + 1) / 2 * 16

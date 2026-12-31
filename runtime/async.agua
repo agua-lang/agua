@@ -5,15 +5,15 @@ fn rt_linux_thread(stack: Int) -> Int
 
 // Each worker has its own globals, allocator and short-string scratch. No reference counts cross threads.
 fn rt_async_entry(block: Int) {
-  let _ = rt_call_at(rt_load(block + 139344), rt_load(block + 139352))
+  let _ = rt_call_at(rt_load(block + 139360), rt_load(block + 139368))
   rt_die(rt_ptr("a worker returned"))
 }
 fn rt_async_spawn(entry: Int, context: Int) -> Bool {
   let memory = rt_syscall(9, 0, 1196032, 3, 34, -1, 0)
   if memory < 0 { false } else {
     let block = memory + 1048576
-    rt_store(block + 139344, entry)
-    rt_store(block + 139352, context)
+    rt_store(block + 139360, entry)
+    rt_store(block + 139368, context)
     let ok = if rt_on("windows") {
       let h = rt_library("CreateThread", 0, 1048576, rt_worker_address("rt_async_entry"), block, 0, 0)
       if h != 0 { rt_close(h) }
@@ -71,7 +71,7 @@ fn rt_free_index(base: Int, stride: Int, i: Int) -> Int {
   if i == 64 { -1 } else if rt_load(base + i * stride) == 0 { i } else { rt_free_index(base, stride, i + 1) }
 }
 // Bell, next generation, then 64 slots of 128 bytes. First four words: ticket, service, done, owner bell.
-fn rt_async_reserve(kind: Int) -> Int {
+fn rt_async_page() -> Int {
   if rt_load(rt_global(17416)) == 0 {
     let page = rt_syscall(9, 0, 16384, 3, 34, -1, 0)
     if page < 0 { 0 } else if !rt_bell_init(page) {
@@ -79,10 +79,13 @@ fn rt_async_reserve(kind: Int) -> Int {
       0
     } else {
       rt_store(rt_global(17416), page)
-      rt_async_reserve(kind)
+      page
     }
-  } else {
-    let page = rt_load(rt_global(17416))
+  } else { rt_load(rt_global(17416)) }
+}
+fn rt_async_reserve(kind: Int) -> Int {
+  let page = rt_async_page()
+  if page == 0 { 0 } else {
     let free = rt_free_index(page + 64, 128, 0)
     let generation = rt_load(page + 16) + 64
     if free < 0 || generation <= 0 { 0 } else {
@@ -134,7 +137,11 @@ fn rt_ready(page: Int, tickets: Int, wait: Bool) -> Int {
     let slot = rt_async_find(ticket, 0)
     if slot == 0 { -1 } else if found == 0 && rt_async_done(slot) { ticket } else { found }
   }
-  if chosen == 0 && wait { rt_listen(page, before); rt_ready(page, tickets, wait) }
+  if chosen == 0 && wait {
+    let ran = if rt_on("processes") { rt_process_step(page) } else { false }
+    if !ran { rt_listen(page, before) }
+    rt_ready(page, tickets, wait)
+  }
   else if chosen > 0 { rt_keep(chosen) } else { chosen }
 }
 

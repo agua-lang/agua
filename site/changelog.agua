@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "processes", title: "Give a layer its own mailbox", date: "2026-12-31", version: "0.23.0",
+      summary: "Queue typed messages, wait for a reply or cancel a group of processes. Tests search the order in which mailboxes run.",
+      body: embed "changelog/processes.html",
+    },
+    Update {
       slug: "fractions", title: "Choose floats or exact decimals", date: "2026-12-31", version: "0.22.0",
       summary: "Use Float for measurements and math, or decimal for prices and quantities that must add up exactly.",
       body: embed "changelog/fractions.html",

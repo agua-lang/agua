@@ -9,7 +9,7 @@
 // while it runs. `cases` is what to test, if the program is one that tests.
 struct Whole {
   target: Str, live: Bool, names: Names, items: Map<Str, Item>, source: Source, layered: Map<Str, Bool>,
-  cases: Option<List<Case>>,
+  cases: Option<List<Case>>, roots: Int,
 }
 
 struct Hold { slot: Int, region: Int, service_name: Option<Str> }
@@ -191,28 +191,52 @@ fn trap_label(message: Str, at: Span) -> Int needs Gen, Machine {
 
 // ---- Slots and owners ----
 
+// A trap skips the normal exits. In a supervised build, mirror the addresses of live
+// owning slots after the frame's ordinary slots. The guard walks only those addresses.
+fn watch_slot(slot: Int) needs Gen, Machine {
+  let base = Gen.whole().roots
+  if base != 0 {
+    Machine.slot_address(7, slot)
+    Machine.store_slot(base + slot, 7)
+  }
+}
+fn forget_slot(slot: Int) needs Gen, Machine {
+  let base = Gen.whole().roots
+  if base != 0 { Machine.clear_slot(base + slot) }
+}
+fn leave_roots() needs Gen, Machine {
+  let base = Gen.whole().roots
+  if base != 0 { Machine.load_slot(7, base - 1); Machine.store_global(17418, 7) }
+}
+
 // Stores register 0 in a new slot, which then owns it.
 fn stash(t: Ty) -> Int needs Gen, Machine {
   let slot = Gen.new_slot()
   Machine.store_slot(slot, 0)
-  if is_boxed(t) { Gen.hold(slot, None) }
+  if is_boxed(t) { Gen.hold(slot, None); watch_slot(slot) }
   slot
 }
 
 // Moves the value of a slot to a register.
 fn take_slot(reg: Int, slot: Int, t: Ty) needs Gen, Machine {
   Machine.load_slot(reg, slot)
-  if is_boxed(t) && Gen.give(slot) { Machine.clear_slot(slot) }
+  if is_boxed(t) { if Gen.give(slot) { Machine.clear_slot(slot) } else { forget_slot(slot) } }
 }
 
-fn release_hold(h: Hold) needs Machine {
+fn release_hold(h: Hold, failed: Bool) needs Gen, Machine {
   match h.service_name {
     Some(name) => {
       // The slot holds the layer that was there before.
-      Machine.load_slot(0, h.slot)
-      Machine.store_service(name, 0)
+      if name == "@" {
+        Machine.number(0, if failed { 1 } else { 0 })
+        Machine.call_piece(raw("rt_process_leave"))
+      } else {
+        Machine.load_slot(0, h.slot)
+        Machine.store_service(name, 0)
+      }
     }
     None => {
+      forget_slot(h.slot)
       Machine.load_slot(0, h.slot)
       Machine.drop_owner(true)
     }
@@ -231,7 +255,7 @@ fn close_scope(count: Int, t: Ty) needs Gen, Machine {
     let keep_result = t != TyUnit
     let saved = Gen.new_slot()
     if keep_result { Machine.store_slot(saved, 0) }
-    for h in live.reverse() { release_hold(h) }
+    for h in live.reverse() { release_hold(h, false) }
     if keep_result { Machine.load_slot(0, saved) }
     Gen.set_depth(depth)
   }
@@ -257,7 +281,13 @@ fn failure_exit() -> Int needs Gen, Machine {
 
 // A test ends after a number of steps, not after some time, so that it always ends in the same way.
 fn count_step() needs Gen, Machine {
-  if Gen.whole().cases != None && !Gen.is_raw() { Machine.count_step(raw("rt_test_too_long")) }
+  if !Gen.is_raw() {
+    if Gen.whole().layered.has("@") {
+      if Gen.whole().cases != None || Gen.whole().layered.has("@deadline") { Machine.call_piece(raw("rt_process_tick")) }
+      else { Machine.count_step(raw("rt_process_yield")) }
+    }
+    else if Gen.whole().cases != None { Machine.count_step(raw("rt_test_too_long")) }
+  }
 }
 
 fn write_frame() needs Gen, Machine {
@@ -304,10 +334,11 @@ fn write_colds(i: Int) needs Gen, Machine {
         Machine.place_label(label)
         if live != [] {
           Machine.store_slot(saved, 0)
-          for h in live.reverse() { release_hold(h) }
+          for h in live.reverse() { release_hold(h, true) }
           Machine.load_slot(0, saved)
         }
         Machine.number(1, 1)
+        leave_roots()
         Machine.leave_frame()
       }
     }
@@ -332,7 +363,7 @@ struct Fresh {
 
 fn provides_layers(e: TExpr) -> Bool {
   match e.kind {
-    KProvide(_, _, _) => true
+    KProvide(_, _, _, _) => true
     _ => for c in children(e) with found = false { found || provides_layers(c) }
   }
 }
@@ -343,6 +374,21 @@ enum ReturnForm { AsValue, AsOption, AsSize, AsView }
 
 // Places in the code count from the line of `at`.
 fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) needs Machine {
+  // Size the ordinary slots first. Register-only homes cannot be visited during an unwind.
+  let roots = if at >= w.source.runtime || !w.layered.has("@restart") || !w.layered.has("@") { 0 }
+  else if w.target.ends_with("arm64") {
+    provide Arm64([], empty_bytes(), [], [], [], 0, Start, [], false, -1, false, 0, None) {
+      function_body(w, name, f, targs, at, in_layer, form) + 2
+    }
+  } else {
+    provide X64(false, false, [], empty_bytes(), [], [], [], 0, Start, [], false, -1, false, 0) {
+      function_body(w, name, f, targs, at, in_layer, form) + 2
+    }
+  }
+  let _ = function_body(Whole { ..w, roots }, name, f, targs, at, in_layer, form)
+}
+
+fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) -> Int needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
   let own = if f.post == [] && !in_layer {
@@ -356,13 +402,13 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
-    let body = if split { f.body } else { answer_early(f.body, inputs) }
+    let body = if split || !g.raw && w.layered.has("@") { f.body } else { answer_early(f.body, inputs) }
     // Only expand after a base case returned before the frame. This excludes tail loops, live code and tests.
     if body.span != f.body.span && !g.raw && !g.fallible && f.pre == [] && targs == [] && inputs.len() == 1 &&
         inputs[0].ty == TyInt && expansion_budget(f.body, name, 36) >= 0 {
       Gen.set_expansion(Some(Expansion { body: f.body, param: inputs[0].id, levels: 2 }))
     }
-    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) }, provides_layers(body))
+    Machine.open_frame(if g.raw { None } else { Some(raw("rt_overflow")) }, w.roots != 0 || provides_layers(body))
     if in_layer { Machine.store_slot(Gen.new_slot(), 0) }
     let first = if in_layer { 1 } else { 0 }
     receive(inputs, first, true)
@@ -378,10 +424,30 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
       }
       None => ()
     }
+    if in_layer {
+      for i in 0..f.sig.uses.len() {
+        let need = f.sig.uses[i]
+        Machine.load_service(0, need)
+        Gen.hold(stash(TyInt), Some(need))
+        Machine.load_slot(0, 0)
+        Machine.load_at(0, 0, -8 * (i + (if w.layered.has("@") { 2 } else { 1 })))
+        Machine.store_service(need, 0)
+      }
+    }
     // Keep the tag or view bounds beyond the parameters until cleanup finishes.
     if split { let _ = Gen.new_slot() }
     if form == AsView { let _ = Gen.new_slot() }
+    if w.roots != 0 {
+      Machine.load_global(0, 17418)
+      Machine.store_slot(w.roots - 1, 0)
+      Machine.number(0, w.roots - 2)
+      Machine.store_slot(w.roots - 2, 0)
+      for i in 0..w.roots - 2 { Machine.clear_slot(w.roots + i) }
+      Machine.slot_address(0, w.roots - 1)
+      Machine.store_global(17418, 0)
+    }
     Machine.place_label(top)
+    if w.roots != 0 { for i in 0..inputs.len() { if is_boxed(inputs[i].ty) { watch_slot(first + i) } } }
     count_step()
     let ret = known_type(f.sig.ret)
     value(body, true)
@@ -406,10 +472,15 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
       if split { Machine.load_slot(1, inputs.len()) }
       if form == AsView { Machine.load_slot(2, inputs.len() + 1) }
       if g.fallible { Machine.number(1, 0) }
+      leave_roots()
       Machine.leave_frame()
     }
     write_colds(0)
-    write_frame()
+    if w.roots == 0 { write_frame() } else {
+      if w.roots != Gen.deepest() + 2 { trap("inconsistent process frame size") }
+      Machine.close_frame(w.roots + Gen.deepest() + Gen.extra())
+    }
+    Gen.deepest()
   }
 }
 
@@ -785,6 +856,10 @@ fn write_entry(w: Whole) needs Machine {
   let sig = must(w.names.sigs.lookup("main"))
   // Main threads get 8 MiB of stack.
   Machine.enter_program(fixed_globals(w), 6291456)
+  if w.layered.has("@") {
+    Machine.number(0, if w.layered.has("@deadline") { 9223372036854775807 } else { 255 })
+    Machine.store_global(steps_global(), 0)
+  }
   if w.target.starts_with("windows-") { Machine.call_piece(raw("rt_windows_start")) }
   if w.target == "wasm" && sig.uses.contains("Process") { Machine.call_piece(raw("rt_web_start")) }
   if w.live {
@@ -812,7 +887,7 @@ fn write_entry(w: Whole) needs Machine {
   // Code that loads later may need any of them.
   for name in if w.live { host_services() } else { sig.uses } {
     if w.layered.has(name) {
-      Machine.address(0, HostOpsKey(name), 0)
+      Machine.address(0, HostOpsKey(name), if w.layered.has("@") { 8 } else { 0 })
       Machine.store_service(name, 0)
     }
   }
@@ -833,6 +908,26 @@ fn write_entry(w: Whole) needs Machine {
   }
   Machine.number(0, 0)
   Machine.call_piece(raw("rt_exit"))
+}
+
+// A mailbox owns the arguments until this adapter transfers them to the typed operation.
+fn write_message(sig: Sig, op: Int) needs Machine {
+  let n = sig.params.len()
+  Machine.open_frame(None, false)
+  Machine.store_slot(0, 0)
+  for i in 7..n {
+    Machine.load_at(1, 0, 48 + i * 16)
+    Machine.store_extra(i - 7, 1)
+  }
+  for i in 0..n { if i < 7 { Machine.load_at(i + 1, 0, 48 + i * 16) } }
+  Machine.load_at(0, 0, 8)
+  Machine.call_op(op, n + 1)
+  Machine.load_slot(2, 0)
+  Machine.store_at(2, 32, 0)
+  if sig.failure != None { Machine.store_at(2, 40, 1) }
+  Machine.number(0, 1)
+  Machine.leave_frame()
+  Machine.close_frame(1 + most(0, n - 7))
 }
 
 // An operation of the runtime takes no layer, but may want the types of its results.
@@ -956,6 +1051,7 @@ fn write_code(w: Whole, key: Key, typed: Outcome) needs Machine {
       match key {
         WhereKey(t) => write_where(w, t)
         HostOpKey(name, op) => write_host(w, name, op)
+        MessageKey(name, op) => write_message(must(w.names.services.lookup(name))[op].sig, op)
         EntryKey => if w.cases == None { write_entry(w) } else { write_tests_entry(w) }
         ReleaseKey => Machine.release_routine(raw("rt_free"))
         _ => trap("this piece needs its item")
@@ -1008,7 +1104,9 @@ fn data_piece(w: Whole, key: Key) -> Piece {
       for i in 0..ops.len() with out = no_data() { pointer(out, LayerOpKey(name, i), 0) }
     }
     HostOpsKey(name) => {
-      let start = pointer(no_data(), HostOpsKey(name), 8)
+      // A host binding is an ordinary provider, with no mailbox.
+      let prefix = if w.layered.has("@") { word(no_data(), 0) } else { no_data() }
+      let start = pointer(prefix, HostOpsKey(name), prefix.bytes.byte_count() + 8)
       for i in 0..must(w.names.services.lookup(name)).len() with out = start { pointer(out, HostOpKey(name, i), 0) }
     }
     PathsKey => {
@@ -1046,6 +1144,7 @@ fn is_code(key: Key) -> Bool {
     WhereKey(_) => true
     LayerOpKey(_, _) => true
     HostOpKey(_, _) => true
+    MessageKey(_, _) => true
     EntryKey => true
     ReleaseKey => true
     CaseKey(_, _) => true
@@ -1092,7 +1191,7 @@ fn link(all: List<Placed>, targets: Bytes, target: Str, networking: Bool) -> Byt
   }
 }
 fn processor_of(target: Str) -> Int { if target.ends_with("arm64") { 183 } else { 62 } }
-fn globals_size() -> Int { 139344 }
+fn globals_size() -> Int { 139360 }
 
 // Constants first, since only they need to be aligned.
 fn places_from(all: List<Placed>, start: Int) -> List<Int> {

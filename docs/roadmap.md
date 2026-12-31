@@ -101,9 +101,9 @@ function shows its effect in under 10 ms, in a program the size of the compiler.
 
 ## 3. Processes, from Erlang
 
-A process is a layer with a mailbox: it owns its state and handles one message at a time. That gives reloading a safe
-moment, between two messages. [Processes](processes.md) describes the model, why it is safe, and how `agua test` searches
-for races.
+[Processes](processes.md) share one native async owner. Each layer handles one message at a time, and `agua test`
+searches the order in which runnable mailboxes get a turn. Still to build: reload between messages, keyed addresses
+for many instances of a service, WebAssembly support and scheduling across cores.
 
 ## 4. Caching and parallel builds, after Bazel
 

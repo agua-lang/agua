@@ -110,8 +110,9 @@ for line in lines { Console.print(line) }
 let sum = for n in 1..11 with sum = 0 { sum + n }   // 55; the end is not included
 ```
 
-`parallel for` returns the list of what its passes return, in order. Native programs spread long loops over the cores;
-the result is the same either way. A pass sees only values from outside the loop: it cannot use services from outside,
+`parallel for` returns the list of what its passes return, in order. Native programs can spread long loops over the
+cores outside a [process scope](processes.md). Inside one, the owner runs every pass so that step counts repeat.
+A pass sees only values from outside the loop: it cannot use services from outside,
 `fail` or `become`. If several passes have a mistake, the first one in order is reported.
 
 ```rust
@@ -259,6 +260,16 @@ test "greets" {
   }
 }
 ```
+
+## Processes
+
+`provide process Recorder([]) capacity 32 { ... }` gives a layer a bounded mailbox. Only its handlers can access
+its fields. An ordinary call waits for earlier messages and its own reply. `send Console.print("hello")?` queues
+an operation with no result or declared failure. It fails with `MailboxFull` or `MailboxClosed` (`SendError`).
+
+The block drains accepted work on normal exit. `cancel Console` discards pending work and closes nested processes.
+A trap escapes by default. [Processes](processes.md) describes layer dependencies, optional restart and step limits,
+call deadlines and schedule search. Process layers require a native build without live reload.
 
 ## Modules
 

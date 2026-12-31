@@ -1,0 +1,266 @@
+// The async owner is the only writer. The page's word at 32 points to the innermost
+// process. Its layer and all its messages die before the providing frame returns.
+// Process: outer, layer, capacity, count, first, last, restarts, steps, state flags,
+// current message, saved stack, restart guard, scheduler cursor, call deadline, initial fields.
+fn rt_process_top() -> Int {
+  let page = rt_load(rt_global(17416))
+  if page == 0 { 0 } else { rt_load(page + 32) }
+}
+fn rt_process_enter(instance: Int, capacity: Int, restarts: Int, steps: Int, flags: Int, deadline: Int) {
+  let page = rt_async_page()
+  if page == 0 { rt_die(rt_ptr("cannot start the async owner")) }
+  let outer = rt_load(page + 32)
+  if outer != 0 && rt_load(outer + 72) != 0 { rt_trap(rt_ptr("cannot start a process in a handler"), 0) }
+  if outer == 0 {
+    // After the network worker lanes. Header word 40 is the handle inheritance lock.
+    rt_store(page + 14336, 0)
+    rt_store(page + 14344, 0)
+    // The fast path counts down a quantum. Tests and timed calls count up on the page.
+    if rt_load(rt_global(127)) == 0 && rt_load(rt_global(126)) <= 255 { rt_store(rt_global(126), 255) }
+  }
+  let p = rt_alloc(112 + 8 * rt_size(flags))
+  rt_store(p, outer)
+  rt_store(p + 8, instance)
+  rt_store(p + 16, if outer != 0 && rt_load(outer + 16) == 0 { 0 } else { capacity })
+  rt_store(p + 24, 0)
+  rt_store(p + 32, 0)
+  rt_store(p + 40, 0)
+  rt_store(p + 48, restarts)
+  rt_store(p + 56, steps)
+  rt_store(p + 64, flags)
+  rt_store(p + 72, 0)
+  rt_store(p + 88, 0)
+  rt_store(p + 96, p)
+  rt_store(p + 104, deadline)
+  if restarts > 0 {
+    for i in 0..rt_size(flags) {
+      let v = rt_load(instance + 16 + i * 8)
+      rt_store(p + 112 + i * 8, if rt_load_byte(rt_at(flags) + i) == 49 { rt_keep(v) } else { v })
+    }
+  }
+  rt_store(instance - 8, p)
+  rt_store(page + 32, p)
+}
+
+// Message: next, layer, typed adapter, argument count, result, failure flag,
+// then (value, boxed) pairs. Dropping an undelivered message releases its inputs.
+fn rt_message(instance: Int, invoke: Int, n: Int) -> Int {
+  let m = rt_alloc(48 + n * 16)
+  rt_store(m, 0)
+  rt_store(m + 8, instance)
+  rt_store(m + 16, invoke)
+  rt_store(m + 24, n)
+  rt_store(m + 40, 0)
+  m
+}
+fn rt_message_drop(m: Int) {
+  for i in 0..rt_load(m + 24) {
+    if rt_load(m + 56 + i * 16) != 0 { rt_rel(rt_load(m + 48 + i * 16)) }
+  }
+  rt_give_back(m, 48 + rt_load(m + 24) * 16)
+}
+// The owner fills the reserved packet before its next scheduling point.
+fn rt_process_reserve(p: Int, invoke: Int, n: Int) -> Int {
+  let m = rt_message(rt_load(p + 8), invoke, n)
+  if rt_load(p + 24) == 0 { rt_store(p + 32, m) } else { rt_store(rt_load(p + 40), m) }
+  rt_store(p + 40, m)
+  rt_store(p + 24, rt_load(p + 24) + 1)
+  m
+}
+fn rt_process_pop(p: Int) -> Int {
+  let m = rt_load(p + 32)
+  rt_store(p + 32, rt_load(m))
+  rt_store(p + 24, rt_load(p + 24) - 1)
+  m
+}
+fn rt_process_close(p: Int) {
+  rt_store(p + 16, 0)
+  for _ in 0..rt_load(p + 24) { rt_message_drop(rt_process_pop(p)) }
+}
+fn rt_process_cancel_to(p: Int, instance: Int) {
+  if p != 0 {
+    rt_process_close(p)
+    if rt_load(p + 8) != instance { rt_process_cancel_to(rt_load(p), instance) }
+  }
+}
+fn rt_process_cancel(instance: Int) { rt_process_cancel_to(rt_process_top(), instance) }
+
+fn rt_process_yield() {
+  let top = rt_process_top()
+  if top != 0 && rt_load(top + 72) != 0 { rt_trap(rt_ptr("process handler exceeded its step limit"), 0) }
+  rt_store(rt_global(126), 255)
+  if top != 0 && rt_load(rt_global(125)) == 0 { let _ = rt_process_step(rt_load(rt_global(17416))) }
+}
+// In tests the step counter limits the entire search attempt, independently of the quantum.
+fn rt_process_tick() {
+  let left = rt_load(rt_global(126)) - 1
+  rt_store(rt_global(126), left)
+  let page = rt_load(rt_global(17416))
+  let top = if page == 0 { 0 } else { rt_load(page + 32) }
+  // The nearest deadline covers all handlers on the path to a reply, including
+  // those already queued. Expiry belongs to the caller, never a restart guard.
+  if top != 0 && rt_load(page + 56) != 0 {
+    if rt_load(page + 48) == rt_load(page + 56) {
+      rt_store(top + 88, 0)
+      rt_trap(rt_ptr("process call exceeded its deadline"), 0)
+    }
+    rt_store(page + 48, rt_load(page + 48) + 1)
+  }
+  if left < 0 {
+    if top == 0 || rt_load(top + 72) == 0 { rt_test_too_long() }
+    rt_trap(rt_ptr("process handler exceeded its step limit"), 0)
+  }
+  if top != 0 && rt_load(top + 72) == 0 && rt_load(rt_global(125)) == 0 {
+    let ticks = bit_and(rt_load(page + 14336) + 1, 255)
+    rt_store(page + 14336, ticks)
+    if ticks == 0 { let _ = rt_process_step(page) }
+  }
+}
+fn rt_process_trap(message: Int, at: Int) {
+  let top = rt_process_top()
+  if top != 0 && rt_load(top + 88) != 0 && rt_load(rt_global(125)) == 0 {
+    rt_rel(message)
+    rt_rel(at)
+    rt_process_unwind(rt_load(rt_global(17418)))
+    rt_process_discard_passes(rt_load(rt_global(17416)) + 14344)
+    rt_give_up(rt_load(top + 88))
+  }
+}
+// Only the prefix before the interrupted pass owns results.
+fn rt_process_discard_passes(head: Int) {
+  let w = rt_load(head)
+  if w != 0 {
+    rt_store(rt_load(w + 8) + 16, rt_load(w + 24))
+    rt_rel(rt_passes(w))
+    rt_process_discard_passes(head)
+  }
+}
+// The compiler links these frames only in programs with restart budgets. Read
+// the slots before restoring the stack: a move or a `become` can change their values.
+fn rt_process_unwind(frame: Int) {
+  if frame != 0 {
+    for i in 0..rt_load(frame + 8) {
+      let slot = rt_load(frame - 8 - i * 8)
+      if slot != 0 && rt_load(slot) != 0 { rt_rel(rt_load(slot)) }
+    }
+    rt_process_unwind(rt_load(frame))
+  }
+}
+fn rt_process_invoke() -> Int {
+  let m = rt_load(rt_process_top() + 72)
+  rt_call_at(rt_load(m + 16), m)
+}
+fn rt_process_restart(p: Int) {
+  let flags = rt_load(p + 64)
+  let instance = rt_load(p + 8)
+  rt_store(p + 48, rt_load(p + 48) - 1)
+  for i in 0..rt_size(flags) {
+    let field = instance + 16 + i * 8
+    let v = rt_load(p + 112 + i * 8)
+    if rt_load_byte(rt_at(flags) + i) == 49 {
+      if rt_load(field) != 0 { rt_rel(rt_load(field)) }
+      let _ = rt_keep(v)
+      if rt_load(p + 48) == 0 { rt_rel(v) }
+    }
+    rt_store(field, v)
+  }
+}
+fn rt_process_run(p: Int, m: Int, queued: Bool) {
+  let top = rt_process_top()
+  let caller = rt_load(top + 72)
+  let guard = rt_load(top + 88)
+  rt_store(top + 88, 0)
+  let before = rt_load(rt_global(126))
+  rt_store(rt_global(126), rt_load(p + 56))
+  rt_store(top + 72, m)
+  if queued && rt_load(p + 48) > 0 {
+    // A failed handler can leave nested ordinary providers on the abandoned stack.
+    let saved = rt_alloc(7168)
+    rt_copy(saved, rt_global(128), 7168)
+    let limit = rt_load(rt_global(0))
+    let roots = rt_load(rt_global(17418))
+    rt_store(rt_global(17418), 0)
+    rt_store(top + 88, p + 80)
+    let ok = rt_call_guarded(rt_worker_address("rt_process_invoke"), p + 80)
+    rt_store(rt_global(17418), roots)
+    rt_store(top + 88, 0)
+    if ok == 0 {
+      rt_store(rt_global(0), limit)
+      rt_copy(rt_global(128), saved, 7168)
+      rt_process_restart(p)
+    }
+    rt_give_back(saved, 7168)
+  } else { let _ = rt_call_at(rt_load(m + 16), m) }
+  rt_store(top + 72, caller)
+  rt_store(top + 88, guard)
+  rt_store(rt_global(126), before)
+  if queued { rt_give_back(m, 48 + rt_load(m + 24) * 16) }
+}
+fn rt_process_next(p: Int, top: Int, first: Int) -> Bool {
+  let next = if rt_load(p) == 0 { top } else { rt_load(p) }
+  if rt_load(p + 24) > 0 {
+    rt_store(top + 96, next)
+    rt_process_run(p, rt_process_pop(p), true)
+    true
+  } else if next == first { false } else { rt_process_next(next, top, first) }
+}
+fn rt_process_step(page: Int) -> Bool {
+  let top = rt_load(page + 32)
+  if top == 0 || rt_load(top + 72) != 0 { false } else {
+    let first = rt_load(top + 96)
+    let start = if rt_load(rt_global(127)) != 0 && rt_load(top) != 0 {
+      rt_process_pick(top, first, 0)
+    } else { first }
+    rt_process_next(start, top, start)
+  }
+}
+// Reservoir sampling records only real choices on the test runner's shrinkable tape.
+fn rt_process_pick(p: Int, selected: Int, n: Int) -> Int {
+  if p == 0 { selected } else if rt_load(p + 24) == 0 { rt_process_pick(rt_load(p), selected, n) } else {
+    let choice = if n == 0 || rt_draw(n + 1) == 0 { p } else { selected }
+    rt_process_pick(rt_load(p), choice, n + 1)
+  }
+}
+fn rt_process_drain(p: Int) {
+  if rt_load(p + 24) != 0 {
+    let _ = rt_process_step(rt_load(rt_global(17416)))
+    rt_process_drain(p)
+  }
+}
+fn rt_process_call(m: Int) -> Int fails Int {
+  let p = rt_load(rt_load(m + 8) - 8)
+  if p == 0 { let _ = rt_call_at(rt_load(m + 16), m) } else {
+    if rt_load(p + 16) == 0 { rt_message_drop(m); rt_trap(rt_ptr("called a cancelled process"), 0) }
+    let page = rt_load(rt_global(17416))
+    let outer = rt_load(page + 56)
+    let deadline = rt_load(p + 104)
+    if deadline != 0 {
+      if outer == 0 { rt_store(page + 48, 0) }
+      let end = rt_load(page + 48) + deadline
+      if outer == 0 || end < outer { rt_store(page + 56, end) }
+    }
+    // Reserve the caller's place now. Scheduling an unrelated relay here could
+    // let a later call from the relay overtake this one.
+    for _ in 0..rt_load(p + 24) { rt_process_run(p, rt_process_pop(p), true) }
+    rt_process_run(p, m, false)
+    rt_store(page + 56, outer)
+  }
+  let result = rt_load(m + 32)
+  let failed = rt_load(m + 40)
+  rt_give_back(m, 48 + rt_load(m + 24) * 16)
+  if failed != 0 { fail result }
+  result
+}
+fn rt_process_leave(failed: Int) {
+  let p = rt_process_top()
+  if failed == 0 { rt_process_drain(p) } else { rt_process_close(p) }
+  let flags = rt_load(p + 64)
+  if rt_load(p + 48) > 0 {
+    for i in 0..rt_size(flags) { if rt_load_byte(rt_at(flags) + i) == 49 { rt_rel(rt_load(p + 112 + i * 8)) } }
+  }
+  rt_store(rt_load(rt_global(17416)) + 32, rt_load(p))
+  rt_give_back(p, 112 + 8 * rt_size(flags))
+}
+fn rt_process_abandon() {
+  if rt_process_top() != 0 { rt_process_leave(1); rt_process_abandon() }
+}

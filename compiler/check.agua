@@ -1,7 +1,7 @@
 // Resolves names, infers types and checks effects. The result is a typed tree with no names left to look up.
 
 struct VariantRef { owner: Str, tag: Int }
-struct LayerHead { implements: Str, state: List<TypedName> }
+struct LayerHead { implements: Str, state: List<TypedName>, uses: List<Str> }
 
 // Every name a body can refer to.
 struct Names {
@@ -23,7 +23,7 @@ struct Names {
 
 enum Slot { VarSlot(Int), StateSlot(Int) }
 struct Local { name: Str, slot: Slot, ty: Ty }
-struct Provided { service_name: Str, by: Str }
+struct Provided { service_name: Str, by: Str, isolated: Bool }
 
 // Where in the program the checker is, and what is allowed there.
 struct Spot {
@@ -315,7 +315,7 @@ fn check_module_item(item: Item, names: Names) fails Diag {
     LayerItem(n, _, _, _) => {
       let head = must(names.layers.lookup(n.name))
       if n.open {
-        check_open(names, n.name, n.span, "service", [head.implements])?
+        check_open(names, n.name, n.span, "service", [head.implements] ++ head.uses)?
         for t in types_of(head.state) { check_open(names, n.name, n.span, "type", type_names(t, []))? }
       }
     }
@@ -449,13 +449,20 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
       Names { ..names, sigs: names.sigs.put(f.name, sig) }
     }
     LayerItem(n, state, named, _) => {
-      let implements = meant(names, "service", named, n.span)?
+      let implements = meant(names, "service", named.service_name, n.span)?
       if !names.services.has(implements) {
         fail oops("unknown_name", n.span, "there is no service `${implements}`")
       }
       let typed = typed_names(names, state, [], n.span)?
       if names.layers.has(n.name) { fail oops("duplicate_name", n.span, "the layer `${n.name}` already exists") }
-      Names { ..names, layers: names.layers.put(n.name, LayerHead { implements, state: typed }) }
+      let uses = for need in named.uses with out = [] {
+        let name = meant(names, "service", need.name, need.span)?
+        if !names.services.has(name) { fail oops("unknown_name", need.span, "there is no service `${name}`") }
+        if name == implements { fail oops("invalid_layer", need.span, "a process cannot call its own service `${name}`") }
+        if out.contains(name) { fail oops("duplicate_name", need.span, "`${name}` appears twice") }
+        out.push(name)
+      }
+      Names { ..names, layers: names.layers.put(n.name, LayerHead { implements, state: typed, uses }) }
     }
     _ => names
   }
@@ -619,15 +626,15 @@ fn check_layer(n: Named, ops: List<Func>) -> Outcome needs Checking fails Diag {
       fail oops("type_mismatch", f.span, "this does not match how `${head.implements}` declares `${want.name}`")
     }
     if f.uses != [] || f.pre != [] || f.post != [] {
-      fail oops("invalid_layer", f.span, "a layer's operations cannot have `needs` or contracts yet")
+      fail oops("invalid_layer", f.span, "declare `needs` on the layer; its operations cannot have contracts")
     }
-    Checking.begin(Spot { ..nowhere(), failure: sig.failure, in_layer: true })
+    Checking.begin(Spot { ..nowhere(), uses: head.uses, failure: sig.failure, in_layer: true })
     Checking.set_locals(for i in 0..head.state.len() with all = [] {
       all.push(Local { name: head.state[i].name, slot: StateSlot(i), ty: head.state[i].ty })
     })
-    out.push(check_function(f, sig)?)
+    out.push(check_function(f, Sig { ..sig, uses: head.uses })?)
   }
-  TypedLayer(n.name, Layer { implements: head.implements, state: head.state, ops: typed })
+  TypedLayer(n.name, Layer { implements: head.implements, state: head.state, uses: head.uses, ops: typed })
 }
 
 fn check_function(f: Func, sig: Sig) -> TFunc needs Checking fails Diag {
@@ -761,6 +768,7 @@ fn failure_of(e: TExpr) -> Option<Ty> needs Checking {
       }
     }
     KOp(name, op, _) => must(Checking.names().services.lookup(name))[op].sig.failure
+    KSend(_, _, _) => Some(TyNamed("SendError", []))
     _ => None
   }
 }
@@ -818,7 +826,7 @@ fn use_service(name: Str, at: Span) needs Checking fails Diag {
       let help = "wrap this in `provide SomeLayer { .. }`, with a layer for `${name}`"
       fail oops_help("missing_provider", at, "this test uses `${name}`, but nothing provides it", help)
     } else if here.in_layer {
-      fail oops("invalid_layer", at, "a layer cannot use another service, such as `${name}`, yet")
+      fail oops("invalid_layer", at, "declare `needs ${name}` on the layer to call an older process")
     } else {
       let help = "add `needs ${name}` to the signature, or `provide` a layer for it here"
       fail oops_help("missing_need", at, "this uses `${name}`, which the function does not declare", help)
@@ -936,7 +944,28 @@ fn infer_any(e: Expr) -> TExpr needs Checking fails Diag {
       typed(at, TyUnit, KLet(bind(name, v.ty), v))
     }
     ALoop(l) => infer_loop(at, l)?
-    AProvide(name, args, body) => infer_provide(at, name, args, body)?
+    AProvide(name, args, body, mailbox) => infer_provide(at, name, args, body, mailbox)?
+    ASend(short, op, args) => {
+      let call = infer_op(at, short, op, args)?
+      if call.ty != TyUnit || failure_of(call) != None {
+        fail oops("invalid_send", at, "`send` needs an operation with no result and no `fails`; call `${short}.${op}` directly")
+      }
+      match call.kind {
+        KOp(name, i, values) => {
+          let ordinary = for p in Checking.provided() with seen = false { if p.service_name == name { !p.isolated } else { seen } }
+          if ordinary { fail oops("invalid_send", at, "provide `${name}` as a process before sending messages") }
+          typed(at, TyUnit, KSend(name, i, values))
+        }
+        _ => trap("expected an operation")
+      }
+    }
+    ACancel(short) => {
+      if Checking.here().is_apart { fail oops("impure_parallel", at, "a parallel pass cannot cancel a process") }
+      let name = meant(Checking.names(), "service", short, at)?
+      let owns = for p in Checking.provided() with owns = false { if p.service_name == name { p.isolated } else { owns } }
+      if !owns { fail oops("invalid_cancel", at, "only the block providing `${name}` as a process can cancel it") }
+      typed(at, TyUnit, KCancel(name))
+    }
     AnAssert(cond) => typed(at, TyUnit, KAssert(expect(cond, TyBool)?))
     ABecome(field, value) => {
       if Checking.here().is_apart { fail oops("impure_parallel", at, "a pass of a `parallel for` cannot change `${field}`") }
@@ -1092,7 +1121,7 @@ fn infer_op(at: Span, short: Str, op: Str, args: List<Expr>) -> TExpr needs Chec
 
 fn infer_layer_state(at: Span, short: Str, field: Str) -> TExpr needs Checking fails Diag {
   let name = meant(Checking.names(), "layer", short, at)?
-  let near = for p in Checking.provided() with found = false { found || p.by == name }
+  let near = for p in Checking.provided() with found = false { if p.by == name { !p.isolated } else { found } }
   if !near {
     let help = "read `${name}.${field}` directly inside `provide ${name} { .. }`"
     fail oops_help("unknown_name", at, "nothing provides `${name}` here", help)
@@ -1213,7 +1242,7 @@ fn infer_loop(at: Span, l: Loop) -> TExpr needs Checking fails Diag {
   } }
 }
 
-fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr) -> TExpr needs Checking fails Diag {
+fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr, mailbox: Option<Mailbox>) -> TExpr needs Checking fails Diag {
   let name = meant(Checking.names(), "layer", short, at)?
   if home_of(name) == "net" ++ "::" && (!Checking.here().is_main || Checking.here().is_apart) {
     fail oops("missing_need", at, "only `main` can provide `${name}`; declare the service in `needs` instead")
@@ -1224,10 +1253,19 @@ fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr) -> TExpr ne
       if Checking.here().is_contract { fail oops("impure_contract", at, "a contract cannot provide services") }
       let values = check_args("`${name}`", args, types_of(head.state), at)?
       let outer = Checking.provided()
-      Checking.set_provided(outer.push(Provided { service_name: head.implements, by: name }))
+      if mailbox != None && (Checking.here().is_apart || Checking.here().in_layer) {
+        fail oops("invalid_layer", at, "start a process outside a handler or parallel loop")
+      }
+      for need in head.uses {
+        let older = for p in outer with ok = false { if p.service_name == need { p.isolated } else { ok } }
+        if mailbox == None || !older {
+          fail oops("invalid_layer", at, "provide `${name}` as a process inside an older process providing `${need}`")
+        }
+      }
+      Checking.set_provided(outer.push(Provided { service_name: head.implements, by: name, isolated: mailbox != None }))
       let inside = infer(body)?
       Checking.set_provided(outer)
-      typed(at, inside.ty, KProvide(name, values, inside))
+      typed(at, inside.ty, KProvide(name, values, inside, mailbox))
     }
   }
 }

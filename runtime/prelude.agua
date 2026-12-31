@@ -30,6 +30,7 @@ service Files {
   fn remove(path: Str) fails FileError
 }
 
+enum SendError { MailboxFull, MailboxClosed }
 struct Ticket { id: Int }
 enum AsyncError { QueueFull, InvalidTicket, Cancelled, TooLate, InvalidRequest, StreamBusy, WorkerUnavailable, FileFailure(FileError) }
 service Async {

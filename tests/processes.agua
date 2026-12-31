@@ -1,0 +1,169 @@
+service Audit {
+  fn record(text: Str)
+  fn entries() -> List<Str>
+  fn first() -> Str fails Str
+  fn crash()
+  fn spin()
+  fn batch(n: Int)
+}
+
+fn spin_forever(n: Int) { if n > 0 { spin_forever(n) } }
+
+layer Log(lines: List<Str>) for Audit {
+  fn record(text: Str) { become lines = lines.push(text) }
+  fn entries() -> List<Str> { lines }
+  fn first() -> Str fails Str { if lines.len() == 0 { fail "empty" }; lines[0] }
+  fn crash() { let saved = lines.push("discarded"); become lines = []; trap("bad message: ${saved}") }
+  fn spin() { spin_forever(1) }
+  fn batch(n: Int) { become lines = parallel for i in 0..n { "item ${i}" } }
+}
+
+fn post(text: Str) needs Audit fails SendError { send Audit.record(text)? }
+fn accepted(text: Str) -> Bool needs Audit fails SendError { send Audit.record(text)?; true }
+
+service Forward { fn write(text: Str) fn count() -> Int }
+layer Relay for Forward needs Audit {
+  fn write(text: Str) { Audit.record(text) }
+  fn count() -> Int { Audit.entries().len() }
+}
+
+// Blood channel_tests.blood (6455fa3): bounded FIFO, owned payloads and close.
+// Rust std 1.101.0 mpsc_sync.rs: pending data survives close, disconnected sends fail.
+test "accepted messages drain into the captured process" (text: Str) {
+  provide process Log([]) capacity 1 {
+    provide process Relay capacity 2 {
+      post("first")?
+      send Forward.write(text)?
+      provide process Log(["shadow"]) capacity 1 {
+        assert Forward.count() == 2
+        assert Audit.entries() == ["shadow"]
+      }
+      send Forward.write("last")?
+    }
+    assert Audit.entries() == ["first", text, "last"]
+  }
+}
+
+// Blood tasks_det_tests.blood: vary the schedule while keeping each sender FIFO.
+test "two senders keep their own order" (text: Str) {
+  provide process Log([]) capacity 1 {
+    provide process Relay capacity 2 {
+      send Forward.write("a" ++ text)?
+      send Forward.write("b")?
+      provide process Relay capacity 1 { send Forward.write("c")? }
+    }
+    let seen = Audit.entries()
+    let a = "a" ++ text
+    assert seen == [a, "b", "c"] || seen == [a, "c", "b"] || seen == ["c", a, "b"]
+  }
+}
+
+// Tokio sync_mpsc.rs: reuse capacity, abort pending messages and refuse new ones.
+test "a busy owner yields to a full mailbox" (text: Str) {
+  provide process Log([]) capacity 1 {
+    post(text)?
+    let delivered = for i in 0..300 with done = false {
+      done || (accepted("second") catch { MailboxFull => false, MailboxClosed => trap("closed") })
+    }
+    assert delivered
+    assert Audit.entries() == [text, "second"]
+    send Audit.crash()?
+    cancel Audit
+    cancel Audit
+    send Audit.record(text) catch { MailboxClosed => (), MailboxFull => trap("full after cancellation") }
+  }
+}
+
+// Tokio 1.55.1 task_join_set.rs: abort_all and test_abort_on_drop.
+fn cancelled() fails SendError {
+  provide process Log([]) capacity 1 {
+    send Audit.crash()?
+    fail MailboxClosed
+  }
+}
+
+// A pipe with no writer keeps the file worker busy until the owner releases it.
+fn stalled() needs Async, FileSystem, Process, Files fails AsyncError {
+  let root = Process.temp_dir()
+  let path = "${root}/pipe"
+  assert Process.run(["mkfifo", path]) == 0
+  let first = FileSystem.start(OpenReader(path))?
+  provide process Log([]) capacity 2 restarts 1 steps 50 {
+    send Audit.spin() catch { _ => trap("spin refused") }
+    send Audit.record("alive") catch { _ => trap("record refused") }
+    assert Audit.entries() == ["alive"]
+    assert Async.ready([first], false)? == None
+  }
+  Files.write(path, "x") catch { e => fail FileFailure(e) }
+  assert Async.ready([first], true)? == Some(first)
+  let handle = match FileSystem.collect(first)? { Some(FileOpened(h)) => h, _ => trap("open failed") }
+  let close = FileSystem.start(CloseFile(handle))?
+  assert Async.ready([close], true)? == Some(close)
+  let _ = FileSystem.collect(close)?
+  for item in [path, root] { Files.remove(item) catch { e => fail FileFailure(e) } }
+}
+
+fn main() needs Console, Async, FileSystem, Process, Files fails SendError {
+  if !Process.platform().starts_with("windows-") { stalled() catch { _ => trap("file worker failed") } }
+  cancelled() catch { MailboxClosed => (), e => fail e }
+  // An entry and three passes fit exactly. A fourth pass discards the partial list.
+  provide process Log(["initial"]) capacity 1 restarts 1 steps 4 {
+    send Audit.batch(3)?
+    assert Audit.entries() == ["item 0", "item 1", "item 2"]
+    send Audit.batch(4)?
+    assert Audit.entries() == ["initial"]
+  }
+  provide process Log([]) capacity 1 {
+    assert (accepted("first") catch { MailboxClosed => false, _ => false })
+    assert !(accepted("second") catch { MailboxClosed => trap("closed early"), _ => false })
+    // Evaluating the argument drains the queue before admission is checked.
+    send Audit.record(Audit.entries()[0] ++ " again")?
+    provide Log([]) {
+      assert !(accepted("ordinary") catch { MailboxClosed => false, e => fail e })
+      assert Audit.entries() == []
+    }
+    assert Audit.entries() == ["first", "first again"]
+  }
+  // The queued record and the call each take exactly one step.
+  provide process Log([]) capacity 1 deadline 2 {
+    send Audit.record("before call")?
+    assert Audit.entries() == ["before call"]
+    assert Audit.entries() == ["before call"]
+  }
+  provide process Log([]) capacity 1 {
+    provide process Relay capacity 1 {
+      send Forward.write("captured")?
+      provide process Log(["shadow"]) capacity 1 {
+        assert Forward.count() == 1
+        assert Audit.entries() == ["shadow"]
+      }
+      send Forward.write("on exit")?
+    }
+    assert Audit.entries() == ["captured", "on exit"]
+    provide process Relay capacity 1 {
+      send Forward.write("never delivered")?
+      cancel Audit
+      send Forward.write("late") catch { MailboxClosed => (), e => fail e }
+    }
+  }
+  // OTP supervisor_SUITE.erl: one_for_one, without replaying the failed request.
+  provide process Log([]) capacity 3 restarts 2 steps 100 {
+    assert (Audit.first() catch { s => s }) == "empty"
+    post("10")?
+    post("20")?
+    post("30")?
+    assert !(accepted("40") catch { MailboxFull => false, MailboxClosed => trap("closed early") })
+    assert Audit.entries() == ["10", "20", "30"]
+    assert (Audit.first() catch { _ => "bad" }) == "10"
+    send Audit.crash()?
+    post("after restart")?
+    assert Audit.entries() == ["after restart"]
+    send Audit.spin()?
+    post("after timeout")?
+    assert Audit.entries() == ["after timeout"]
+    send Audit.crash()?
+    cancel Audit
+    assert !(accepted("late") catch { MailboxClosed => false, MailboxFull => trap("still open") })
+  }
+  Console.print("processes ok")
+}

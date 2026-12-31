@@ -14,7 +14,8 @@
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
-// 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking, 17416 async completions, 17417 Windows randomness.
+// 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking, 17416 async completions,
+// 17417 Windows randomness, 17418 process unwind roots. Worker entry and context follow globals_size().
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -731,6 +732,7 @@ fn rt_die(message: Int) {
 }
 
 fn rt_stop(message: Int, at: Int) {
+  if rt_on("processes") { rt_process_trap(message, at) } else { () }
   rt_flush()
   let start = rt_say(rt_ptr("trap: "), message)
   rt_complain(rt_say(rt_say(rt_say(start, rt_ptr("\n  at ")), at), rt_ptr("\n")))
@@ -2282,6 +2284,18 @@ fn rt_parallel(n: Int, t: Int) -> Int {
   rt_store(w + 40, rt_now())
   // A copy does not split its own loops.
   rt_store(w + 48, rt_load(rt_global(125)))
+  if rt_on("processes") {
+    // Splitting would hide steps from the owner and make yields depend on CPU count.
+    let top = rt_process_top()
+    if top != 0 {
+      rt_store(w + 48, 3)
+      if rt_load(top + 88) != 0 {
+        let head = rt_load(rt_global(17416)) + 14344
+        rt_store(w + 56, rt_load(head))
+        rt_store(head, w)
+      }
+    }
+  } else { () }
   w
 }
 
@@ -2324,6 +2338,10 @@ fn rt_end_pass(w: Int, x: Int) {
 
 fn rt_passes(w: Int) -> Int {
   let out = rt_load(w + 8)
+  if rt_on("processes") {
+    let page = rt_load(rt_global(17416))
+    if page != 0 && rt_load(page + 14344) == w { rt_store(page + 14344, rt_load(w + 56)) }
+  } else { () }
   rt_give_back(rt_load(w + 16), rt_load(w) + 8)
   rt_give_back(w, 80)
   out
@@ -2718,8 +2736,8 @@ fn rt_live_next_edit(seen: Int) -> Int {
 // numbers and texts in the input, 80.. the inputs. Using those again makes lookups hit and duplicates appear.
 
 fn rt_run_tests(tests: Int, attempt: Int) -> Int {
-  let s = rt_alloc(1152)
-  for i in 0..144 { rt_store(s + i * 8, 0) }
+  let s = rt_alloc(1160)
+  for i in 0..145 { rt_store(s + i * 8, 0) }
   rt_store(rt_global(127), s)
   rt_store(s + 16, rt_ptr(""))
   rt_store(s + 24, rt_ptr(""))
@@ -2817,6 +2835,16 @@ fn rt_report(c: Int) {
     host_Console_print(rt_say(shown, rt_ptr(")")))
     rt_say_reason(rt_load(s + 16), rt_load(s + 24))
   }
+  if rt_on("processes") {
+    let tape = rt_tape()
+    let start = rt_load(s + 1152)
+    if start < rt_load(tape + 8) {
+      let choices = for i in start..rt_load(tape + 8) with b = rt_ptr("  schedule draws: ") {
+        rt_show_int(rt_comma(b, i - start), rt_load(tape + 24 + 8 * i))
+      }
+      host_Console_print(choices)
+    }
+  } else { () }
 }
 
 // Runs a case on the input that a tape describes: 0 when it passed, 1 when it failed and 2 when there was nothing to check.
@@ -2833,6 +2861,10 @@ fn rt_try(c: Int, tape: Int) -> Int {
   rt_store(s + 88, 0)
   rt_store(s + 96, tape)
   rt_store(tape + 8, 0)
+  if rt_on("processes") {
+    let page = rt_load(rt_global(17416))
+    if page != 0 { rt_store(page + 56, 0) }
+  } else { () }
   rt_store(rt_global(126), rt_most_steps(c))
   let out = rt_call_guarded(rt_load(s + 120), s)
   if out == 0 {
@@ -2852,6 +2884,7 @@ fn rt_attempt() -> Int {
     rt_store(s + 56, i + 1)
   }
   let asking = rt_load(c + 32)
+  if rt_on("processes") { rt_store(s + 1152, rt_load(rt_tape() + 8)) } else { () }
   let meets = if asking == 0 { 1 } else { rt_call_at(asking, s + 640) }
   if meets == 0 {
     3
@@ -2862,6 +2895,10 @@ fn rt_attempt() -> Int {
 }
 
 fn rt_leave_test(why: Int) {
+  if rt_on("processes") {
+    rt_process_abandon()
+    rt_store(rt_global(17418), 0)
+  } else { () }
   let s = rt_load(rt_global(127))
   rt_store(s + 32, why)
   rt_give_up(s)
@@ -2869,6 +2906,7 @@ fn rt_leave_test(why: Int) {
 fn rt_test_too_long() { rt_leave_test(2) }
 // This one takes the place of `rt_stop`.
 fn rt_test_stop(message: Int, at: Int) {
+  if rt_on("processes") { rt_process_trap(message, at) } else { () }
   let s = rt_load(rt_global(127))
   rt_rel(rt_load(s + 16))
   rt_rel(rt_load(s + 24))

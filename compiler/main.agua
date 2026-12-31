@@ -136,7 +136,7 @@ fn without_slash(path: Str) -> Str {
 
 fn prelude_text() -> Str { embed "../runtime/prelude.agua" }
 
-fn native_text() -> Str { (embed "../runtime/native.agua") ++ (embed "../runtime/async.agua") }
+fn native_text() -> Str { (embed "../runtime/native.agua") ++ (embed "../runtime/async.agua") ++ (embed "../runtime/processes.agua") }
 fn mac_text() -> Str { embed "../runtime/macos.agua" }
 fn windows_text() -> Str { embed "../runtime/windows.agua" }
 fn web_text() -> Str { embed "../runtime/web.agua" }

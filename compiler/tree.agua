@@ -47,7 +47,9 @@ enum TKind {
   KTry(TExpr),
   KCatch(TExpr, List<TArm>),
   KFail(TExpr),
-  KProvide(Str, List<TExpr>, TExpr),
+  KProvide(Str, List<TExpr>, TExpr, Option<Mailbox>),
+  KSend(Str, Int, List<TExpr>),
+  KCancel(Str),
   KAssert(TExpr),
   KBecome(Int, TExpr),
 }
@@ -95,7 +97,7 @@ struct TFunc {
 }
 
 // `ops` are in the order the service declares them.
-struct Layer { implements: Str, state: List<TypedName>, ops: List<TFunc> }
+struct Layer { implements: Str, state: List<TypedName>, uses: List<Str>, ops: List<TFunc> }
 
 struct TTest { name: Str, span: Span, params: List<TInput>, body: TExpr, vars: List<Option<Ty>> }
 struct TInput { id: Int, ty: Ty }
@@ -196,6 +198,7 @@ fn children(e: TExpr) -> List<TExpr> {
     KBlock(xs) => xs
     KCall(_, _, args) => args
     KOp(_, _, args) => args
+    KSend(_, _, args) => args
     KMake(_, fields, base) => {
       let values = for f in fields with out = [] { out.push(f.value) }
       match base {
@@ -223,7 +226,7 @@ fn children(e: TExpr) -> List<TExpr> {
       }
       [l.iter] ++ listed(l.end) ++ init ++ [l.body]
     }
-    KProvide(_, args, body) => args ++ [body]
+    KProvide(_, args, body, _) => args ++ [body]
     _ => []
   }
 }

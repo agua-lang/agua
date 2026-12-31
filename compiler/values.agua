@@ -433,7 +433,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         }
       }
     }
-    KCatch(inner, cases) => {
+    KCatch(inner, cases) => if !caught_send(inner, cases, tail) {
       let depth = Gen.depth()
       let fail_ty = fails_with(inner)
       let fine = Machine.new_label()
@@ -527,7 +527,8 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       }
       if asked != None {
         let target = Gen.whole().target
-        if target == must(asked) || target.starts_with("${must(asked)}-") { scoped(then, tail) } else { scoped(must(other), tail) }
+        let enabled = if asked == Some("processes") { Gen.whole().layered.has("@") } else { target == must(asked) || target.starts_with("${must(asked)}-") }
+        if enabled { scoped(then, tail) } else { scoped(must(other), tail) }
       } else if failure != None && Gen.whole().target != "wasm" {
         let bad = Machine.new_label()
         branch(cond, true, bad)
@@ -587,8 +588,12 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         match minimum_value(inner) { Some(n) => Gen.set_bound(id, n), None => () }
       }
     }
-    KLoop(l) => if l.apart { parallel_over(ty, l) } else if !fill_list(ty, l) && !sum_bytes(ty, l) { loop_over(ty, l) }
-    KProvide(name, args, body) => provide_layer(ty, name, args, body)
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else if Gen.whole().layered.has("@") || !fill_list(ty, l) && !sum_bytes(ty, l) { loop_over(ty, l) }
+    KProvide(name, args, body, mailbox) => provide_layer(ty, name, args, body, mailbox)
+    KCancel(name) => {
+      Machine.load_service(0, name)
+      Machine.call_piece(raw("rt_process_cancel"))
+    }
     KAssert(cond) => check_assert(cond, e.span)
     KBecome(i, inner) => {
       let t = known_type(inner.ty)
@@ -1473,7 +1478,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let k = if over_list { Gen.new_slot() } else { from }
   if over_list { Machine.clear_slot(k) }
   let native = !over_list && l.acc != None && !Gen.is_raw() && Gen.whole().target != "wasm" &&
-    Gen.whole().cases == None && !Gen.whole().live
+    Gen.whole().cases == None && !Gen.whole().live && !Gen.whole().layered.has("@")
   let split = if native && ty == TyInt && Gen.whole().target.ends_with("x64") { feedback(l, must(l.acc).id) } else { None }
   match split {
     Some(f) => feedback_loop(f, k, end)
@@ -1496,7 +1501,6 @@ fn loop_body(ty: Ty, l: TLoop, from: Int, k: Int, end: Operand) needs Gen, Machi
   let around = Gen.open_region()
   let inner = Gen.held().len()
   Machine.place_label(top)
-  count_step()
   if l.end == None {
     Machine.load_next(from, k, done)
     let item = match known_type(l.iter.ty) {
@@ -1511,6 +1515,7 @@ fn loop_body(ty: Ty, l: TLoop, from: Int, k: Int, end: Operand) needs Gen, Machi
     Machine.jump_if(if_at_least(), done)
     Gen.set_var(l.id, k)
   }
+  count_step()
   value(l.body, false)
   close_scope(inner, known_type(l.body.ty))
   match l.acc {
@@ -1546,7 +1551,6 @@ fn parallel_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let around = Gen.open_region()
   let inner = Gen.held().len()
   Machine.place_label(top)
-  count_step()
   Machine.load_slot(0, work)
   Machine.call_piece(raw("rt_next_pass"))
   Machine.apply(OpCompare, Num(0), None)
@@ -1565,6 +1569,7 @@ fn parallel_over(ty: Ty, l: TLoop) needs Gen, Machine {
       Gen.set_var(l.id, k)
     }
   }
+  count_step()
   value(l.body, false)
   close_scope(inner, known_type(l.body.ty))
   Machine.copy(1, 0)
@@ -1597,17 +1602,26 @@ fn replace_slot(slot: Int, t: Ty, e: TExpr) needs Gen, Machine {
 
 // A layer in place is a block of slots: its operations, the layer that was there before, then its state. Slots count
 // downwards in memory, so the block starts at its last slot.
-fn provide_layer(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) needs Gen, Machine {
+fn provide_layer(ty: Ty, name: Str, args: List<TExpr>, body: TExpr, mailbox: Option<Mailbox>) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
-  let service_name = must(Gen.whole().names.layers.lookup(name)).implements
+  let head = must(Gen.whole().names.layers.lookup(name))
+  let service_name = head.implements
   let n = args.len()
   for i in 0..n + 2 { let _ = Gen.new_slot() }
   for i in 0..n {
     let slot = depth + n - 1 - i
     value(args[i], false)
     Machine.store_slot(slot, 0)
-    if is_boxed(known_type(args[i].ty)) { Gen.hold(slot, None) }
+    if is_boxed(known_type(args[i].ty)) { Gen.hold(slot, None); watch_slot(slot) }
+  }
+  // A send through `needs` can reach either kind of provider. Keep a null mailbox
+  // for ordinary layers and let rt_process_enter fill this slot for processes.
+  if Gen.whole().layered.has("@") { Machine.clear_slot(Gen.new_slot()) }
+  // Slots below the mailbox capture older processes, even across later shadowing.
+  for need in head.uses {
+    Machine.load_service(0, need)
+    Machine.store_slot(Gen.new_slot(), 0)
   }
   Machine.address(0, LayerOpsKey(name), 0)
   Machine.store_slot(depth + n + 1, 0)
@@ -1616,6 +1630,16 @@ fn provide_layer(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) needs Gen, M
   Machine.slot_address(0, depth + n + 1)
   Machine.store_service(service_name, 0)
   Gen.hold(depth + n, Some(service_name))
+  for m in listed(mailbox) {
+    Machine.number(1, m.capacity)
+    Machine.number(2, m.restarts)
+    Machine.number(3, m.steps)
+    let flags = for a in args with s = "" { s ++ (if is_boxed(known_type(a.ty)) { "1" } else { "0" }) }
+    load_text(4, flags)
+    Machine.number(5, m.deadline)
+    Machine.call_piece(raw("rt_process_enter"))
+    Gen.hold(depth + n + 1, Some("@"))
+  }
   let states = Gen.states()
   Gen.set_states(states.push(State { by: name, slot: depth + n - 1 }))
   value(body, false)
@@ -1672,6 +1696,7 @@ fn fails_with(call: TExpr) -> Ty needs Gen {
       subst(must(sig.failure), zip_types(sig.tparams, known_types(targs)))
     }
     KOp(name, op, _) => must(must(p.services.lookup(name))[op].sig.failure)
+    KSend(_, _, _) => TyNamed("SendError", [])
     _ => trap("only calls fail")
   }
 }
@@ -1679,7 +1704,8 @@ fn fails_with(call: TExpr) -> Ty needs Gen {
 // A stream can stay in four slots just after the parameters if nobody sees the record. Every jump must
 // advance that same stream exactly once. Keep calls, captures and checks on the ordinary path otherwise.
 fn stream_parameter(w: Whole, name: Str, f: TFunc, inputs: List<TInput>) -> Int {
-  if w.live || w.cases != None || f.pre != [] || f.sig.tparams != [] || !w.names.types.has("seeded" ++ "::Generator") { -1 } else {
+  // Batching tail calls would skip the process step checks.
+  if w.live || w.cases != None || w.layered.has("@") || f.pre != [] || f.sig.tparams != [] || !w.names.types.has("seeded" ++ "::Generator") { -1 } else {
     for i in 0..inputs.len() with index = -1 {
       if inputs[i].ty == TyNamed("seeded" ++ "::Generator", []) && starts_again(f.body, name) &&
           stream_uses(f.body, name, i, inputs[i].id, true) { i } else { index }
@@ -1888,9 +1914,15 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         again
       }
     }
+    KSend(name, op, args) => {
+      message_call(name, op, args, in_order(args.len()), SendOnly)
+      false
+    }
     KOp(name, op, args) => {
       let operation = must(w.names.services.lookup(name))[op]
-      if host_services().contains(name) && !w.layered.has(name) {
+      if w.layered.has("@" ++ name) {
+        message_call(name, op, args, turns(e), WaitReply)
+      } else if host_services().contains(name) && !w.layered.has(name) {
         runtime_call("host_${name}_${operation.name}", operation.sig, map(), args, turns(e))
       } else {
         arguments(args, turns(e), 1)
@@ -1901,6 +1933,136 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
     }
     _ => trap("only calls can be called")
   }
+}
+
+// When neither arm binds the error and no arguments need releasing on failure,
+// the two admission checks can branch straight to the corresponding catch arms.
+fn caught_send(e: TExpr, cases: List<TArm>, tail: Bool) -> Bool needs Gen, Machine {
+  let w = Gen.whole()
+  if !w.layered.has("@") || cases.len() != 2 || tail && Gen.returning() != AsValue ||
+      fails_with(e) != TyNamed("SendError", []) { false } else {
+    let first = match cases[0].pat { PVariant(_, tag, _) => tag, _ => -1 }
+    let args = children(e)
+    let safe = for a in args with ok = true { ok && (is_easy(a) || !is_boxed(known_type(a.ty))) }
+    if first < 0 || !safe || (match cases[1].pat { PBind(_, _) => true, _ => false }) { false } else {
+      let arms = [cases[first].body, cases[1 - first].body]
+      match e.kind {
+        KSend(name, op, _) => { message_call(name, op, args, in_order(args.len()), Handled(arms, tail, None)); true }
+        KCall(name, _, _) => {
+          let item = must(w.items.lookup(name))
+          if !small_sender(item) { false } else {
+            match check_alone(w.names, w.source, item) {
+              TypedFunction(_, f) => forward_send(f, args, turns(e), arms, tail)
+              _ => false
+            }
+          }
+        }
+        _ => false
+      }
+    }
+  }
+}
+
+// A wrapper can forward its parameters unchanged and return a literal on success.
+fn forward_send(f: TFunc, args: List<TExpr>, order: List<Int>, arms: List<TExpr>, tail: Bool) -> Bool needs Gen, Machine {
+  let body = match f.body.kind { KBlock(all) => all, _ => [] }
+  if body.len() != 2 || !is_easy(body[1]) || is_variable(body[1]) { false } else {
+    let send = match body[0].kind { KTry(inner) => inner.kind, _ => KUnit }
+    match send {
+      KSend(name, op, values) => {
+        let same = for i in 0..values.len() with ok = values.len() == args.len() {
+          ok && (match values[i].kind { KVar(id, _) => id == f.params[i], _ => false })
+        }
+        if same { message_call(name, op, args, order, Handled(arms, tail, Some(body[1]))) }
+        same
+      }
+      _ => false
+    }
+  }
+}
+
+enum Delivery { WaitReply, SendOnly, Handled(List<TExpr>, Bool, Option<TExpr>) }
+fn message_call(name: Str, op: Int, args: List<TExpr>, order: List<Int>, delivery: Delivery) needs Gen, Machine {
+  let depth = Gen.depth()
+  let slots = for i in order with out = in_order(args.len()) {
+    out.set(i, if is_easy(args[i]) { -1 } else { waiting_value(args[i]) })
+  }
+  let sending = delivery != WaitReply
+  match delivery { Handled(_, _, Some(_)) => count_step(), _ => () }
+  Machine.load_service(0, name)
+  let done = Machine.new_label()
+  if sending {
+    // Only the owner changes the queue. No scheduling point separates this
+    // capacity check from reservation, and rejected sends need no call frame.
+    let closed = Machine.new_label()
+    let accepted = Machine.new_label()
+    if Gen.whole().layered.has("@" ++ name) {
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_equal(), closed)
+      Machine.load_at(0, 0, -8)
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_equal(), closed)
+      Machine.copy(3, 0)
+      Machine.load_at(1, 3, 24)
+      Machine.load_at(0, 3, 16)
+      Machine.apply(OpCompare, Second, None)
+      Machine.jump_if(if_more(), accepted)
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_equal(), closed)
+    } else { Machine.jump(closed) }
+    match delivery {
+      Handled(arms, tail, _) => {
+        for i in 0..2 {
+          if i == 1 { Machine.place_label(closed) }
+          scoped(arms[i], tail)
+          if known_type(arms[i].ty) != TyNever { Machine.jump(done) }
+        }
+      }
+      _ => {
+        let refused = Machine.new_label()
+        let error_type = TypeKey(TyNamed("SendError", []))
+        let errors = must(Gen.whole().names.types.lookup("SendError"))
+        Machine.address(0, error_type, constant_offset(errors, 0))
+        Machine.jump(refused)
+        Machine.place_label(closed)
+        Machine.address(0, error_type, constant_offset(errors, 1))
+        Machine.place_label(refused)
+        let owned = for i in 0..args.len() with out = [] {
+          if slots[i] >= 0 && is_boxed(known_type(args[i].ty)) { out.push(i) } else { out }
+        }
+        if owned != [] {
+          let error = stash(TyInt)
+          for i in owned {
+            forget_slot(slots[i])
+            Machine.load_slot(0, slots[i])
+            Machine.drop_owner(known_type(args[i].ty) == TyStr)
+          }
+          Machine.load_slot(0, error)
+        }
+        Machine.number(1, 1)
+        Machine.jump(done)
+      }
+    }
+    Machine.place_label(accepted)
+    Machine.copy(0, 3)
+  }
+  Machine.address(1, MessageKey(name, op), 0)
+  Machine.number(2, args.len())
+  Machine.call_piece(raw(if sending { "rt_process_reserve" } else { "rt_message" }))
+  for i in 0..args.len() {
+    let t = known_type(args[i].ty)
+    argument(1, args[i], slots[i])
+    Machine.store_at(0, 48 + 16 * i, 1)
+    Machine.number(1, if is_boxed(t) { 1 } else { 0 })
+    Machine.store_at(0, 56 + 16 * i, 1)
+  }
+  match delivery {
+    WaitReply => Machine.call_piece(raw("rt_process_call"))
+    SendOnly => { Machine.number(0, 0); Machine.number(1, 0) }
+    Handled(_, _, result) => for r in listed(result) { load_easy(0, r) }
+  }
+  Machine.place_label(done)
+  Gen.set_depth(depth)
 }
 
 fn waiting_value(e: TExpr) -> Int needs Gen, Machine {
@@ -1930,7 +2092,7 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
   let holds = Gen.held()
   let n = own.params.len()
   // Everything but the parameters and the waiting arguments goes out of scope.
-  for h in live_holds(holds, 0).reverse() { if h.slot >= n && !slots.contains(h.slot) { release_hold(h) } }
+  for h in live_holds(holds, 0).reverse() { if h.slot >= n && !slots.contains(h.slot) { release_hold(h, false) } }
   for i in 0..n {
     if i == own.stream {
       // All other arguments, including reads of the old word, have already been evaluated.
@@ -2510,7 +2672,7 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
   Machine.place_label(end)
   // Every arm released the subject.
   match subject {
-    Ours(own, t) => if is_boxed(t) { let _ = Gen.give(own) }
+    Ours(own, t) => if is_boxed(t) { let _ = Gen.give(own); forget_slot(own) }
     _ => ()
   }
 }
@@ -2798,7 +2960,7 @@ fn find_entry(of: List<TExpr>) -> SplitOption needs Gen, Machine {
   Machine.place_label(none)
   done_looking([m, key])
   Machine.store_slot(slot, 0)
-  if is_boxed(ty) { Gen.hold(slot, None) }
+  if is_boxed(ty) { Gen.hold(slot, None); watch_slot(slot) }
   Gen.set_depth(depth)
   SplitOption { entry, value: slot, ty }
 }
@@ -2829,7 +2991,8 @@ fn found_or(f: SplitOption, default: TExpr) needs Gen, Machine {
   // Both ways took the values out of their slots.
   if is_boxed(f.ty) {
     let _ = Gen.give(f.value)
-    if other >= 0 { let _ = Gen.give(other) }
+    forget_slot(f.value)
+    if other >= 0 { let _ = Gen.give(other); forget_slot(other) }
   }
   Gen.set_depth(depth)
 }
@@ -2874,7 +3037,7 @@ fn match_found(cases: List<TArm>, f: SplitOption, tail: Bool) needs Gen, Machine
   }
   Machine.place_label(end)
   // Every arm released the value.
-  if is_boxed(f.ty) { let _ = Gen.give(f.value) }
+  if is_boxed(f.ty) { let _ = Gen.give(f.value); forget_slot(f.value) }
 }
 
 // Puts the parts of the value in `slot` that a pattern names in slots of their own.

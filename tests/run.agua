@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/numbers", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/time", "packages/tzdata", "tests/dates", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -102,7 +102,11 @@ fn search(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ended = endless.status == 1 && has_text(endless.output, "ran too long") && has_text(endless.output, "ok    next")
   let failing = program(under, "test", "fn f() -> Int fails Str { fail \"no\" }\ntest \"t\" { let _ = f()? }")?
   let said = failing.status == 1 && has_text(failing.output, "this failed with \"no\"")
+  let processes = Files.read("tests/processes.agua")?
+  let race = program(under, "test", processes.split("let seen = Audit.entries()").join("let seen = Audit.entries(); assert seen[0] == \"c\""))?
+  let shrunk = race.status == 1 && has_text(race.output, "counterexample: (\"\")") && has_text(race.output, "schedule draws: 0")
   missed + verdict("a contract nothing could check does not pass", ok, vacuous)
+    + verdict("the search shrinks process schedules with their inputs", shrunk, race)
     + verdict("a test that does not end is stopped, and the next one runs", ended, endless)
     + verdict("a test reports a failure that it passes on", said, failing)
 }
@@ -113,6 +117,7 @@ struct Claim { answer: Str, text: Str }
 
 fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
+    Claim { answer: "not proved", text: "service Box { fn put(n: Int) } layer Sink for Box { fn put(n: Int) {} } test \"closed\" (n: Int) { provide process Sink capacity 1 { cancel Box; send Box.put(n) catch { _ => { assert false } } } }" },
     Claim { answer: "proved", text: "fn f(n: Int) -> Int ensures result >= 0 && result < 64 { let r = n % 64; if r < 0 { r + 64 } else { r } }" },
     Claim { answer: "proved", text: "fn f(r: Range) -> Int ensures result >= r.from ensures result <= r.to { r.from + (r.to - r.from) / 2 }" },
     Claim { answer: "proved", text: "fn f(n: Int, best: Int) -> Int requires n >= 0 ensures result >= best { if n == 0 { best } else { f(n - 1, if n > best { n } else { best }) } }" },
@@ -158,6 +163,12 @@ struct Mistake { code: Str, text: Str }
 
 fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
   let all = [
+    Mistake { code: "invalid_cancel", text: "service Log { fn add() } fn a() needs Log { cancel Log }" },
+    Mistake { code: "invalid_send", text: "service Log { fn read() -> Int } fn a() needs Log fails SendError { send Log.read()? }" },
+    Mistake { code: "invalid_send", text: "service Log { fn add() fails Int } fn a() needs Log fails SendError { send Log.add()? }" },
+    Mistake { code: "invalid_layer", text: "service Log { fn add() } layer Self for Log needs Log { fn add() { Log.add() } }" },
+    Mistake { code: "syntax_error", text: "fn a() { provide process Sink capacity 0 {} }" },
+    Mistake { code: "unknown_name", text: "service Log { fn add() } layer Sink(n: Int) for Log { fn add() {} } fn a() -> Int { provide process Sink(0) capacity 1 { Sink.n } }" },
     Mistake { code: "type_mismatch", text: "fn f(x: Float) -> Float { x + 1 }" },
     Mistake { code: "invalid_number", text: "fn f() -> Float { 1e309 }" },
     Mistake { code: "unknown_name", text: "fn f() -> Float { fp_value(9218868437227405312) }" },
@@ -246,7 +257,12 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     Trap { body: "let n = grown(3)", message: "`grown` broke `ensures result > n`\n  at " },
   ]
   let helpers = "struct Even { n: Int } where n % 2 == 0\nfn n_of(xs: List<Int>) -> Int { xs.len() }\nfn grown(n: Int) -> Int ensures result > n { n }\nfn half(n: Int) -> Int requires n % 2 == 0 { n / 2 }\nfn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }\nfn next(n: Int) -> Option<Int> { if n < 0 { None } else { Some(n + 1) } }"
-  for t in all with failed = 0 {
+  let processes = Files.read("tests/processes.agua")?
+  let exhausted = program(under, "run", processes.split("restarts 2").join("restarts 1"))?
+  let escalated = exhausted.status == 101 && has_text(exhausted.output, "process handler exceeded its step limit")
+  let short = program(under, "run", processes.split("deadline 2").join("deadline 1"))?
+  let timed = verdict("the deadline includes time waiting for admission", short.status == 101 && has_text(short.output, "process call exceeded its deadline"), short)
+  for t in all with failed = timed + verdict("exhausted supervision escalates to the owner", escalated, exhausted) {
     let ran = program(under, "run", "${helpers}\nfn cut(i: Int) -> Option<Str> { Some(\"é12345678\".slice(0, i)) }\nfn main() { ${t.body} }")?
     failed + verdict("traps: ${t.body}", ran.status == 101 && has_text(ran.output, t.message), ran)
   }
@@ -261,7 +277,7 @@ fn backends(under: Under) -> Int needs Console, Files, Process fails FileError {
   Files.write(source, "fn main() {}")?
   let overwrite = agua(under, ["build", path, "-o", path])?
   let refused = optimize + verdict("build leaves the source alone", overwrite.status == 2 && Files.read(source)? == "fn main() {}", overwrite)
-  for path in ["tests/runtime.agua", "tests/numbers", "tests/random.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
+  for path in ["tests/runtime.agua", "tests/numbers", "tests/processes.agua", "tests/random.agua", "tests/subprocess.agua", "tests/files.agua", "tests/memory.agua", "tests/parallel.agua", "tests/shortcuts.agua", "tests/registers.agua", "tests/lookups.agua", "tests/shorts.agua", "tests/arguments.agua", "tests/early.agua"] with failed = refused {
     let exe = "${under.folder}/program.exe"
     let native = agua(under, ["build", path, "-o", exe])?
     let reference = "cross/${path.split("/")[1]}.txt"

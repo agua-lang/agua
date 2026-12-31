@@ -293,16 +293,16 @@ fn rt_pthread_entry(block: Int) {
   rt_store(set, 4096)
   let ok = rt_low_result(rt_sock(rt_ptr("pthread_sigmask"), 0, set, 0, 0, 0)) == 0
   rt_give_back(set, 128)
-  let _ = rt_net_loop(rt_load(block + 139352), ok)
+  let _ = rt_net_loop(rt_load(block + 139368), ok)
 }
 fn rt_net_worker(lane: Int) -> Int { rt_net_loop(lane, true) }
 fn rt_net_spawn(lane: Int) -> Bool {
   if rt_on("linux") {
-    let block = rt_net_space(139360)
+    let block = rt_net_space(139376)
     rt_store(block + 17412 * 8, rt_load(rt_global(17412)))
-    rt_store(block + 139352, lane)
+    rt_store(block + 139368, lane)
     let ok = rt_low_result(rt_sock(rt_ptr("pthread_create"), lane + 24, 0, rt_worker_address("rt_pthread_entry"), block, 0)) == 0
-    if ok { let _ = rt_sock(rt_ptr("pthread_detach"), rt_load(lane + 24), 0, 0, 0, 0) } else { rt_give_back(block, 139360) }
+    if ok { let _ = rt_sock(rt_ptr("pthread_detach"), rt_load(lane + 24), 0, 0, 0, 0) } else { rt_give_back(block, 139376) }
     ok
   } else { rt_async_spawn(rt_worker_address("rt_net_worker"), lane) }
 }

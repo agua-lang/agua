@@ -24,6 +24,7 @@ struct Ctx {
 
 service Writing {
   fn program() -> Program
+  fn note_process()
   fn source() -> Source
   fn line(s: Str)
   fn swap_lines(next: List<Str>) -> List<Str>
@@ -51,9 +52,10 @@ struct Section { decls: List<Str>, data: List<Str>, funcs: List<Str> }
 layer Writer(
   p: Program, src: Source, lines: List<Str>, decls: List<Str>, datas: List<Str>, funcs: List<Str>,
   now: Ctx, n: Int, type_ids: Map<Ty, Str>, text_ids: Map<Str, Str>, func_ids: Map<FuncKey, Str>, jobs: List<Job>,
-  waiting: Int, numbers: Map<Int, Bool>, pool: List<Str>,
+  waiting: Int, numbers: Map<Int, Bool>, pool: List<Str>, processes: Bool,
 ) for Writing {
   fn program() -> Program { p }
+  fn note_process() { become processes = true }
   fn source() -> Source { src }
   fn line(s: Str) { become lines = lines.push(s) }
   fn swap_lines(next: List<Str>) -> List<Str> {
@@ -104,13 +106,14 @@ fn blank_ctx() -> Ctx {
 }
 
 fn emit(p: Program, src: Source, testing: Bool) -> Str {
-  provide Writer(p, src, [], [], [], [], blank_ctx(), 0, map(), map(), map(), [], 0, map(), []) {
+  provide Writer(p, src, [], [], [], [], blank_ctx(), 0, map(), map(), map(), [], 0, map(), [], false) {
     for s in sort_strs(p.services.keys()) { Writing.decl("static Inst *cur_${c_name(s)};") }
     for name in sort_strs(p.layers.keys()) { emit_layer(name, must(p.layers.lookup(name))) }
     let main = if testing { test_main() } else { program_main() }
     let guard = if testing { "#define AGUA_TEST\n" } else { "" }
     let all = Writer.decls ++ Writer.datas ++ Writer.funcs ++ [main]
-    guard ++ (embed "../runtime/runtime.c") ++ all.join("\n")
+    let processes = if Writer.processes { "#define AGUA_PROCESSES\n" } else { "" }
+    guard ++ processes ++ (embed "../runtime/runtime.c") ++ all.join("\n")
   }
 }
 
@@ -181,6 +184,7 @@ fn actual_all(ts: List<Ty>) -> List<Ty> needs Writing {
 
 fn declare_var(name: Str, t: Ty, value: Str) needs Writing {
   Writing.line("${if is_boxed(t) { "OWN " } else { "" }}${c_type(t)} ${name} = ${value};")
+  if is_boxed(t) { Writing.line("WATCH(${name});") }
 }
 
 fn hold(t: Ty, value: Str) -> Str needs Writing {
@@ -366,6 +370,13 @@ fn emit_function(f: TFunc, name: Str, id: Str, first: List<Str>, by: Map<Str, Ty
   let head = "static ${c_return(f.sig, by)} ${id}(${or_void(first ++ c_params(inputs))})"
   let can_fail = f.sig.failure != None
   let outer = open_function(Ctx { ..blank_ctx(), by, can_fail, own, vars: f.vars, last: last_uses(f) })
+  if first != [] {
+    for i in 0..f.sig.uses.len() {
+      let cur = "cur_${c_name(f.sig.uses[i])}"
+      Writing.line("__attribute__((cleanup(leave))) Inst bound${i} = {.slot=&${cur}, .prev=${cur}};")
+      Writing.line("enter_layer(&bound${i}); ${cur} = (Inst *)self->st[self->n + ${i}];")
+    }
+  }
   for p in inputs { declare_var("v${p.id}", p.ty, "a${p.id}") }
   Writing.line("top:; tick(); {")
   let value = emit_expr(f.body, true)
@@ -639,7 +650,9 @@ fn emit_expr(e: TExpr, tail: Bool) -> Str needs Writing {
       "0"
     }
     KLoop(l) => emit_loop(ty, l)
-    KProvide(name, args, body) => emit_provide(ty, name, args, body)
+    KProvide(name, args, body, mailbox) => emit_provide(ty, name, args, body, mailbox)
+    KCancel(name) => { Writing.line("cancel_process(cur_${c_name(name)});"); "0" }
+    KSend(_, _, _) => trap("send must handle failure")
     KAssert(cond) => emit_assert(cond, e.span)
     KBecome(i, value) => {
       let t = actual(value.ty)
@@ -809,17 +822,25 @@ fn emit_loop(ty: Ty, l: TLoop) -> Str needs Writing {
   }
 }
 
-fn emit_provide(ty: Ty, name: Str, args: List<TExpr>, body: TExpr) -> Str needs Writing {
+fn emit_provide(ty: Ty, name: Str, args: List<TExpr>, body: TExpr, mailbox: Option<Mailbox>) -> Str needs Writing {
   let words = for a in emit_atoms(args, in_order(args.len())) with out = [] { out.push("(I)${moved(a.ty, a.name)}") }
   let t = hold(ty, "0")
   let inst = Writing.fresh("i")
-  let cur = "cur_${c_name(must(Writing.program().layers.lookup(name)).implements)}"
-  Writing.line("{ I st_${inst}[] = {${or_zero(words)}};")
+  let layer_head = must(Writing.program().layers.lookup(name))
+  let cur = "cur_${c_name(layer_head.implements)}"
+  let captured = for need in layer_head.uses with out = words { out.push("(I)cur_${c_name(need)}") }
+  Writing.line("{ I st_${inst}[] = {${or_zero(captured)}};")
   let fields = "ops_${c_name(name)}, &${cur}, ${cur}, ${args.len()}, boxed_${c_name(name)}, st_${inst}"
   Writing.line("__attribute__((cleanup(leave))) Inst ${inst} = {${fields}};\n${cur} = &${inst};")
+  Writing.line("enter_layer(&${inst});")
+  for m in listed(mailbox) {
+    Writing.note_process()
+    Writing.line("start_process(&${inst}, ${m.capacity}, ${m.restarts}, ${m.steps}, ${m.deadline});")
+  }
   let ctx = Writing.ctx()
   Writing.set_ctx(Ctx { ..ctx, provided: ctx.provided.push(Provision { by: name, inst }) })
   emit_branch(body, t, false)
+  if mailbox != None { Writing.line("drain_process(&${inst});") }
   Writing.set_ctx(ctx)
   Writing.line("}")
   t
@@ -898,6 +919,7 @@ fn failure_ty(call: TExpr) -> Ty needs Writing {
       subst(must(sig.failure), zip_types(sig.tparams, actual_all(targs)))
     }
     KOp(name, op, _) => must(must(p.services.lookup(name))[op].sig.failure)
+    KSend(_, _, _) => TyNamed("SendError", [])
     _ => trap("only calls fail")
   }
 }
@@ -941,11 +963,27 @@ fn emit_call(e: TExpr, tail: Bool) -> Option<Str> needs Writing {
         Some("rt_${name}(${words.push(last).join(", ")})")
       }
     }
+    KSend(name, op, args) => {
+      let sig = must(p.services.lookup(name))[op].sig
+      let invoke = Writing.fresh("deliver")
+      let types = for param in sig.params with s = "" { s ++ ", ${c_type(param.ty)}" }
+      let params = for i in 0..args.len() with s = "" { s ++ ", (${c_type(sig.params[i].ty)})m->args[${i}]" }
+      Writing.decl("static void ${invoke}(Inst *, Message *);")
+      Writing.func("static void ${invoke}(Inst *i, Message *m) { ((I (*)(Inst *${types}))i->ops[${op}])(i${params}); }")
+      let atoms = emit_atoms(args, in_order(args.len()))
+      let values = for a in atoms with out = [] { out.push("(I)${moved(a.ty, a.name)}") }
+      let flags = for a in atoms with s = "" { s ++ (if is_boxed(a.ty) { "1" } else { "0" }) }
+      let err = type_desc(TyNamed("SendError", []))
+      Some("post_message(cur_${c_name(name)}, ${invoke}, (I[]){${or_zero(values)}}, ${c_str(flags)}, ${err})")
+    }
     KOp(name, op, args) => {
       let sig = must(p.services.lookup(name))[op].sig
       let values = for a in emit_atoms(args, turns(e)) with out = ["cur_${c_name(name)}"] { out.push(moved(a.ty, a.name)) }
       let types = for p in sig.params with out = "" { out ++ ", ${c_type(p.ty)}" }
-      Some("((${c_return(sig, map())} (*)(Inst *${types}))cur_${c_name(name)}->ops[${op}])(${values.join(", ")})")
+      let ret = c_return(sig, map())
+      let cur = "cur_${c_name(name)}"
+      let call = "((${ret} (*)(Inst *${types}))${cur}->ops[${op}])(${values.join(", ")})"
+      Some("({ before_call(${cur}); ${ret} reply = ${call}; after_call(${cur}); reply; })")
     }
     _ => trap("only calls can be called")
   }

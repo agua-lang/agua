@@ -54,6 +54,13 @@ static Type Ty_Float = {T_FLOAT}, Ty_Int = {T_INT}, Ty_Bool = {T_BOOL}, Ty_Unit 
 static char trap_msg[8192];
 static const char *trap_pos = "";
 static jmp_buf *search_jmp; // set while the test runner is trying an input
+static jmp_buf *handler_jmp;
+static I handler_steps;
+static I process_clock, call_deadline;
+static bool process_step(void);
+static unsigned owner_ticks;
+static bool has_processes;
+static void unwind_layers(void);
 static I search_steps, search_limit;
 static char *stack_base;
 #define STACK_MAX (6 << 20) // main threads get 8 MiB on Linux and macOS
@@ -62,6 +69,8 @@ enum { CASE_FAILED = 1, CASE_TOO_LONG };
 static _Noreturn void trap(const char *msg, const char *pos) {
   if (msg != trap_msg) snprintf(trap_msg, sizeof trap_msg, "%s", msg);
   trap_pos = pos;
+  if (handler_jmp || search_jmp) unwind_layers();
+  if (handler_jmp) longjmp(*handler_jmp, CASE_FAILED);
   if (search_jmp) longjmp(*search_jmp, CASE_FAILED);
   fflush(stdout);
   fprintf(stderr, "trap: %s\n  at %s\n", trap_msg, pos);
@@ -72,8 +81,17 @@ static _Noreturn void trap(const char *msg, const char *pos) {
 static inline void tick(void) {
   char here;
   if (__builtin_expect(stack_base - &here > STACK_MAX, 0)) trap("the stack overflowed", "a function that calls itself too deeply");
+#ifdef AGUA_PROCESSES
+  if (call_deadline && process_clock++ == call_deadline) {
+    handler_jmp = NULL;
+    call_deadline = 0;
+    trap("process call exceeded its deadline", "the prelude");
+  }
+  if (handler_steps && !--handler_steps) trap("process handler exceeded its step limit", "the prelude");
+  if (has_processes && !handler_steps && !(++owner_ticks & 255)) process_step();
+#endif
 #ifdef AGUA_TEST
-  if (search_jmp && ++search_steps > search_limit) longjmp(*search_jmp, CASE_TOO_LONG);
+  if (!handler_steps && search_jmp && ++search_steps > search_limit) { unwind_layers(); longjmp(*search_jmp, CASE_TOO_LONG); }
 #endif
 }
 
@@ -173,6 +191,15 @@ static inline void rel(P p) {
 static inline void drop(P *p) {
   if (*p) { P q = *p; *p = 0; rel(q); }
 }
+// longjmp skips cleanup attributes. Keep the owning slots alive until the guard unwinds them.
+typedef struct Owned { P *slot; struct Owned *prev; } Owned;
+static Owned *owned, *saved_owned;
+static void forget(Owned *o) { if (o->slot) owned = o->prev; }
+#ifdef AGUA_PROCESSES
+#define WATCH(x) __attribute__((cleanup(forget))) Owned watch_##x = {handler_jmp ? &(x) : NULL, owned}; if (handler_jmp) owned = &watch_##x
+#else
+#define WATCH(x)
+#endif
 static inline P take(P *p) { P q = *p; *p = 0; return q; }
 static inline void put(P *slot, P v) { P old = *slot; *slot = v; if (old) rel(old); }
 
@@ -681,10 +708,149 @@ static P rt_keys(P m, Type *t) {
 
 // ---- What the outside world provides to `main` ----
 
-typedef struct Inst { const void *const *ops; struct Inst **slot, *prev; I n; const char *boxed; I *st; } Inst;
+typedef struct Message Message;
+typedef struct Inst Inst;
+typedef void (*Delivery)(Inst *, Message *);
+struct Message { Message *next; Delivery invoke; const char *flags; I args[]; };
+struct Inst {
+  const void *const *ops; Inst **slot, *prev; I n; const char *boxed; I *st;
+  Inst *outer, *parent, *cursor;
+  Message *first, *last;
+  I capacity, count, restarts, steps, *initial;
+  I caller_steps, deadline, outer_deadline;
+  jmp_buf *caller_guard;
+};
+static Inst *layers, *processes, *boundary;
+static void enter_layer(Inst *i) { i->outer = layers; layers = i; }
+static void start_process(Inst *i, I capacity, I restarts, I steps, I deadline) {
+  if (handler_steps) trap("cannot start a process in a handler", "the prelude");
+  if (!processes) owner_ticks = 0;
+  i->parent = processes;
+  i->cursor = i;
+  i->capacity = processes && !processes->capacity ? 0 : capacity;
+  i->steps = steps;
+  i->deadline = deadline;
+  i->restarts = restarts;
+  if (restarts && i->n) {
+    i->initial = alloc(i->n * sizeof(I));
+    for (I k = 0; k < i->n; k++) i->initial[k] = i->boxed[k] ? (I)keep((P)i->st[k]) : i->st[k];
+  }
+  processes = i;
+  has_processes = true;
+}
+static void release_args(I *args, const char *flags) {
+  for (I k = 0; flags[k]; k++) if (flags[k] == '1') rel((P)args[k]);
+}
+static R post_message(Inst *i, Delivery invoke, I *args, const char *flags, Type *e) {
+  if (!i || i->count >= i->capacity) {
+    release_args(args, flags);
+    return (R){1, (I)mkdata(e, !i || !i->capacity)};
+  }
+  size_t bytes = strlen(flags) * sizeof(I);
+  Message *m = alloc(sizeof(Message) + bytes);
+  *m = (Message){NULL, invoke, flags};
+  memcpy(m->args, args, bytes);
+  if (i->count++) i->last->next = m; else i->first = m;
+  i->last = m;
+  return (R){0, 0};
+}
+static Message *pop_message(Inst *i) {
+  Message *m = i->first;
+  i->first = m->next;
+  i->count--;
+  return m;
+}
+static void cancel_process(Inst *target) {
+  for (Inst *i = processes; i; i = i->parent) {
+    i->capacity = 0;
+    while (i->count) {
+      Message *m = pop_message(i);
+      release_args(m->args, m->flags);
+      free(m);
+    }
+    if (i == target) break;
+  }
+}
 static void leave(Inst *i) {
+  if (i->steps) {
+    cancel_process(i);
+    processes = i->parent;
+    has_processes = processes != NULL;
+    if (i->initial) {
+      for (I k = 0; k < i->n; k++) if (i->boxed[k]) rel((P)i->initial[k]);
+      free(i->initial);
+    }
+  }
+  layers = i->outer;
   *i->slot = i->prev;
   for (I k = 0; k < i->n; k++) if (i->boxed[k]) rel((P)i->st[k]);
+}
+static void unwind_layers(void) {
+  if (!handler_jmp) { call_deadline = 0; owner_ticks = 0; }
+  if (handler_jmp) while (owned != saved_owned) { drop(owned->slot); owned = owned->prev; }
+  while (layers && layers != (handler_jmp ? boundary : NULL)) leave(layers);
+  handler_steps = 0;
+}
+static void deliver(Inst *i, Message *m) {
+  I caller_steps = handler_steps;
+  jmp_buf *caller_guard = handler_jmp;
+  Inst *caller_boundary = boundary;
+  Owned *caller_owned = saved_owned;
+  handler_jmp = NULL;
+  handler_steps = i->steps + 1;
+  if (i->restarts) {
+    jmp_buf guard;
+    boundary = layers;
+    saved_owned = owned;
+    handler_jmp = &guard;
+    if (!setjmp(guard)) m->invoke(i, m);
+    else {
+      i->restarts--;
+      for (I k = 0; k < i->n; k++) {
+        if (i->boxed[k]) put((P *)&i->st[k], keep((P)i->initial[k]));
+        else i->st[k] = i->initial[k];
+      }
+    }
+  } else m->invoke(i, m);
+  handler_steps = caller_steps;
+  handler_jmp = caller_guard;
+  boundary = caller_boundary;
+  saved_owned = caller_owned;
+  free(m);
+}
+static bool process_step(void) {
+  if (!processes || handler_steps) return false;
+  Inst *start = processes->cursor, *i = start;
+  do {
+    Inst *next = i->parent ? i->parent : processes;
+    if (i->count) {
+      processes->cursor = next;
+      deliver(i, pop_message(i));
+      return true;
+    }
+    i = next;
+  } while (i != start);
+  return false;
+}
+static void drain_process(Inst *i) {
+  while (i->count) process_step();
+}
+static void before_call(Inst *i) {
+  if (!i->steps) return;
+  if (!i->capacity) trap("called a cancelled process", "the prelude");
+  i->outer_deadline = call_deadline;
+  if (i->deadline) {
+    if (!call_deadline) process_clock = 0;
+    if (!call_deadline || process_clock + i->deadline < call_deadline) call_deadline = process_clock + i->deadline;
+  }
+  while (i->count) deliver(i, pop_message(i));
+  i->caller_steps = handler_steps;
+  i->caller_guard = handler_jmp;
+  handler_jmp = NULL;
+  handler_steps = i->steps + 1;
+}
+static void after_call(Inst *i) {
+  if (i->steps) { handler_steps = i->caller_steps; handler_jmp = i->caller_guard; call_deadline = i->outer_deadline; }
 }
 
 static int host_argc;
@@ -849,6 +1015,15 @@ static R host_Async_ready(P tickets, I wait, Type *t, Type *e) {
       if (!ready && c->done) ready = ticket;
     }
     if (!valid || ready || !wait) break;
+    if (processes && !handler_steps) {
+      pthread_mutex_unlock(&completion_lock);
+      bool ran = process_step();
+      pthread_mutex_lock(&completion_lock);
+      if (ran) continue;
+      // A completion could have arrived while the lock was released.
+      for (I k = 0; k < L(tickets)->len; k++) if (find_completion((P)L(tickets)->v[k], 0)->done) { ready = (P)L(tickets)->v[k]; break; }
+      if (ready) break;
+    }
     pthread_cond_wait(&completed, &completion_lock);
   }
   pthread_mutex_unlock(&completion_lock);
