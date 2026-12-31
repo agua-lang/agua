@@ -1,0 +1,163 @@
+// Recognize an unsigned big-endian word split into equal-width table indices.
+// Each sum is of disjoint fields totaling at most 40 bits, so no addition can
+// overflow. The machine checks the actual lengths before skipping any passes.
+fn unshift(e: TExpr, op: Str, n: Int) -> TExpr fails Unit {
+  if n == 0 { e } else {
+    match e.kind {
+      KCall(name, _, args) => if name == op && constant(args[1]) == Some(n) { args[0] } else { fail () }
+      _ => fail ()
+    }
+  }
+}
+
+fn terms(e: TExpr, n: Int) -> List<TExpr> fails Unit {
+  if n == 1 { [e] } else {
+    match e.kind { KBin("+", a, b) => terms(a, n - 1)?.push(b), _ => fail () }
+  }
+}
+
+fn indexed_byte(e: TExpr, op: Str, base: Int, offset: Int) -> Int fails Unit {
+  match e.kind {
+    KCall(name, _, args) => if name != op { fail () } else {
+      let valid = if offset == 0 { reads_id(args[1], base) } else {
+        match args[1].kind { KBin("+", a, b) => reads_id(a, base) && constant(b) == Some(offset), _ => false }
+      }
+      match args[0].kind { KVar(id, _) => if valid { id } else { fail () }, _ => fail () }
+    }
+    _ => fail ()
+  }
+}
+
+struct Tables { source: Int, table: Int, bias: Int }
+
+// Translate each byte, appending two nibble lookups after a marker.
+fn marked_bytes(body: List<TExpr>, source: Int, byte_id: Int, acc: TAcc) -> Bool needs Gen, Machine fails Unit {
+  if source < 0 || byte_id < 0 || Gen.whole().target == "wasm" { fail () }
+  match acc.init.kind { KVar(id, _) => if id == source { fail () }, _ => fail () }
+  let first = match body[1].kind { KLet(id, _) => id, _ => fail () }
+  let literals = match body[1].kind { KLet(_, e) => indexed_byte(e, "byte", byte_id, 0)?, _ => fail () }
+  let marker = match body[2].kind {
+    KIf(cond, yes, Some(no)) => {
+      let marker = match cond.kind { KBin("!=", a, b) => if reads_id(a, first) { constant(b).or(-1) } else { -1 }, _ => -1 }
+      let one = match only(yes).kind { KCall("push_bytes", _, args) => args, _ => fail () }
+      if !reads_id(one[0], acc.id) || !reads_id(one[1], first) || constant(one[2]) != Some(1) { fail () }
+      let three = match only(no).kind { KCall("push_bytes", _, args) => args, _ => fail () }
+      if !reads_id(three[0], acc.id) || constant(three[2]) != Some(3) { fail () }
+      let parts = terms(three[1], 3)?
+      let table = nibble_table(unshift(parts[1], "shift_left", 8)?, byte_id, true)
+      if !reads_id(parts[0], first) || table < 0 || table != nibble_table(unshift(parts[2], "shift_left", 16)?, byte_id, false) { fail () }
+      if marker < 0 || marker > 255 || Gen.view_slot(literals) != None || Gen.view_slot(table) != None { fail () }
+      value(acc.init, false)
+      Machine.copy(3, 0)
+      Machine.load_slot(0, Gen.var_slot(source))
+      Machine.load_slot(1, Gen.var_slot(literals))
+      Machine.load_slot(2, Gen.var_slot(table))
+      marker
+    }
+    _ => fail ()
+  }
+  Machine.number(4, marker)
+  Machine.call_piece(raw("rt_expand_marked"))
+  true
+}
+
+fn group_tables(body: List<TExpr>, index: Int, width: Int) -> Tables fails Unit {
+  let bits = if width == 4 { 6 } else { 5 }
+  let size = width * bits / 8
+  let base = match body[0].kind {
+    KLet(id, e) => match e.kind {
+      KBin("*", i, n) => if reads_id(i, index) && constant(n) == Some(size) { id } else { fail () }
+      _ => fail ()
+    }
+    _ => fail ()
+  }
+  let word = match body[1].kind { KLet(id, _) => id, _ => fail () }
+  let bytes = match body[1].kind { KLet(_, e) => terms(e, size)?, _ => fail () }
+  let source = for i in 0..size with found = -1 {
+    let id = indexed_byte(unshift(bytes[i], "shift_left", (size - i - 1) * 8)?, "byte_at", base, i)?
+    if i != 0 && id != found { fail () }
+    id
+  }
+  let table = for part in 0..width / 4 with found = -1 {
+    let digits = match body[2 + part].kind { KLet(_, e) => terms(e, 4)?, _ => fail () }
+    for i in 0..4 with found = found {
+      let pos = part * 4 + i
+      let digit = unshift(digits[i], "shift_left", i * 8)?
+      let args = match digit.kind { KCall("byte", _, args) => args, _ => fail () }
+      let id = match args[0].kind { KVar(id, _) => id, _ => fail () }
+      if pos != 0 && id != found { fail () }
+      let field = if pos == 0 { args[1] } else { unshift(args[1], "bit_and", shift_left(1, bits) - 1)? }
+      if !reads_id(unshift(field, "shift_right", (width - pos - 1) * bits)?, word) { fail () }
+      id
+    }
+  }
+  let result = match body[body.len() - 1].kind { KCall("push_bytes", _, args) => args[1], _ => fail () }
+  let low = match body[2].kind { KLet(id, _) => id, _ => fail () }
+  if width == 4 {
+    if !reads_id(result, low) { fail () }
+  } else {
+    let high = match body[3].kind { KLet(id, _) => id, _ => fail () }
+    let parts = match result.kind { KCall("bit_or", _, args) => args, _ => fail () }
+    if !reads_id(parts[0], low) || !reads_id(unshift(parts[1], "shift_left", 32)?, high) { fail () }
+  }
+  Tables { source, table, bias: 0 }
+}
+
+// Four table entries, each minus the same bias, form three bytes. Only skip
+// the negative-value branch when every digit is known to be in 0..63.
+fn compact_tables(body: List<TExpr>, index: Int) -> Tables fails Unit {
+  let base = match body[0].kind {
+    KLet(id, e) => match e.kind {
+      KBin("*", i, n) => if reads_id(i, index) && constant(n) == Some(4) { id } else { fail () }
+      _ => fail ()
+    }
+    _ => fail ()
+  }
+  let ids = for i in 0..4 with ids = [] {
+    match body[i + 1].kind { KLet(id, _) => ids.push(id), _ => fail () }
+  }
+  let pair = for i in 0..4 with found = (Tables { source: -1, table: -1, bias: 0 }) {
+    let e = match body[i + 1].kind { KLet(_, e) => e, _ => fail () }
+    // Byte subtraction must never wrap a negative result into 0..63.
+    let bias = match e.kind { KBin("-", _, n) => constant(n).or(-1), _ => -1 }
+    if bias < 0 || bias > 192 { fail () }
+    let lookup = match e.kind { KBin("-", a, _) => a, _ => fail () }
+    let args = match lookup.kind { KCall("byte", _, args) => args, _ => fail () }
+    let table = match args[0].kind { KVar(id, _) => id, _ => fail () }
+    let source = indexed_byte(args[1], "byte", base, i)?
+    if i != 0 && (found.table != table || found.source != source || found.bias != bias) { fail () }
+    Tables { source, table, bias }
+  }
+  let cond = match body[5].kind { KIf(c, _, None) => c, _ => fail () }
+  let check = match cond.kind { KBin("<", e, n) => if constant(n) == Some(0) { e } else { fail () }, _ => fail () }
+  let halves = match check.kind { KCall("bit_or", _, args) => args, _ => fail () }
+  for i in 0..2 {
+    let args = match halves[i].kind { KCall("bit_or", _, args) => args, _ => fail () }
+    if !reads_id(args[0], ids[i * 2]) || !reads_id(args[1], ids[i * 2 + 1]) { fail () }
+  }
+  let packed = match body[7].kind { KCall("push_bytes", _, args) => args[1], _ => fail () }
+  let bytes = match body[6].kind { KLet(id, e) => if reads_id(packed, id) { terms(e, 3)? } else { fail () }, _ => fail () }
+  for i in 0..3 {
+    let parts = terms(unshift(bytes[i], "shift_left", i * 8)?, 2)?
+    let left = unshift(parts[0], "shift_left", 2 + i * 2)?
+    let digit = if i == 0 { left } else { unshift(left, "bit_and", if i == 1 { 15 } else { 3 })? }
+    if !reads_id(digit, ids[i]) || !reads_id(unshift(parts[1], "shift_right", 4 - i * 2)?, ids[i + 1]) { fail () }
+  }
+  pair
+}
+
+fn regroup_bytes(body: List<TExpr>, index: Int, width: Int, slot: Int, limit: Int) -> Bool needs Gen, Machine {
+  if !(width == 3 && body.len() == 8 || (width == 4 || width == 8) && body.len() == 3 + width / 4) { false } else {
+    let none = Tables { source: -1, table: -1, bias: 0 }
+    let pair = if width == 3 { compact_tables(body, index) catch { _ => none } }
+      else { group_tables(body, index, width) catch { _ => none } }
+    if pair.source < 0 || Gen.view_slot(pair.table) != None || Gen.view_slot(pair.source) != None { false } else {
+      Machine.load_slot(0, Gen.var_slot(pair.source))
+      Machine.load_slot(1, Gen.var_slot(pair.table))
+      Machine.load_slot(2, slot)
+      Machine.load_slot(3, limit)
+      if width == 3 { Machine.compact_digits(pair.bias) } else { Machine.regroup(if width == 4 { 6 } else { 5 }) }
+      true
+    }
+  }
+}

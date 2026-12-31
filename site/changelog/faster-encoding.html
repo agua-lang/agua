@@ -1,0 +1,4 @@
+<p>Rebuild programs that use the encoding gota. On ARM64 and x86-64 with SSSE3, Agua can convert 16 bytes to hexadecimal at a time. On newer x86-64 processors it can handle 32 at once.</p>
+<p>ARM64 uses NEON to encode Base64, Base32 and percent escapes and to decode Base64. On x86-64, Agua checks for AVX-512 VBMI at run time and also needs VBMI2 for percent escapes. Other processors and WebAssembly can still run the same code without those instructions.</p>
+<p>If a block looks invalid, the Base64 decoder checks the suspect group one byte at a time to report the exact error position.</p>
+<p>Programs that use processes still count each loop iteration so supervision can stop a handler that runs over its budget.</p>

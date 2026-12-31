@@ -178,6 +178,7 @@ layer Wasm(
   fn compare_argument(reg: Int, n: Int) { become compared = Some(Compared { left: reg, right: Num(n) }) }
   fn return_early() { trap("WebAssembly returns only at the end") }
   fn short_float() {}
+  fn small_block(_name: Str) {}
   fn open_frame(_overflow: Option<Key>, provides: Bool) { become framed = provides }
   fn count_step(_stop: Key) { trap("WebAssembly cannot search for counterexamples yet") }
   fn close_frame(n: Int) { become words = n }
@@ -313,6 +314,10 @@ layer Wasm(
   fn accumulate(step: SumStep) { trap("WebAssembly uses the ordinary Float loop") }
   fn skip_printable() { trap("WebAssembly uses the ordinary word scan") }
   fn count_utf8() { become code = w_set(w_number(code, -1), 0) }
+  fn regroup(_bits: Int) { become code = w_set(w_number(code, 0), 0) }
+  fn compact_digits(_bias: Int) { become code = w_set(w_number(code, 0), 0) }
+  fn shuffle_marked() { become code = w_set(w_number(code, 0), 0) }
+  fn shuffle_nibbles() { become code = w_set(w_number(code, 0), 0) }
   fn shift_by(left: Bool, n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), if left { 134 } else { 136 }), 0) }
   fn rotate_left(n: Int) { become code = w_set(w_op(w_number(w_get(code, 0), n), 137), 0) }
   fn release_last(slot: Int) -> Bool { false }

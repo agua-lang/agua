@@ -15,7 +15,7 @@
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
 // 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking, 17416 async completions,
-// 17417 Windows randomness, 17418 process unwind roots. Worker entry and context follow globals_size().
+// 17417 Windows randomness, 17418 process unwind roots, 17419 x64 vector features. Worker entry and context follow globals_size().
 
 // These are single instructions, which the code generator writes in place.
 fn rt_load(at: Int) -> Int
@@ -26,6 +26,8 @@ fn rt_shl(n: Int, by: Int) -> Int
 fn rt_shr(n: Int, by: Int) -> Int
 fn rt_skip_printable(at: Int, end: Int) -> Int
 fn rt_vector_count(s: Int) -> Int
+fn rt_shuffle_nibbles(data: Int, table: Int, out: Int) -> Int
+fn rt_shuffle_marked(data: Int, literals: Int, table: Int, at: Int, marker: Int) -> Int
 fn rt_global(i: Int) -> Int
 fn rt_ptr(text: Str) -> Int
 fn rt_size(text: Int) -> Int
@@ -165,8 +167,9 @@ fn rt_copy(to: Int, from: Int, n: Int) {
 
 // Dying objects wait in a list linked through their owner count, so dropping a long chain does not recurse.
 fn rt_free(p: Int) {
-  // A text owns nothing else, so freeing one can never recurse.
-  if rt_load(rt_load(p + 8)) == 3 {
+  // Neither text nor bytes own children. Both reserve one trailing byte.
+  let kind = rt_load(rt_load(p + 8))
+  if kind == 3 || kind == 7 {
     rt_give_back(p, 33 + rt_load(p + 24))
   } else if rt_load(rt_global(5)) == 0 {
     rt_store(rt_global(5), 1)
@@ -1287,11 +1290,76 @@ fn rt_push_slice(b: Int, s: Int, from: Int, to: Int) -> Int {
   out
 }
 
+// A full byte scan that appends two table entries per input. Inputs are borrowed.
+// Short tables are legal if every actual index fits. Keep the original trap order.
+fn rt_expand_nibbles(data: Int, table: Int, t: Int) -> Int {
+  let n = rt_load(data + 16)
+  let length = n * 2
+  let out = rt_sized(t, length, length, 33 + length)
+  let done = if n >= 16 && rt_size(table) >= 16 { rt_shuffle_nibbles(data, table, out) } else { 0 }
+  if done == n { out } else { rt_remaining_nibbles(data, table, out, done) }
+}
+// Keep the scalar loop's saved registers out of the vector path.
+fn rt_remaining_nibbles(data: Int, table: Int, out: Int, done: Int) -> Int {
+  let size = rt_size(table)
+  let digits = rt_at(table)
+  for i in done..rt_load(data + 16) {
+    let c = rt_load_byte(data + 32 + i)
+    let hi = rt_shr(c, 4)
+    let lo = bit_and(c, 15)
+    if hi >= size { rt_bad_byte(table, hi) }
+    if lo >= size { rt_bad_byte(table, lo) }
+    rt_store_byte(out + 32 + i * 2, rt_load_byte(digits + hi))
+    rt_store_byte(out + 33 + i * 2, rt_load_byte(digits + lo))
+  }
+  out
+}
+
+// Append a translation, adding two digits after each marker. Only the prefix
+// is owned. Short tables still trap on the first index actually out of range.
+fn rt_expand_marked(data: Int, literals: Int, table: Int, prefix: Int, marker: Int) -> Int {
+  let n = rt_load(data + 16)
+  let start = rt_load(prefix + 16)
+  let out = if start == 0 && n > 5 {
+    let t = rt_load(prefix + 8)
+    rt_rel(prefix)
+    rt_sized(t, 0, n * 3, 33 + n * 3)
+  } else { rt_bytes_room(prefix, n * 3) }
+  let at = out + 32
+  let written = if n >= 32 && rt_size(literals) >= 256 && rt_size(table) >= 16 {
+    rt_shuffle_marked(data, literals, table, at + start, marker)
+  } else { 0 }
+  let chars = rt_at(literals)
+  let digits = rt_at_too(table)
+  let done = if written == 0 { 0 } else { bit_and(n, -32) }
+  let len = for i in done..n with j = start + written {
+    let c = rt_load_byte(data + 32 + i)
+    if c >= rt_size(literals) { rt_bad_byte(literals, c) }
+    let first = rt_load_byte(chars + c)
+    rt_store_byte(at + j, first)
+    if first != marker { j + 1 } else {
+      let hi = rt_shr(c, 4)
+      let lo = bit_and(c, 15)
+      if hi >= rt_size(table) { rt_bad_byte(table, hi) }
+      if lo >= rt_size(table) { rt_bad_byte(table, lo) }
+      rt_store_byte(at + j + 1, rt_load_byte(digits + hi))
+      rt_store_byte(at + j + 2, rt_load_byte(digits + lo))
+      j + 3
+    }
+  }
+  rt_store(out + 16, len)
+  out
+}
+
 fn rt_empty_bytes(t: Int) -> Int { rt_sized(t, 0, 16, 49) }
 fn rt_push_bytes(b: Int, value: Int, width: Int) -> Int {
   let n = rt_load(b + 16)
   let s = if rt_load(b) == 1 && n + width <= rt_load(b + 24) { b } else { rt_bytes_room(b, width) }
-  if width == 1 { rt_store_byte(s + n + 32, value) } else { rt_put_bytes(s + n + 32, value, width) }
+  // Only the low `width` bytes become visible. A full store into spare capacity
+  // avoids reading the previous append back into the next one.
+  if width == 1 { rt_store_byte(s + n + 32, value) }
+  else if width <= 8 && n + 8 <= rt_load(s + 24) { rt_store(s + n + 32, value) }
+  else { rt_put_bytes(s + n + 32, value, width) }
   rt_store(s + 16, n + width)
   s
 }
@@ -1355,17 +1423,18 @@ fn rt_get_bytes(at: Int, width: Int) -> Int {
   if width >= 8 { rt_load(at) } else if width <= 0 { 0 } else { rt_shr(rt_load(at + width - 8), 64 - width * 8) }
 }
 fn rt_copy_text(b: Int, from: Int, to: Int) -> Int {
-  rt_in_bytes(b, from, to, rt_ptr("a call to `copy_text`"))
   // A finished buffer has the layout of a long text, including room for the final zero.
   if from == 0 && to >= 8 && to == rt_load(b + 16) && rt_load(b) == 1 {
     rt_store(b + 8, rt_text_type())
     rt_store_byte(b + 32 + to, 0)
     b
-  } else {
-    let s = rt_text(b + from + 32, to - from)
-    rt_rel(b)
-    s
-  }
+  } else { rt_copy_range(b, from, to) }
+}
+fn rt_copy_range(b: Int, from: Int, to: Int) -> Int {
+  rt_in_bytes(b, from, to, rt_ptr("a call to `copy_text`"))
+  let s = rt_text(b + from + 32, to - from)
+  rt_rel(b)
+  s
 }
 fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
   rt_in_bytes(b, from, to, rt_ptr("a call to `copy_bytes`"))

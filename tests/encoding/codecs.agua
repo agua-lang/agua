@@ -32,6 +32,19 @@ fn accepted(s: Str, kind: encoding::Base64) -> Int fails Int {
 
 fn error_at(s: Str, kind: encoding::Base64) -> Int { accepted(s, kind) catch { i => i } }
 
+test "every byte outside the selected Base64 alphabet fails at its own position" {
+  for kind in [encoding::StandardNoPad, encoding::UrlNoPad] {
+    let suffix = if kind == encoding::StandardNoPad { "+/" } else { "-_" }
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" ++ suffix
+    for c in 0..256 {
+      let text = empty_bytes().push_text("AAAAAAA").push_bytes(c, 1).copy_text(0, 8)
+      let index = for i in 0..64 with found = -1 { if alphabet.byte(i) == c { i } else { found } }
+      if index < 0 { assert error_at(text, kind) == 7 }
+      else { assert encoding::from_base64(text, kind)?.byte_at(5) == index }
+    }
+  }
+}
+
 test "Blood strict decoding rejects aliases and misplaced padding" {
   assert error_at("AB==", encoding::Standard) == 1
   assert error_at("aGVsbG8", encoding::Standard) == 7
@@ -110,4 +123,29 @@ test "arbitrary bytes survive each encoding" (data: Bytes) {
 
 test "query pairs round trip in order" (pairs: List<encoding::Pair>) {
   assert encoding::from_query(encoding::query(pairs))? == pairs
+}
+
+// Run outside the search harness too: only ordinary builds can skip loop steps.
+fn main() needs Console fails Int {
+  for n in [0, 1, 7, 16, 31, 32, 33, 39, 40, 41, 47, 48, 49, 255, 256, 257] {
+    let data = for i in 0..n with b = empty_bytes() { b.push_bytes((137 * i + n) % 256, 1) }
+    assert encoding::from_hex(encoding::hex(data, encoding::Upper))? == data
+    for kind in [encoding::Standard, encoding::UrlNoPad] {
+      assert encoding::from_base64(encoding::base64(data, kind), kind)? == data
+    }
+    assert encoding::from_base32(encoding::base32(data, encoding::Classic), encoding::Classic)? == data
+    assert (encoding::from_percent_bytes(encoding::percent_bytes(data, encoding::Form), encoding::Form) catch { _ => trap("escape") }) == data
+  }
+  let valid = for _ in 0..132 with b = empty_bytes() { b.push_bytes(65, 1) }
+  // A partial vector reads overlapping groups. Report the original position
+  // whether the bad digit occurs in the first half, both halves or only the last.
+  for n in [32, 44, 60, 132] {
+    for i in 0..n {
+      for bad in [33, 193] {
+        let s = valid.set_bytes(i, bad, 1).copy_text(0, n)
+        assert error_at(s, encoding::Standard) == i
+      }
+    }
+  }
+  Console.print("encoding ok")
 }

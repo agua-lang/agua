@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "faster-encoding", title: "Faster hex, Base64, Base32 and percent encoding", date: "2026-12-31", version: "0.25.0",
+      summary: "Native programs can encode blocks of bytes at once and still report the exact position of a bad Base64 digit.",
+      body: embed "changelog/faster-encoding.html",
+    },
+    Update {
       slug: "encoding", title: "Encode URL components, form queries and binary data", date: "2026-12-31", version: "0.25.0",
       summary: "The encoding gota preserves repeated form fields and checks Base64, Base32 and hexadecimal input.",
       body: embed "changelog/encoding.html",

@@ -186,7 +186,9 @@ fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
   } else {
     match e.kind {
       KVar(id, mention) => if soon {
-        if Gen.is_last(mention) { Ours(Gen.var_slot(id), t) } else { Theirs(Gen.var_slot(id)) }
+        if Gen.is_last(mention) && !(t == TyStr && Gen.lower_bound(id) != None) {
+          Ours(Gen.var_slot(id), t)
+        } else { Theirs(Gen.var_slot(id)) }
       } else {
         value(e, false)
         Ours(stash(t), t)
@@ -476,12 +478,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     }
     KIndex(index, list) => {
       let depth = Gen.depth()
-      let i = look(index, is_moveless(list))
-      let xs = borrow_path(list)
-      fetch(1, i)
-      let outside = Machine.new_label()
-      Gen.add_cold(ColdItem(outside, place_of(e.span)))
-      Machine.load_item(outside, false)
+      let xs = borrow_item(index, list, e.span)
       if is_boxed(ty) { Machine.add_owner(ty == TyStr) }
       done_looking([xs])
       Gen.set_depth(depth)
@@ -582,12 +579,16 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     KLet(id, inner) => {
       value(inner, false)
       let t = known_type(inner.ty)
-      Gen.set_var(id, stash(t))
+      // Text literals have no owner to release, even when selected at run time.
+      let length = if t == TyStr { literal_length(inner) } else { -1 }
+      if length >= 0 { Gen.set_bound(id, length) }
+      Gen.set_var(id, stash(if length >= 0 { TyInt } else { t }))
       if t == TyInt {
         match minimum_value(inner) { Some(n) => Gen.set_bound(id, n), None => () }
       }
     }
-    KLoop(l) => if l.apart { parallel_over(ty, l) } else if Gen.whole().layered.has("@") || !fill_list(ty, l) && !sum_bytes(ty, l) && !collect_words(ty, l) { loop_over(ty, l) }
+    KLoop(l) => if l.apart { parallel_over(ty, l) } else if Gen.whole().layered.has("@") ||
+        !fill_list(ty, l) && !sum_bytes(ty, l) && !collect_words(ty, l) && !fill_bytes(ty, l) { loop_over(ty, l) }
     KProvide(name, args, body, mailbox) => provide_layer(ty, name, args, body, mailbox)
     KCancel(name) => {
       Machine.load_service(0, name)
@@ -806,7 +807,9 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     if power > 0 {
       Machine.shift_by(true, power)
     } else {
-      Machine.apply(op_of(op), by, if Gen.is_raw() { None } else { Some(trap_label("integer overflow in `${op}`", at)) })
+      // The difference of two nonnegative signed integers always fits.
+      let safe = Gen.is_raw() || op == "-" && minimum_value(a).or(-1) >= 0 && minimum_value(b).or(-1) >= 0
+      Machine.apply(op_of(op), by, if safe { None } else { Some(trap_label("integer overflow in `${op}`", at)) })
     }
   } else if op == "/" || op == "%" {
     let by = two(a, b)
@@ -832,6 +835,23 @@ fn binary_value(op: Str, a: TExpr, b: TExpr, at: Span) needs Gen, Machine {
     } else if safe {
       into_second(by)
       Machine.divide(op == "%")
+    } else if op == "%" && Gen.whole().target != "wasm" {
+      // Remainder by -1 is zero, even when the quotient would overflow.
+      into_second(by)
+      Machine.compare_argument(1, 0)
+      Machine.jump_if(if_equal(), trap_label("division by zero", at))
+      // ARM64 sdiv wraps the overflowing quotient, so msub still gives zero.
+      if Gen.whole().target.ends_with("arm64") || minimum_value(b).or(-1) >= 0 { Machine.divide(true) } else {
+        let ordinary = Machine.new_label()
+        let end = Machine.new_label()
+        Machine.compare_argument(1, -1)
+        Machine.jump_if(if_unequal(), ordinary)
+        Machine.number(0, 0)
+        Machine.jump(end)
+        Machine.place_label(ordinary)
+        Machine.divide(true)
+        Machine.place_label(end)
+      }
     } else {
       into_second(by)
       put_place(2, place_of(at))
@@ -928,10 +948,44 @@ fn compare_option(a: TExpr, b: TExpr) -> Bool needs Gen, Machine {
   }
 }
 
+fn borrow_item(index: TExpr, list: TExpr, at: Span) -> Seen needs Gen, Machine {
+  let i = look(index, is_moveless(list))
+  let xs = borrow_path(list)
+  fetch(1, i)
+  let outside = Machine.new_label()
+  Gen.add_cold(ColdItem(outside, place_of(at)))
+  Machine.load_item(outside, false)
+  xs
+}
+
 // Compares two values and returns the condition under which `op` holds.
 fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
   let t = known_type(a.ty)
-  if !is_boxed(t) {
+  let short = match b.kind { KStr(s) => short_text(s), _ => None }
+  let tag = match b.kind { KMake(tag, fields, None) => if fields == [] { Some(tag) } else { None }, _ => None }
+  if (op == "==" || op == "!=") && short != None && (match a.kind { KIndex(_, _) => true, _ => false }) {
+    let depth = Gen.depth()
+    match a.kind {
+      KIndex(index, list) => {
+        let owner = borrow_item(index, list, a.span)
+        Machine.apply(OpXor, Num(must(short)), None)
+        done_looking([owner])
+      }
+      _ => ()
+    }
+    Gen.set_depth(depth)
+    Machine.apply(OpCompare, Num(0), None)
+    condition_of(op)
+  } else if tag != None && (op == "==" || op == "!=") {
+    let depth = Gen.depth()
+    let owner = look(a, true)
+    fetch(0, owner)
+    Machine.load_at(0, 0, 16)
+    done_looking([owner])
+    Gen.set_depth(depth)
+    Machine.apply(OpCompare, Num(must(tag)), None)
+    condition_of(op)
+  } else if !is_boxed(t) {
     if t == TyUnit {
       value(a, false)
       value(b, false)
@@ -1079,12 +1133,65 @@ fn indexed_input(e: TExpr, i: Int, acc: Int) -> Int {
   }
 }
 
-// Borrow the inputs of two pure collection loops. Neither shortcut can read
-// its accumulator as an input. Searches still need to count individual steps.
+// Recognize the two table lookups in table.byte(c >> 4) + table.byte(c & 15) * 256.
+// Both indexes must come from the same byte and both reads from the same text.
+fn nibble_table(e: TExpr, byte_id: Int, high: Bool) -> Int {
+  match e.kind {
+    KCall("byte", _, args) => match args[0].kind {
+      KVar(id, _) => match args[1].kind {
+        KCall(op, _, parts) => if op == (if high { "shift_right" } else { "bit_and" }) &&
+            reads_id(parts[0], byte_id) && constant(parts[1]) == Some(if high { 4 } else { 15 }) { id } else { -1 }
+        _ => -1
+      }
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+// Borrow the inputs of pure collection loops. No shortcut may read its
+// accumulator as an input. Searches still need to count individual steps.
 fn collect_words(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
   if l.acc == None || Gen.is_raw() || Gen.whole().cases != None || Gen.whole().live { false } else {
     let a = must(l.acc)
     match only(l.body).kind {
+      KBlock(body) => if (body.len() == 2 || body.len() == 3) && constant(l.iter) == Some(0) && l.end != None {
+        let source = match must(l.end).kind {
+          KCall("byte_count", _, args) => match args[0].kind { KVar(id, _) => id, _ => -1 }
+          _ => -1
+        }
+        let byte_id = match body[0].kind {
+          KLet(id, read) => match read.kind {
+            KCall("byte_at", _, args) => if reads_id(args[0], source) && reads_id(args[1], l.id) { id } else { -1 }
+            _ => -1
+          }
+          _ => -1
+        }
+        let table = match body[1].kind {
+          KCall("push_bytes", _, args) => if reads_id(args[0], a.id) && constant(args[2]) == Some(2) {
+            match args[1].kind {
+              KBin("+", hi, lo) => match lo.kind {
+                KBin("*", digit, scale) => {
+                  let id = nibble_table(hi, byte_id, true)
+                  if constant(scale) == Some(256) && id == nibble_table(digit, byte_id, false) { id } else { -1 }
+                }
+                _ => -1
+              }
+              _ => -1
+            }
+          } else { -1 }
+          _ => -1
+        }
+        if body.len() == 3 { marked_bytes(body, source, byte_id, a) catch { _ => false } }
+        else if source < 0 || byte_id < 0 || table < 0 || Gen.view_slot(table) != None ||
+            (match a.init.kind { KCall("empty_bytes", _, _) => false, _ => true }) { false } else {
+          Machine.load_slot(0, Gen.var_slot(source))
+          Machine.load_slot(1, Gen.var_slot(table))
+          Machine.address(2, TypeKey(ty), 0)
+          Machine.call_piece(raw("rt_expand_nibbles"))
+          true
+        }
+      } else { false }
       KCall("put", _, args) => if l.end == None && ty == TyNamed("Map", [TyInt, TyUnit]) &&
           reads_id(args[0], a.id) && reads_id(args[1], l.id) && args[2].kind == KUnit &&
           (match a.init.kind { KCall("map", _, _) => true, _ => false }) {
@@ -1114,6 +1221,97 @@ fn collect_words(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
         } else { false }
       } else { false }
       _ => false
+    }
+  }
+}
+
+// With no use of the buffer except the final append, it stays private even
+// when computing the next word can fail. Keep its owner live for that failure.
+fn fill_bytes(ty: Ty, l: TLoop) -> Bool needs Gen, Machine {
+  if ty != TyNamed("Bytes", []) || l.acc == None || l.end == None || constant(l.iter) != Some(0) ||
+      Gen.is_raw() || Gen.whole().cases != None || Gen.whole().live || Gen.whole().target == "wasm" { false } else {
+    let acc = must(l.acc)
+    let body = match l.body.kind { KBlock(all) => all, _ => [l.body] }
+    let last = body.len() - 1
+    let args = if last < 0 { [] } else { match body[last].kind { KCall("push_bytes", _, xs) => xs, _ => [] } }
+    let width = if args == [] { 0 } else { constant(args[2]).or(0) }
+    if width < 1 || width > 8 || !reads_id(args[0], acc.id) ||
+        (match acc.init.kind { KCall("empty_bytes", _, _) => false, _ => true }) { false } else {
+      let word = TExpr { ..l.body, ty: TyInt, kind: KBlock(body.set(last, args[1])) }
+      if reads(word, map()).has(any_of(acc.id)) { false } else {
+        let depth = Gen.depth()
+        let count = Gen.held().len()
+        value(must(l.end), false)
+        let limit = stash(TyInt)
+        // Failures can stop the first pass. Bound the reservation before
+        // multiplying and leave a word of room for a partial final group.
+        let small = Machine.new_label()
+        let reserve = Machine.new_label()
+        Machine.apply(OpCompare, Num((65536 - 41) / width + 1), None)
+        Machine.jump_if(if_unsigned_at_least(), small)
+        if width != 1 { Machine.apply(OpMul, Num(width), None) }
+        Machine.apply(OpAdd, Num(8), None)
+        Machine.jump(reserve)
+        Machine.place_label(small)
+        Machine.number(0, 16)
+        Machine.place_label(reserve)
+        Machine.copy(2, 0)
+        Machine.apply(OpAdd, Num(33), None)
+        Machine.copy(3, 0)
+        Machine.number(1, 0)
+        Machine.address(0, TypeKey(ty), 0)
+        Machine.call_piece(raw("rt_sized"))
+        let slot = stash(ty)
+        let index = Gen.new_slot()
+        Gen.set_var(l.id, index)
+        if regroup_bytes(body, l.id, width, slot, limit) {
+          Machine.store_slot(index, 0)
+        } else { Machine.clear_slot(index) }
+        let around = Gen.open_region()
+        let top = Machine.new_label()
+        let slow = Machine.new_label()
+        let next = Machine.new_label()
+        let done = Machine.new_label()
+        Machine.place_label(top)
+        Machine.load_slot(0, index)
+        Machine.apply(OpCompare, InSlot(limit), None)
+        Machine.jump_if(if_at_least(), done)
+        value(word, false)
+        Machine.copy(2, 0)
+        Machine.load_slot(3, slot)
+        // Derive the offset from the loop index rather than waiting for the
+        // preceding pass to write back the length.
+        Machine.load_slot(0, index)
+        if width != 1 { Machine.apply(OpMul, Num(width), None) }
+        Machine.load_at(1, 3, 24)
+        Machine.apply(OpAdd, Num(8), None)
+        Machine.apply(OpCompare, Second, None)
+        Machine.jump_if(if_more(), slow)
+        Machine.apply(OpAdd, InSlot(slot), None)
+        Machine.store_at(0, 24, 2)
+        Machine.jump(next)
+        Machine.place_label(slow)
+        Machine.apply(OpSub, Num(8), None)
+        Machine.store_at(3, 16, 0)
+        Machine.copy(0, 3)
+        Machine.copy(1, 2)
+        Machine.number(2, width)
+        Machine.call_piece(raw("rt_push_bytes"))
+        Machine.store_slot(slot, 0)
+        Machine.place_label(next)
+        Machine.count_up(index)
+        Machine.jump(top)
+        Machine.place_label(done)
+        Gen.set_region(around)
+        Machine.load_slot(0, index)
+        if width != 1 { Machine.apply(OpMul, Num(width), None) }
+        Machine.load_slot(1, slot)
+        Machine.store_at(1, 16, 0)
+        take_slot(0, slot, ty)
+        close_scope(count, ty)
+        Gen.set_depth(depth)
+        true
+      }
     }
   }
 }
@@ -2313,6 +2511,16 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       Machine.count_utf8()
       true
     }
+    "rt_shuffle_nibbles" => if !Gen.is_raw() { false } else {
+      arguments(args, in_order(args.len()), 0)
+      Machine.shuffle_nibbles()
+      true
+    }
+    "rt_shuffle_marked" => if !Gen.is_raw() { false } else {
+      arguments(args, in_order(args.len()), 0)
+      Machine.shuffle_marked()
+      true
+    }
     "shift_left" => is_small(args[1]) && shift_value(true, args)
     "shift_right" => is_small(args[1]) && shift_value(false, args)
     "bit_and" => bits(OpAnd, args)
@@ -2445,6 +2653,10 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "byte_count" => size_of(args[0])
+    "empty_bytes" => {
+      Machine.address(0, NothingKey(TyNamed("Bytes", [])), 0)
+      true
+    }
     "byte" => byte_of(args, true)
     "byte_at" => byte_of(args, false)
     "number_at" => word_of_text(args)
@@ -2499,7 +2711,40 @@ fn word_of_text(args: List<TExpr>) -> Bool needs Gen, Machine {
 // earlier words; reserve room for the last full store and the terminating zero.
 fn fixed_text(args: List<TExpr>) -> Bool needs Gen, Machine {
   let n = constant(args[2]).or(0)
-  if constant(args[1]) != Some(0) || n < 8 || n > 128 { false } else {
+  let whole = match args[0].kind {
+    KVar(id, mention) => Gen.is_last(mention) && (match args[2].kind {
+      KCall("byte_count", _, of) => reads_id(of[0], id)
+      _ => false
+    })
+    _ => false
+  }
+  if constant(args[1]) != Some(0) { false } else if whole && Gen.whole().target != "wasm" {
+    // The bounds of b.copy_text(0, b.byte_count()) are valid by construction.
+    // Transfer a unique buffer in place; shared and inline texts still copy.
+    let slow = Machine.new_label()
+    let done = Machine.new_label()
+    value(args[0], false)
+    Machine.load_at(2, 0, 16)
+    Machine.compare_argument(2, 8)
+    Machine.jump_if(if_less(), slow)
+    Machine.load_at(1, 0, 0)
+    Machine.compare_argument(1, 1)
+    Machine.jump_if(if_unequal(), slow)
+    Machine.address(1, TypeKey(TyStr), 0)
+    Machine.store_at(0, 8, 1)
+    Machine.copy(3, 0)
+    Machine.copy(1, 2)
+    Machine.apply(OpAdd, Second, None)
+    Machine.number(1, 0)
+    Machine.store_byte(32)
+    Machine.copy(0, 3)
+    Machine.jump(done)
+    Machine.place_label(slow)
+    Machine.number(1, 0)
+    Machine.call_piece(raw("rt_copy_range"))
+    Machine.place_label(done)
+    true
+  } else if n < 8 || n > 128 { false } else {
     let parts = text_parts(args[0], n, [])
     if parts == [] { false } else {
       let depth = Gen.depth()
@@ -2669,9 +2914,17 @@ fn read_short(outside: Option<Int>) needs Machine {
 
 fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
   let depth = Gen.depth()
+  let length = match args[0].kind { KVar(id, _) => Gen.lower_bound(id).or(-1), _ => -1 }
+  // A byte is always a valid index into a literal table with 256 entries.
+  // Read it directly in register 0, keeping the inner read's bounds check.
+  let lookup = text && length >= 256 && (match args[1].kind {
+    KCall(name, _, _) => name == "byte" || name == "byte_at"
+    _ => false
+  })
   let outside = Machine.new_label()
-  Gen.add_cold(ColdBounds(outside, "rt_bad_byte"))
-  match (match args[0].kind { KVar(id, _) => Gen.view_slot(id), _ => None }) {
+  let view = match args[0].kind { KVar(id, _) => Gen.view_slot(id), _ => None }
+  if !lookup || view != None { Gen.add_cold(ColdBounds(outside, "rt_bad_byte")) }
+  match view {
     Some(slot) => {
       // Check against the view before adding the offset. A negative index
       // must not reach a valid byte of the original prefix.
@@ -2686,17 +2939,23 @@ fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
       Machine.load_slot(0, slot)
       read_text(Some(outside))
     }
-    None => {
-      // Computing an offset like n - 1 from two plain integers cannot move the text.
-      let plain = match args[1].kind {
-        KBin(_, a, b) => is_easy(a) && is_easy(b)
-        _ => is_moveless(args[1])
+    None => if lookup {
+      value(args[1], false)
+      match args[0].kind { KVar(id, _) => Machine.apply(OpAdd, InSlot(Gen.var_slot(id)), None), _ => () }
+      Machine.load_byte(32)
+    } else {
+      // `turns` keeps a variable alive through evaluation of its index.
+      let s = look(args[0], is_variable(args[0]))
+      if is_variable(args[0]) && !is_easy(args[1]) {
+        value(args[1], false)
+        Machine.copy(1, 0)
+        fetch(0, s)
+      } else {
+        let i = look(args[1], true)
+        fetch(0, s)
+        fetch(1, i)
       }
-      let s = look(args[0], plain)
-      let i = look(args[1], true)
-      fetch(0, s)
-      fetch(1, i)
-      if text { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
+      if text && length < 8 { read_text(Some(outside)) } else { Machine.load_item(outside, true) }
       done_looking([s])
     }
   }
@@ -2838,11 +3097,26 @@ fn guard_for(e: TExpr) -> Option<Guard> needs Gen {
 
 // Only immutable bindings carry facts. In particular a loop accumulator may
 // have a different sign on every pass, whatever its initial value was.
+fn literal_length(e: TExpr) -> Int {
+  match only(e).kind {
+    KStr(s) => s.size()
+    KIf(_, yes, Some(no)) => {
+      let a = literal_length(yes)
+      let b = literal_length(no)
+      if a < b { a } else { b }
+    }
+    _ => -1
+  }
+}
+
 fn minimum_value(e: TExpr) -> Option<Int> needs Gen {
   match e.kind {
     KVar(id, _) => Gen.lower_bound(id)
     KCall("bit_and", _, args) => if constant(args[1]).or(-1) >= 0 || constant(args[0]).or(-1) >= 0 { Some(0) } else { None }
     KCall("size", _, _) => Some(0)
+    KCall("byte_count", _, _) => Some(0)
+    KCall("byte", _, _) => Some(0)
+    KCall("byte_at", _, _) => Some(0)
     KMatch(_, arms) => {
       let nonnegative = for arm in arms with ok = true { ok && minimum_value(only(arm.body)).or(-1) >= 0 }
       if nonnegative { Some(0) } else { None }

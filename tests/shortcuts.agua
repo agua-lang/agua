@@ -13,7 +13,42 @@ fn texts() -> List<Str> {
   }
 }
 fn middle(s: Str) -> Option<Str> { Some(s.slice(1, s.size() - 1)) }
+fn expand(data: Bytes, digits: Str) -> Bytes {
+  for i in 0..data.byte_count() with out = empty_bytes() {
+    let c = data.byte_at(i)
+    out.push_bytes(digits.byte(shift_right(c, 4)) + digits.byte(bit_and(c, 15)) * 256, 2)
+  }
+}
+fn triples(n: Int, stop: Int) -> Bytes fails Int {
+  for i in 0..n with out = empty_bytes() {
+    if i == stop { fail i }
+    out.push_bytes(-1 - i, 3)
+  }
+}
 fn main() needs Console {
+  // Empty ranges, a partial last word and growth beyond the initial reservation.
+  for n in [-1, 0, 1, 21831, 21832, 50000] {
+    let bytes = triples(n, -1) catch { _ => trap("unexpected stop") }
+    assert bytes.byte_count() == (if n < 0 { 0 } else { 3 * n })
+    for i in 0..n { assert bytes.number_at(i * 3, 3) == 16777215 - i }
+  }
+  let stopped = triples(9223372036854775807, 17) catch { i => { assert i == 17; empty_bytes() } }
+  assert stopped.byte_count() == 0
+  let prefix = for i in 0..9 with b = empty_bytes() { b.push_bytes(b.byte_count(), 1) }
+  assert prefix.byte_at(prefix.byte_count() - 1) == 8
+  // Every byte and every tail length, with a table that isn't a hex alphabet.
+  let digits = "pqrsABCD9876!?xy"
+  for n in 0..260 {
+    let data = for i in 0..n with b = empty_bytes() { b.push_bytes(i % 256, 1) }
+    let out = expand(data, digits)
+    assert out.byte_count() == 2 * n
+    for i in 0..n {
+      assert out.byte_at(2 * i) == digits.byte(data.byte_at(i) / 16)
+      assert out.byte_at(2 * i + 1) == digits.byte(data.byte_at(i) % 16)
+    }
+  }
+  let small = for _ in 0..17 with b = empty_bytes() { b.push_bytes(16, 1) }
+  assert expand(small, "xy").copy_text(30, 34) == "yxyx"
   for n in edges() { Console.print("${n} [${n}] ${"${n}".parse_int() == Some(n)} ${n % 1024} ${n % 4611686018427387904}") }
   // Fixed-size fills, shared updates, then an edit of the last element in the private copy.
   let filled = for _ in 3..10 with xs = [] { xs.push(-9) }

@@ -4,14 +4,18 @@ pub enum Problem { BadEscape(Int), InvalidUtf8(Int) }
 
 fn escape(out: Bytes, data: Bytes, kind: Escape) -> Bytes {
   let hex = "0123456789ABCDEF"
-  let extra = if kind == Form { 42 } else { 126 }
-  let space = if kind == Form { 32 } else { -1 }
+  // Each byte maps to a literal or the prefix of a three-byte escape.
+  // Form also maps space to '+', keeps '*' and escapes '~'.
+  let literals = if kind == Form {
+    "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%+%%%%%%%%%*%%-.%0123456789%%%%%%%ABCDEFGHIJKLMNOPQRSTUVWXYZ%%%%_%abcdefghijklmnopqrstuvwxyz%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%"
+  } else {
+    "%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%-.%0123456789%%%%%%%ABCDEFGHIJKLMNOPQRSTUVWXYZ%%%%_%abcdefghijklmnopqrstuvwxyz%%%~%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%"
+  }
   for i in 0..data.byte_count() with buf = out {
     let c = data.byte_at(i)
-    let lower = bit_or(c, 32)
-    if lower >= 97 && lower <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 95 || c == extra { buf.push_bytes(c, 1) }
-    else if c == space { buf.push_bytes(43, 1) }
-    else { buf.push_bytes(37 + hex.byte(shift_right(c, 4)) * 256 + hex.byte(bit_and(c, 15)) * 65536, 3) }
+    let first = literals.byte(c)
+    if first != 37 { buf.push_bytes(first, 1) }
+    else { buf.push_bytes(first + shift_left(hex.byte(shift_right(c, 4)), 8) + shift_left(hex.byte(bit_and(c, 15)), 16), 3) }
   }
 }
 

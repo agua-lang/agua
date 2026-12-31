@@ -6,18 +6,38 @@ pub fn base32(data: Bytes, kind: Base32) -> Str ensures result.size() >= data.by
   let alphabet = if kind == Classic || kind == ClassicNoPad { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }
     else { "0123456789ABCDEFGHIJKLMNOPQRSTUV" }
   let n = data.byte_count()
-  let out = for i in 0..(n + 4) / 5 with out = empty_bytes() {
-    let start = i * 5
-    let count = if n - start < 5 { n - start } else { 5 }
-    let word = for j in 0..count with w = 0 { w * 256 + data.byte_at(start + j) }
-    let digits = (count * 8 + 4) / 5
-    let aligned = shift_left(word, digits * 5 - count * 8)
-    let size = if pad32(kind) { 8 } else { digits }
-    let packed = for j in 0..size with p = 0 {
-      let c = if j >= digits { 61 } else { alphabet.byte(bit_and(shift_right(aligned, (digits - j - 1) * 5), 31)) }
-      bit_or(p, shift_left(c, j * 8))
-    }
-    out.push_bytes(packed, size)
+  // A full group always has eight digits. Only the last partial group needs padding.
+  let groups = n / 5
+  let full = for i in 0..groups with out = empty_bytes() {
+    let j = i * 5
+    let word = shift_left(data.byte_at(j), 32) + shift_left(data.byte_at(j + 1), 24)
+      + shift_left(data.byte_at(j + 2), 16) + shift_left(data.byte_at(j + 3), 8) + data.byte_at(j + 4)
+    let low = alphabet.byte(shift_right(word, 35))
+      + shift_left(alphabet.byte(bit_and(shift_right(word, 30), 31)), 8)
+      + shift_left(alphabet.byte(bit_and(shift_right(word, 25), 31)), 16)
+      + shift_left(alphabet.byte(bit_and(shift_right(word, 20), 31)), 24)
+    let high = alphabet.byte(bit_and(shift_right(word, 15), 31))
+      + shift_left(alphabet.byte(bit_and(shift_right(word, 10), 31)), 8)
+      + shift_left(alphabet.byte(bit_and(shift_right(word, 5), 31)), 16)
+      + shift_left(alphabet.byte(bit_and(word, 31)), 24)
+    out.push_bytes(bit_or(low, shift_left(high, 32)), 8)
+  }
+  let count = n - groups * 5
+  let out = if count == 0 { full } else {
+    let start = n - count
+    let a = data.byte_at(start)
+    let b = if count >= 2 { data.byte_at(start + 1) } else { 0 }
+    let c = if count >= 3 { data.byte_at(start + 2) } else { 0 }
+    let d = if count == 4 { data.byte_at(start + 3) } else { 0 }
+    let low = alphabet.byte(shift_right(a, 3))
+      + shift_left(alphabet.byte(bit_and(a, 7) * 4 + shift_right(b, 6)), 8)
+      + shift_left(if count < 2 { 61 } else { alphabet.byte(bit_and(shift_right(b, 1), 31)) }, 16)
+      + shift_left(if count < 2 { 61 } else { alphabet.byte(bit_and(b, 1) * 16 + shift_right(c, 4)) }, 24)
+    let high = (if count < 3 { 61 } else { alphabet.byte(bit_and(c, 15) * 2 + shift_right(d, 7)) })
+      + shift_left(if count < 4 { 61 } else { alphabet.byte(bit_and(shift_right(d, 2), 31)) }, 8)
+      + shift_left(if count < 4 { 61 } else { alphabet.byte(bit_and(d, 3) * 8) }, 16)
+      + shift_left(61, 24)
+    full.push_bytes(bit_or(low, shift_left(high, 32)), if kind == Classic || kind == ExtendedHex { 8 } else { (count * 8 + 4) / 5 })
   }
   out.copy_text(0, out.byte_count())
 }

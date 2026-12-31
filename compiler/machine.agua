@@ -22,7 +22,7 @@ enum Key {
   ReleaseKey,
   TextKey(Str),
   TextsKey(List<Str>),
-  NothingKey(Ty), // the empty list of this type
+  NothingKey(Ty), // the empty list or byte buffer of this type
   TypeKey(Ty),
   LayerOpsKey(Str),
   HostOpsKey(Str),
@@ -131,6 +131,7 @@ service Machine {
   fn return_early()
   // Before the frame of rt_fp_short: return bits or fall through with s intact.
   fn short_float()
+  fn small_block(name: Str)
   // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
   // place, so some of its slots need addresses.
   fn open_frame(overflow: Option<Key>, provides: Bool)
@@ -212,6 +213,15 @@ service Machine {
   fn skip_printable()
   // Count a heap text of at least 64 bytes, or return -1 for the portable path.
   fn count_utf8()
+  // Source, table and destination objects in 0..2. Return the number of input
+  // bytes translated in complete blocks. Both inputs have at least 16 bytes.
+  fn shuffle_nibbles()
+  // Source, alphabet, private output and group count in 0..3. Return groups written.
+  fn regroup(bits: Int)
+  fn compact_digits(bias: Int)
+  // Source, literal table, digits, output address and marker in 0..4.
+  // Return bytes written for all complete 32-byte blocks or zero.
+  fn shuffle_marked()
   // The item of a list for a loop, which has the list and the index in slots.
   fn load_next(list: Int, index: Int, outside: Int)
   // Adds 1 to a slot, which cannot overflow.
@@ -286,6 +296,18 @@ fn x_number(code: Bytes, reg: Int, n: Int) -> Bytes {
 }
 
 fn x_slot(slot: Int) -> Int { -8 * (slot + 1) }
+
+// Return cached worker features in r11. Keep the arguments and rbx intact.
+fn x_features(code: Bytes) -> Bytes {
+  for byte in [
+    // CPUID.1: cache 1 plus the SSSE3 bit. Require POPCNT, OSXSAVE and AVX before XGETBV.
+    77,139,159,88,32,2,0,77,133,219,117,95,80,83,81,82,184,1,0,0,0,15,162,
+    65,137,203,65,129,227,0,2,0,0,65,255,195,129,225,0,2,128,24,129,249,0,2,128,24,117,46,
+    // Require OS support for all ZMM state and CPUID.7: AVX512F and BW before keeping VBMI and VBMI2.
+    49,201,15,1,208,37,230,0,0,0,61,230,0,0,0,117,29,184,7,0,0,0,49,201,15,162,
+    129,227,0,0,1,64,129,251,0,0,1,64,117,6,131,225,66,65,9,203,77,137,159,88,32,2,0,90,89,91,88,
+  ] with out = code { out.push_bytes(byte, 1) }
+}
 
 // Puts back what the registers of slots held before this function, which it kept in the frame.
 fn x_restored(code: Bytes, homes: List<Home>) -> Bytes {
@@ -379,6 +401,27 @@ layer X64(
     }
   }
   fn return_early() { become code = code.push_bytes(195, 1) }
+  fn small_block(name: Str) {
+    // Mirror rt_alloc and rt_give_back before saving a frame. A miss leaves
+    // all the parameters intact for the ordinary runtime function.
+    let path = if name == "rt_push_bytes" {
+      // With one owner, width <= 8 and eight bytes free, write the word
+      // and advance the visible length by just the requested width.
+      [72,131,250,8,119,33,72,131,56,1,117,27,76,139,88,16,
+        77,141,67,8,76,59,64,24,119,13,74,137,76,24,32,73,1,211,76,137,88,16,195]
+    } else if name == "rt_free" {
+      // Only text and bytes (kinds 3 and 7). ceil((room + 33) / 16) = 3 + room / 16.
+      [76,139,88,8,77,139,27,73,131,227,251,73,131,251,3,117,31,76,
+        139,88,24,73,129,251,223,3,0,0,119,18,73,193,235,4,75,139,76,
+        223,88,72,137,8,75,137,68,223,88,195]
+    } else {
+      // Pop globals[8 + (bytes + 15) / 16], install [1, type, length, room].
+      [72,129,254,0,4,0,0,119,49,76,141,94,15,73,193,235,4,79,139,
+        68,223,64,77,133,192,116,31,77,139,8,79,137,76,223,64,73,199,0,
+        1,0,0,0,73,137,64,8,73,137,72,16,73,137,80,24,76,137,192,195]
+    }
+    become code = for b in path with out = code { out.push_bytes(b, 1) }
+  }
   fn short_float() {
     // Save the borrowed string. Inline text branches to 0x153. For heap
     // text rcx = length, rdx = data. At 0x11 strip '-' and set r9 to -1 or 0.
@@ -697,6 +740,116 @@ layer X64(
       15,128,96,112, 91, // constants; pop rbx
     ] with out = code { out.push_bytes(byte, 1) }
   }
+  fn regroup(bits: Int) {
+    let five = bits == 5
+    let block = bits * 8
+    become code = for b in [
+      // Require VBMI, 1..65536 groups, heap inputs and sufficient table, source and output bytes.
+      65,246,195,2,15,132,22,1,0,0,76,141,70,255,73,129,248,255,255,0,0,15,135,5,1,0,0,
+      168,1,15,133,253,0,0,0,246,193,1,15,133,244,0,0,0,72,131,121,16,shift_left(1, bits),15,140,233,0,0,0,
+      76,107,198,if five { 5 } else { 3 },76,59,64,16,15,143,219,0,0,0,
+      76,107,206,if five { 8 } else { 4 },76,59,74,24,15,143,205,0,0,0,
+      // zmm1: byte order; zmm2: shifts; zmm3: 64 digits or two copies of 32 digits.
+      98,241,127,72,111,13,207,0,0,0,98,242,253,72,89,21,189,0,0,0,72,131,193,32,
+      98,if five { 242 } else { 241 },if five { 253 } else { 127 },72,if five { 91 } else { 111 },25,
+      // Mask the input to 40 or 48 bytes. Reverse each group of eight digits into a lane,
+      // extract the indices with vpmultishiftqb, then look up all 64 bytes with vpermb.
+      72,199,193,255,255,255,255,72,193,233,64 - block,196,225,251,146,201,73,131,249,64,114,60,
+      98,241,127,201,111,128,32,0,0,0,98,242,117,72,141,192,98,242,237,72,131,192,98,242,125,72,141,195,
+      98,241,127,72,127,130,32,0,0,0,72,131,192,block,72,131,194,64,73,131,232,block,73,131,233,64,73,131,249,64,115,196,
+      // Mask both ends of the final partial vector. No reads beyond the source length.
+      77,133,201,116,80,68,137,193,73,199,195,255,255,255,255,73,211,227,73,247,211,196,193,251,146,203,
+      98,241,127,201,111,128,32,0,0,0,98,242,117,72,141,192,98,242,237,72,131,192,98,242,125,72,141,195,
+      68,137,201,73,199,195,255,255,255,255,73,211,227,73,247,211,196,193,251,146,203,98,241,127,73,127,130,32,0,0,0,
+      197,248,119,72,137,240,235,76,49,192,235,72,
+    ] with out = x_features(code) { out.push_bytes(b, 1) }
+    become code = for i in 0..8 with out = code { out.push_bytes((7 - i) * bits, 1) }
+    become code = for i in 0..64 with out = code { out.push_bytes((i / 8 + 1) * bits - 1 - i % 8 % bits, 1) }
+  }
+  fn shuffle_marked() {
+    become code = for b in [
+      // Require VBMI and VBMI2. Load the 256 literal translations and the digit table.
+      65,131,227,66,65,131,251,66,15,133,88,1,0,0,76,139,64,16,73,131,224,224,
+      72,131,192,32,73,137,241,98,225,127,72,111,129,32,0,0,0,98,225,127,72,111,
+      137,96,0,0,0,98,225,127,72,111,145,160,0,0,0,98,225,127,72,111,153,224,
+      0,0,0,98,226,125,72,90,98,2,98,226,125,72,122,239,185,15,0,0,0,98,
+      // Each word has a literal, high digit, low digit and unused byte. k1..3 select columns.
+      226,125,72,122,241,72,185,17,17,17,17,17,17,17,17,196,225,251,146,201,72,185,
+      34,34,34,34,34,34,34,34,196,225,251,146,209,72,185,68,68,68,68,68,68,68,
+      68,196,225,251,146,217,196,225,236,69,227,98,225,127,72,111,61,212,0,0,0,98,
+      97,127,72,111,5,10,1,0,0,
+      // Two vpermi2b lookups selected by bit 7, then two nibble shuffles.
+      197,254,111,0,98,242,126,72,41,232,98,241,253,
+      72,111,200,98,178,125,64,117,201,98,241,253,72,111,208,98,178,109,64,117,211,98,
+      241,127,77,111,202,98,241,101,72,113,208,4,98,177,101,72,219,222,98,177,125,72,
+      219,198,98,242,93,64,0,219,98,242,93,64,0,192,
+    ] with out = x_features(code) { out.push_bytes(b, 1) }
+    // Keep every literal and only the digits following a marker. vpcompressb
+    // stores exactly popcnt(k6) bytes, even at the end of the output.
+    become code = for order in [69, 61] with out = code {
+      for b in [98,242,order,64,141,225,98,177,93,76,116,245,196,225,204,69,241,
+        98,242,order,66,141,227,98,242,order,67,141,224,196,225,251,147,206,243,72,15,184,201,
+        98,242,125,78,99,38,72,1,206] with buf = out { buf.push_bytes(b, 1) }
+    }
+    become code = for b in [72,131,192,32,73,131,232,32,15,133,75,255,255,255,197,248,119,
+      72,137,240,76,41,200,233,135,0,0,0,49,192,233,128,0,0,0] with out = code { out.push_bytes(b, 1) }
+    become code = for i in 0..128 with out = code { out.push_bytes(i / 4, 1) }
+  }
+  fn compact_digits(bias: Int) {
+    become code = for b in [
+      // VBMI, 1..65536 groups, both strings long, 128 entries, 4 input and 3 output bytes per group.
+      65,246,195,2,15,132,116,1,0,0,76,141,70,255,73,129,248,255,255,0,
+      0,15,135,99,1,0,0,168,1,15,133,91,1,0,0,246,193,1,15,133,
+      82,1,0,0,72,129,121,16,128,0,0,0,15,140,68,1,0,0,76,141,
+      4,181,0,0,0,0,76,59,64,16,15,143,50,1,0,0,76,141,12,118,
+      76,59,74,24,15,143,36,1,0,0,
+      // Two halves of the table, bias, invalid bits, then multipliers 64:1 and 4096:1.
+      98,241,127,72,111,137,32,0,0,0,98,241,127,72,111,145,96,0,0,0,185,bias,0,0,0,98,242,125,72,122,
+      217,185,192,0,0,0,98,242,125,72,122,225,185,64,1,64,1,98,242,125,
+      72,124,233,185,0,16,1,0,98,226,125,72,124,193,98,225,127,72,111,13,
+      222,0,0,0,73,199,195,255,255,255,255,73,193,235,16,196,193,251,146,211,
+      // Read 64 bytes or mask the last load and store to the remaining groups.
+      69,49,201,73,131,248,64,114,12,98,241,127,72,111,128,32,0,0,0,235,
+      56,68,137,193,73,199,195,255,255,255,255,73,211,227,73,247,211,196,193,251,
+      146,203,67,141,12,64,193,233,2,73,199,195,255,255,255,255,73,211,227,73,
+      247,211,196,193,251,146,211,98,241,127,201,111,128,32,0,0,0,
+      // vpermi2b ignores bit 7. Check it separately, then check the unbiased digits.
+      98,242,126,72,41,216,98,242,117,72,117,194,98,241,125,72,248,195,98,242,125,72,38,
+      228,196,225,228,69,220,73,131,248,64,115,5,196,225,228,65,217,
+      // Combine pairs, then quads. Reverse and compact each 24-bit word.
+      98,242,125,72,4,197,98,177,125,72,245,192,98,242,117,64,
+      141,192,98,241,127,74,127,130,32,0,0,0,196,225,248,152,219,117,27,72,131,192,64,72,131,194,48,
+      73,131,193,16,73,131,232,64,15,135,85,255,255,255,73,137,241,235,15,
+      // Only expose complete valid groups. Resume at the first suspect quartet.
+      196,225,251,147,195,72,15,188,192,193,232,2,73,1,193,197,248,119,
+      76,137,200,235,68,49,192,235,64,
+    ] with out = x_features(code) { out.push_bytes(b, 1) }
+    become code = for i in 0..64 with out = code { out.push_bytes((i / 3 * 4 + 2 - i % 3) % 64, 1) }
+  }
+  fn shuffle_nibbles() {
+    become code = x_features(code)
+    become code = for byte in [
+      // Widen 32 bytes into words. Put the low nibble in the high byte and
+      // use (left | right) & 15 as the two indices into each lane's table.
+      65,246,195,2,116,111,76,139,88,16,73,131,251,32,114,101,72,131,192,32,
+      72,131,194,32,98,242,125,72,90,73,2,185,15,0,0,0,98,242,125,72,
+      122,209,76,137,217,72,131,225,224,98,242,125,72,48,0,98,241,101,72,113,
+      240,8,98,241,125,72,113,208,4,98,243,101,72,37,194,168,98,242,117,72,
+      0,192,98,241,127,72,127,2,72,131,192,32,72,131,194,64,72,131,233,32,
+      117,203,197,248,119,76,137,216,72,131,224,224,233,135,0,0,0,
+      // No SSSE3: return zero. Otherwise xmm0 = table, xmm1 = 16 copies of 15.
+      65,131,251,1,116,127,243,15,111,65,32,102,15,116,201,102,15,113,209,12,102,15,103,201,
+      // Advance rax and rdx to the ends of the whole blocks. r11 counts up from -length.
+      76,139,88,16,73,131,227,240,72,131,192,32,72,131,194,32,76,1,216,74,141,20,90,73,247,219,76,137,217,
+      // Load 16 bytes, isolate low and high nibbles, pshufb twice and interleave high first.
+      243,66,15,111,20,24,102,15,111,218,102,15,113,211,4,102,15,219,209,102,15,219,217,
+      102,15,111,224,102,15,111,232,102,15,56,0,227,102,15,56,0,234,
+      102,15,111,212,102,15,96,229,102,15,104,213,
+      // Store 32 bytes, add 16, loop. Return -rcx or zero.
+      243,66,15,127,36,90,243,66,15,127,84,90,16,73,131,195,16,117,184,
+      72,137,200,72,247,216,235,2,49,192,
+    ] with out = code { out.push_bytes(byte, 1) }
+  }
   fn skip_printable() {
     // SSE2: adding one to a byte and comparing signed > 32 accepts exactly 32..126.
     // Broadcast 32 in xmm2 and -1 in xmm3. Check the last safe start before loading.
@@ -897,8 +1050,12 @@ layer X64(
   }
   fn drop_owner(text: Bool) {
     become calls = true
-    // test al, 1; jne +5; call ..
-    become code = (if text { code.push_bytes(91554216, 4) } else { code }).push_bytes(232, 1).push_bytes(0, 4)
+    // A region can leave empty slots, inline texts and constants behind.
+    // Skip all three. Decrement shared owners here, calling only for the last.
+    if text {
+      become code = for b in [168,1,117,23,72,133,192,116,18,72,131,56,1,124,12,116,5,72,255,8,235,5] with out = code { out.push_bytes(b, 1) }
+    }
+    become code = code.push_bytes(232, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: ReleaseKey, add: 0, width: 0 })
   }
   fn release_routine(free: Key) {
@@ -1110,8 +1267,17 @@ fn a_merge(code: Bytes, at: Int, bits: Int) -> Bytes {
   code.set_bytes(at, bit_or(old, bits), 4)
 }
 
-fn a_restored(code: Bytes, homes: List<Home>) -> Bytes {
-  for h in homes with out = code { if h.kept { a_mem(out, true, h.reg, 29, -8 * (h.slot + 1)) } else { out } }
+// Save and restore adjacent slots with stp/ldp. The larger slot has the
+// lower address, and a pair's signed offset reaches 64 words below x29.
+fn a_kept(code: Bytes, homes: List<Home>, load: Bool) -> Bytes {
+  for h in homes with out = code {
+    if !h.kept { out } else {
+      let other = home_at(homes, bit_xor(h.slot, 1))
+      if h.slot >= 64 || other < 19 { a_mem(out, load, h.reg, 29, -8 * (h.slot + 1)) }
+      else if h.slot % 2 == 0 { out }
+      else { a_word(out, (if load { 2839543808 } else { 2835349504 }) + (127 - h.slot) * 32768 + other * 1024 + 29 * 32 + h.reg) }
+    }
+  }
 }
 
 // Where a function goes from this label when the stack is used up.
@@ -1158,6 +1324,23 @@ layer Arm64(
   }
   fn return_early() { become code = a_word(code, 3596551104) }
   fn short_float() {}
+  fn small_block(name: Str) {
+    // As on x64, miss before changing any arguments. x28 holds worker globals.
+    let path = if name == "rt_sized" {
+      // Pop globals[8 + ceil(bytes / 16)] and install the four header words.
+      [4044357759,1409286568,2432711780,3544513668,2332299140,4181729413,3019899141,4181721254,
+        4177535110,3531604007,2835349671,2835417249,2852455392,3596551104]
+    } else if name == "rt_free" {
+      // Only text or bytes with room + 33 <= 1024. Push onto the same list.
+      [4181722113,4181721121,2457729057,4043312191,1409286465,4181724161,4044323903,1409286376,
+        3544513569,2332102529,4181732386,4177526786,4177538080,3596551104]
+    } else {
+      // A private buffer with eight bytes free can take a full word store.
+      [4043317343,1409286568,4181721091,4043310207,1409286465,2839613443,2432704613,3942908095,
+        1409286344,2332229636,4177531009,2332164195,4177528835,3596551104]
+    }
+    become code = for op in path with out = code { a_word(out, op) }
+  }
   fn open_frame(overflow: Option<Key>, provides: Bool) {
     become fixed = provides
     // stp x29, x30, [sp, -16]!; mov x29, sp; sub sp, sp, ..
@@ -1176,7 +1359,7 @@ layer Arm64(
       }
       None => ()
     }
-    for h in homes { if h.kept { become code = a_mem(code, false, h.reg, 29, -8 * (h.slot + 1)) } }
+    become code = a_kept(code, homes, false)
   }
   fn count_step(stop: Key) {
     // ldr x16, [x28, ..]; subs x16, x16, 1; str x16, [x28, ..]; b.pl +8; bl ..
@@ -1205,12 +1388,12 @@ layer Arm64(
   fn leave_frame() {
     if left < 0 { become left = code.byte_count() }
     if last != Left(code.byte_count()) {
-      become code = a_word(a_word(a_word(a_restored(code, homes), 2432697279), 2831252477), 3596551104)
+      become code = a_word(a_word(a_word(a_kept(code, homes, true), 2432697279), 2831252477), 3596551104)
     }
   }
   fn leave_to(to: Key) {
     become calls = true
-    become code = a_word(a_word(a_restored(code, homes), 2432697279), 2831252477)
+    become code = a_word(a_word(a_kept(code, homes, true), 2432697279), 2831252477)
     become refs = refs.push(Ref { at: code.byte_count(), to, add: 0, width: -1 })
     become code = a_word(code, 335544320)
     become last = Left(code.byte_count())
@@ -1327,6 +1510,9 @@ layer Arm64(
   }
 
   fn apply(op: Op, by: Operand, overflow: Option<Int>) {
+    // AND with a low-bit mask encodes the width minus one in imms.
+    let width = match by { Num(n) => if op == OpAnd && n > 0 && n < 4611686018427387904 { power_of(n + 1, 1) } else { 0 }, _ => 0 }
+    let triple = op == OpMul && overflow == None && by == Num(3)
     let small = match by {
       Num(n) => (op == OpAdd || op == OpSub || op == OpCompare) && n > -4096 && n < 4096
       _ => false
@@ -1334,14 +1520,16 @@ layer Arm64(
     let home = match by { InSlot(slot) => home_at(homes, slot), _ => -1 }
     let other = if by == Second { 1 } else if home >= 0 { home } else { 17 }
     match by {
-      Num(n) => if !small { become code = a_number(code, 17, n) }
+      Num(n) => if !small && width == 0 && !triple { become code = a_number(code, 17, n) }
       InSlot(slot) => if home < 0 {
         become touched = touch(touched, slot, code.byte_count())
         become code = a_mem(code, true, 17, 29, -8 * (slot + 1))
       }
       Second => ()
     }
-    if op == OpMul {
+    if triple {
+      become code = a_word(code, 2332034048) // add x0, x0, x0, lsl 1
+    } else if op == OpMul {
       // smulh x16, x0, ..; mul x0, x0, ..; cmp x16, x0, asr 63
       if overflow != None { become code = a_regs(code, 2604694528, 16, 0, other) }
       become code = a_regs(code, 2600500224, 0, 0, other)
@@ -1350,7 +1538,9 @@ layer Arm64(
       // Adding and subtracting set the flags, so an overflow shows. The result of a comparison is not kept.
       let subtract = op == OpSub || op == OpCompare
       let low = match by { Num(n) => if small { n } else { 0 }, _ => 0 }
-      let word = if small {
+      let word = if width > 0 {
+        2453667840 + (width - 1) * 1024
+      } else if small {
         (if subtract == (low < 0) { 2969567232 } else { 4043309056 }) + (if low < 0 { -low } else { low }) * 1024
       } else {
         let base = match op { OpAnd => 2315255808, OpOr => 2852126720, OpXor => 3388997632, _ => if subtract { 3942645760 } else { 2868903936 } }
@@ -1432,6 +1622,93 @@ layer Arm64(
     }
   }
   fn count_utf8() { become code = a_number(code, 0, -1) }
+  // NEON uses only caller-saved registers. Check both lengths and the private
+  // output capacity before entering. Overlap the last block rather than reading
+  // beyond either end, returning zero for inputs smaller than a block.
+  fn regroup(bits: Int) {
+    let path = if bits == 5 {
+      [3506440292,4047519903,1409287432,922748129,4181723172,4043341983,1409287299,4181723140,
+        2332231781,3942973599,1409287171,4181724228,3942845599,1409287075,2906735664,268436385,
+        // ldr d0; ld1 h[4] reads exactly ten bytes. Two tbl/ushl pairs gather
+        // each five-bit field from its one or two contributing bytes.
+        2906672178,2906739764,1325459446,2432729088,2432729154,2852324326,4232086528,1306476544,
+        1309802497,1309868034,1848919073,1848984642,1319246881,1312168993,1308697089,1015088193,
+        4043311302,1409286368,4043310303,1426062945,3506443264,3506446402,3531604038,402653167,
+        2852324320,335544339,3531603968,335544337,
+        // Byte indices (255 selects zero), followed by the signed shifts.
+        16842752,67306242,101057797,151521287,50266623,4278517507,134153983,4278845192,
+        83821309,261633,83821309,261633,4227922432,16449785,4227922432,16449785]
+    } else {
+      [3506446436,4047518879,1409287912,922748609,4181723172,4043374751,1409287779,4181723140,
+        2332230757,3942973599,1409287651,4181724228,3942844575,1409287555,2432729121,1279270960,
+        // ld3 splits 16 or 8 triples. Form the four six-bit columns, look
+        // up each in v16..19, then st4 interleaves them in output order.
+        1325524980,2432729088,2432729154,2852324326,4043325663,1409286275,1289699328,3531604487,
+        335544330,4043317471,1409286338,3506446533,2332360704,2332361728,2332362818,3531604230,
+        215957504,3531604231,1863189507,1326208004,1326076965,1863058470,1862927431,1319509124,
+        1319574693,1312038020,1312038053,1312037958,1308844547,1308910084,1308975621,1309041158,
+        4043325695,1409286241,1285488707,335544322,211746883,3943104710,1426062273,2852324320,
+        335544322,3531603968]
+    }
+    become code = for op in path with out = code { a_word(out, op) }
+  }
+  fn compact_digits(bias: Int) {
+    // tbl/tbx returns zero for non-ASCII. Only a positive bias makes that
+    // an invalid digit, so leave unbiased tables to the original loop.
+    become code = if bias == 0 { a_number(code, 0, 0) } else { for op in [
+      3506446436,4047518879,1409289288,922749984,922749953,4181723172,4043440287,1409289123,
+      4181723140,3942844575,1409289027,4181724228,2332230757,3942973599,1409288899,
+      // Load 128 entries and duplicate the bias.
+      2906735664,2906803250,2906870836,2906938422,1325589528,1384120324 + bias * 32,1308691609,2432729088,2432729154,3531603974,
+      // For 8..15 groups unzip the first and last eight. Otherwise ld4.
+      4043325567,1409286594,3506446439,2332493828,2906653696,2906655874,1308694532,1308710917,
+      1308825670,1308842055,1309022336,1309087905,1309038722,1309104291,335544322,1289682944,
+      1308647940,1849197573,1308979844,1849263232,
+      1308713476,1849197605,1308979844,1849263233,1308779012,1849197637,1308979844,1849263234,
+      1308844548,1849197669,1308979844,1849263235,
+      // OR the four digits for validation. Pack three bytes per quartet.
+      1319181316,1319312453,1319443588,1863058490,1863189595,1319312508,1862947866,
+      1863078971,1863210076,1849179268,252478596,2657484933,4043325567,1409286595,
+      // st3; shrn gives four bits per suspect quartet. rbit/clz finds the
+      // first one. Nothing from there on counts toward the visible length.
+      1285505114,3036676869,2432712902,3406168164,4043325599,1426062210,3019899428,3506454661,
+      3506454630,2332362752,2332360770,2332361794,402653141,2332491844,2332492932,201343066,
+      1847214938,1847280507,1847346076,201343130,889192613,3506454630,3036676197,2852324320,
+      335544326,3670016165,3670020261,2336557248,335544322,3531603968,
+    ] with out = code { a_word(out, op) } }
+  }
+  fn shuffle_marked() {
+    become code = for op in [
+      // v16..31 hold the 256 translations. tbl/tbx selects one of four
+      // quarters; v0..2 hold literals and the two nibble lookups.
+      4181723141,2457594021,2432729088,2432729121,1289691184,1289691188,1289691192,1279270972,
+      1035995204,1308691589,1325458918,1325589511,2852324326,268437057,1019282435,1308844544,
+      1848083553,1308717696,1848083489,1308717824,1848083489,1308717952,1863058529,1311120482,
+      // All markers: st3. No markers: str. Mixed: sum four weights per
+      // group, select its permutation and write 12 bytes in the reserved room.
+      1308688513,1308754050,1847954435,252478563,2657484900,3019899044,2969568415,1409286305,
+      1285505120,335544346,1015088224,335544344,1847954435,1019282471,1311186019,1847601251,
+      1851795555,3531604098,235158628,1845698659,1021605927,236928228,1309097991,4244635751,
+      2432704611,1291878503,3506446435,2332295267,1845501952,1845567521,1845633090,4043310146,
+      1426062913,3506454561,1325589511,4043325605,1426061889,3406168160,335544389,
+      134480385,134480385,134480385,134480385,
+    ] with out = code { a_word(out, op) }
+    become code = for mask in 0..16 with out = code {
+      let order = for i in 0..4 with b = empty_bytes() {
+        let first = b.push_bytes(i, 1)
+        if bit_and(mask, shift_left(1, i)) == 0 { first } else { first.push_bytes(16 + i, 1).push_bytes(32 + i, 1) }
+      }
+      out.push_all(order).push_bytes(0, 15 - order.byte_count()).push_bytes(order.byte_count(), 1)
+    }
+  }
+  fn shuffle_nibbles() {
+    become code = for op in [
+      // x16 = x0 = length rounded down to 16, x17 = source, v0 = table, x2 = destination.
+      4181723152,2457660944,2432729105,2853176288,1035995168,2432729154,1325458913,
+      // ld1; ushr; and; tbl twice; st2 interleaves high then low; subs; b.ne.
+      1289712162,1863058499,1310792770,1308819460,1308753925,1285521476,4043325968,1426063137,
+    ] with out = code { a_word(out, op) }
+  }
   fn skip_printable() {
     become code = for word in [
       // movi v2.16b,32; sub x1,x1,32; cmp x0,x1; b.hi done
@@ -1576,8 +1853,11 @@ layer Arm64(
   }
   fn drop_owner(text: Bool) {
     become calls = true
-    // tbnz x0, 0, +8; bl ..
-    if text { become code = a_word(code, 922746944) }
+    // Leave inline text, empty slots and constants alone. Decrement shared
+    // owners here and call the release routine only for the final owner.
+    if text {
+      become code = for op in [922747168,3019899136,4181721104,4043310608,1409286315,1409286240,4177526800,335544322] with out = code { a_word(out, op) }
+    }
     become refs = refs.push(Ref { at: code.byte_count(), to: ReleaseKey, add: 0, width: -1 })
     become code = a_word(code, 2483027968)
   }
