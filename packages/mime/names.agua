@@ -23,6 +23,8 @@ pub fn from_extension(ext: Str) -> Option<Str> ensures result == None || ext.siz
   } else if n == 4 {
     let key = empty_bytes().push_text(ext).number_at(0, 4)
     if bit_and(key, 255) == 46 { three(shift_right(key, 8)) } else { four(key) }
+  } else if n == 5 && ext.byte(0) == 46 {
+    four(empty_bytes().push_text(ext).number_at(1, 4))
   } else if n < 2 || n > 12 { None }
   else { other_key(ext, if ext.byte(0) == 46 { 1 } else { 0 }) }
 }

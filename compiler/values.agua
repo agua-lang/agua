@@ -3153,6 +3153,7 @@ fn bind_view(stmts: List<TExpr>, i: Int) -> Bool needs Gen, Machine {
 // A slice still checks its bounds and UTF-8 boundaries even when only its length escapes.
 fn text_size(e: TExpr) needs Gen, Machine {
   let done = match e.kind {
+    KStr(s) => { Machine.number(0, s.size()); true }
     KVar(id, _) => match Gen.view_slot(id) {
       Some(slot) => { Machine.load_slot(0, slot + 2); true }
       None => false
@@ -3276,15 +3277,55 @@ fn byte_of(args: List<TExpr>, text: Bool) -> Bool needs Gen, Machine {
 
 struct Bit { id: Int, ty: Ty, path: List<Int> }
 
-// Tests the arms in order. The subject is in `slot`.
+// Keep the subject in register 0 while narrowing a sorted run of literals.
+// Each leaf either enters its arm or jumps to the final catch-all.
+fn choose_integer(keys: List<Int>, labels: List<Int>, lo: Int, hi: Int) needs Machine {
+  if hi - lo <= 3 {
+    for i in lo..hi {
+      // Only the unconditional branch can reach across large arm bodies on ARM64.
+      let next = Machine.new_label()
+      Machine.apply(OpCompare, Num(keys[i]), None)
+      Machine.jump_if(if_unequal(), next)
+      Machine.jump(labels[i])
+      Machine.place_label(next)
+    }
+    Machine.jump(labels[keys.len()])
+  } else {
+    let mid = lo + (hi - lo) / 2
+    let right = Machine.new_label()
+    Machine.apply(OpCompare, Num(keys[mid]), None)
+    Machine.jump_if(if_at_least(), right)
+    choose_integer(keys, labels, lo, mid)
+    Machine.place_label(right)
+    choose_integer(keys, labels, mid, hi)
+  }
+}
+
+fn integer_labels(cases: List<TArm>, slot: Int) -> List<Int> needs Gen, Machine fails Unit {
+  // Keep internal conditional branches within ARM64's one MiB range.
+  if cases.len() < 9 || cases.len() > 16384 || Gen.whole().target == "wasm" { fail () }
+  let keys = for i in 0..cases.len() - 1 with keys = [] {
+    let n = match cases[i].pat { PInt(n) => n, _ => fail () }
+    if i > 0 && keys[i - 1] >= n { fail () }
+    keys.push(n)
+  }
+  let labels = for _ in cases with out = [] { out.push(Machine.new_label()) }
+  Machine.load_slot(0, slot)
+  choose_integer(keys, labels, 0, keys.len())
+  labels
+}
+
+// The subject is in `slot`. Overlapping patterns always keep source order.
 fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen, Machine {
   let end = Machine.new_label()
+  let labels = integer_labels(cases, slot) catch { _ => [] }
   for i in 0..cases.len() {
     let depth = Gen.depth()
     let count = Gen.held().len()
-    let next = Machine.new_label()
+    let next = if labels == [] { Machine.new_label() } else { labels[i] }
     // The checker proved the arms cover everything, so the last one needs no test.
-    if i + 1 < cases.len() { test_pattern(cases[i].pat, slot, [], next) }
+    if labels != [] { Machine.place_label(next) }
+    else if i + 1 < cases.len() { test_pattern(cases[i].pat, slot, [], next) }
     let around = Gen.open_region()
     let moved = match subject {
       Ours(_, t) => match cases[i].pat {
@@ -3330,7 +3371,7 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
     Gen.set_depth(depth)
     if i + 1 < cases.len() {
       if known_type(cases[i].body.ty) != TyNever { Machine.jump(end) }
-      Machine.place_label(next)
+      if labels == [] { Machine.place_label(next) }
     }
   }
   Machine.place_label(end)

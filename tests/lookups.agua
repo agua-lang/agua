@@ -93,6 +93,14 @@ fn header(b: Bytes) -> Str ensures result.size() > 0 {
   else { "unknown ${b.byte_count()}" }
 }
 fn main() needs Console {
+  // Sorted integer arms with gaps, signed extremes and a binding fallback.
+  for n in [-9223372036854775807, -99, -5, -4, -1, 0, 1, 2, 3, 7, 8, 9, 4096, 4294967297, 9223372036854775807] {
+    let key = match n {
+      -9223372036854775807 => 1, -5 => 2, -1 => 3, 0 => 4, 2 => 5, 7 => 6, 8 => 7,
+      4096 => 8, 4294967297 => 9, 9223372036854775807 => 10, other => other
+    }
+    Console.print("${key}")
+  }
   for s in ["", "xA", "xAB", "xABC", "xADC", "xADD"] {
     let b = empty_bytes().push_text(s)
     Console.print("${header(b)} ${header([b][0]).size()} ${header(empty_bytes().push_text(s))}")
