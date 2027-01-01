@@ -91,10 +91,14 @@ fn rt_net_setup(fd: Int) -> Bool {
   ok
 }
 
+fn rt_connect_pending() -> Bool {
+  if rt_on("windows") { rt_win(rt_sock(rt_ptr("WSAGetLastError"), 0, 0, 0, 0, 0)) == 10035 }
+  else if rt_on("macos") { rt_mistake() == -36 }
+  else { rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0)) == 115 }
+}
 fn rt_net_connected(fd: Int, addr: Int, size: Int, until: Int) -> Int {
   if rt_win(rt_sock(rt_ptr("connect"), fd, addr, size, 0, 0)) == 0 { 0 } else {
-    let pending = if rt_on("windows") { rt_win(rt_sock(rt_ptr("WSAGetLastError"), 0, 0, 0, 0, 0)) == 10035 } else if rt_on("macos") { rt_mistake() == -36 } else { rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0)) == 115 }
-    let result = if pending { rt_net_ready(fd, true, until) } else { -1 }
+    let result = if rt_connect_pending() { rt_net_ready(fd, true, until) } else { -1 }
     if result != 0 { result } else { rt_connect_error(fd) }
   }
 }
@@ -109,20 +113,26 @@ fn rt_connect_error(fd: Int) -> Int {
   if ok { 0 } else { -1 }
 }
 
+// Linux takes SOCK_NONBLOCK and SOCK_CLOEXEC at creation, including on accepted connections.
+fn rt_net_socket(family: Int) -> Int {
+  rt_inheritance(true)
+  let raw = rt_sock(rt_ptr("socket"), family, if rt_on("linux") { 526337 } else { 1 }, 6, 0, 0)
+  let fd = if rt_on("windows") { raw } else { rt_win(raw) }
+  let created = fd != -1 && fd != 4294967295
+  let valid = created && rt_net_setup(fd)
+  if created && !valid { rt_net_close(fd) }
+  rt_inheritance(false)
+  if valid { fd } else { -1 }
+}
+
 fn rt_net_try(info: Int, port: Int, listen: Bool, until: Int) -> Int {
   if info == 0 { -1 } else if rt_now() / 1000000 >= until { -2 } else {
     let addr = if rt_on("linux") { rt_load(info + 24) } else { rt_load(info + 32) }
     let size = rt_low(info + 16)
     rt_store_byte(addr + 2, port / 256)
     rt_store_byte(addr + 3, port % 256)
-    // Linux takes SOCK_NONBLOCK and SOCK_CLOEXEC at creation, including on accepted connections.
-    rt_inheritance(true)
-    let raw = rt_sock(rt_ptr("socket"), rt_low(info + 4), if rt_on("linux") { 526337 } else { 1 }, 6, 0, 0)
-    let fd = if rt_on("windows") { raw } else { rt_win(raw) }
-    let created = fd != -1 && fd != 4294967295
-    let valid = created && rt_net_setup(fd)
-    if created && !valid { rt_net_close(fd) }
-    rt_inheritance(false)
+    let fd = rt_net_socket(rt_low(info + 4))
+    let valid = fd != -1
     let status = if !valid { -1 } else if listen {
       // Rebind after closing a connection in TIME_WAIT. Windows gives SO_REUSEADDR different semantics.
       if rt_on("windows") {} else {
@@ -330,20 +340,21 @@ fn rt_net_start_lane(lane: Int) -> Bool {
 // and deadline if the handshake still needs a worker after poll(0).
 fn rt_net_numeric(p: Int, host: Int, port: Int, limit: Int) -> Int {
   let addr = rt_net_space(32)
-  let family = if rt_sock(rt_ptr("inet_pton"), 2, host, addr + 4, 0, 0) == 1 { 2 }
-    else if rt_sock(rt_ptr("inet_pton"), 10, host, addr + 8, 0, 0) == 1 { 10 } else { 0 }
+  let v6 = if rt_on("macos") { 30 } else { 10 }
+  let family = if rt_win(rt_sock(rt_ptr("inet_pton"), 2, host, addr + 4, 0, 0)) == 1 { 2 }
+    else if rt_win(rt_sock(rt_ptr("inet_pton"), v6, host, addr + 8, 0, 0)) == 1 { v6 } else { 0 }
   let result = if family == 0 { -11 } else {
-    rt_store_byte(addr, family)
+    let size = if family == 2 { 16 } else { 28 }
+    if rt_on("macos") { rt_store_byte(addr, size); rt_store_byte(addr + 1, family) } else { rt_store_byte(addr, family) }
     rt_store_byte(addr + 2, port / 256)
     rt_store_byte(addr + 3, port % 256)
-    let fd = rt_win(rt_sock(rt_ptr("socket"), family, 526337, 6, 0, 0))
-    if fd == 4294967295 { -1 } else {
+    let fd = rt_net_socket(family)
+    if fd == -1 { -1 } else {
       rt_store(p + 16, fd)
       rt_store(p + 32, rt_now() / 1000000 + limit)
-      rt_store(p + 48, rt_net_symbol(0, rt_ptr("clock_gettime")))
-      let size = if family == 2 { 16 } else { 28 }
+      if rt_on("linux") { rt_store(p + 48, rt_net_symbol(0, rt_ptr("clock_gettime"))) } else {}
       if rt_win(rt_sock(rt_ptr("connect"), fd, addr, size, 0, 0)) == 0 { 1 }
-      else if rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0)) != 115 { -1 }
+      else if !rt_connect_pending() { -1 }
       else {
         rt_store(addr, fd)
         rt_store(addr + 4, 4) // POLLOUT
@@ -385,27 +396,38 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         // dispatch address for a pending read. A zero deadline means no fd yet.
         let opened = if op <= 3 { rt_net_space(64) } else { 0 }
         rt_store(slot + 112, opened)
-        // Plain Linux sockets are nonblocking. Complete ready operations here,
+        // Plain Linux and macOS sockets are nonblocking. Complete ready operations here,
         // but keep the stream busy until its owner collects the ticket.
-        let got = if rt_on("linux") {
+        let direct = if rt_on("linux") { true } else if rt_on("macos") { true } else { false }
+        let got = if direct {
           if op == 0 { rt_net_numeric(opened, rt_at(host), id, limit) }
           else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= 16384 && rt_now() / 1000000 < rt_load(stream + 32) {
-            let n = rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), 16384, 0))
+            let flags = if rt_on("linux") { 16384 } else { 0 }
+            let n = rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), flags, 0))
             if n == rt_size(data) { 0 } else if n == 4294967295 {
-              let err = rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0))
-              if err == 11 || err == 4 { -11 } else { -1 }
+              let retry = if rt_on("macos") { let err = rt_mistake(); err == -35 || err == -4 } else {
+                let err = rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0))
+                err == 11 || err == 4
+              }
+              if retry { -11 } else { -1 }
             } else { rt_store(slot + 112, n); -11 }
           } else if op == 4 && !tls {
             // libc can read CLOCK_MONOTONIC through the vDSO. Use the empty
             // receive buffer as scratch and fall back to the worker on error.
-            let clock = rt_load(stream + 48)
-            if clock != 0 && rt_call_far(clock, 1, out + 32, 0, 0, 0, 0) == 0 &&
-                rt_load(out + 32) * 1000 + rt_load(out + 40) / 1000000 < rt_load(stream + 32) {
-              rt_syscall(0, rt_load(stream + 16), out + 32, 16384, 0, 0, 0)
+            let timely = if rt_on("macos") { rt_now() / 1000000 < rt_load(stream + 32) } else {
+              let clock = rt_load(stream + 48)
+              clock != 0 && rt_call_far(clock, 1, out + 32, 0, 0, 0, 0) == 0 &&
+                rt_load(out + 32) * 1000 + rt_load(out + 40) / 1000000 < rt_load(stream + 32)
+            }
+            if timely {
+              if rt_on("macos") {
+                let n = rt_syscall(0, rt_load(stream + 16), out + 32, 16384, 0, 0, 0)
+                if n == -35 || n == -4 { -11 } else if n < 0 { -1 } else { n }
+              } else { rt_syscall(0, rt_load(stream + 16), out + 32, 16384, 0, 0, 0) }
             } else { -11 }
           } else { -11 }
         } else { -11 }
-        let defer_read = if rt_on("processes") { false } else if rt_on("linux") { op == 4 && !tls && got == -11 && rt_load(lane + 32) == 0 } else { false }
+        let defer_read = if rt_on("processes") { false } else { direct && op == 4 && !tls && got == -11 && rt_load(lane + 32) == 0 }
         let pending = op == 0 && rt_load(opened + 32) != 0
         let retry = got == -11 || got == -4
         if defer_read {
@@ -516,7 +538,7 @@ fn rt_net_loop(lane: Int, ok: Bool) -> Int {
   }
   rt_net_loop(lane, ok)
 }
-fn rt_net_take(op: Int, id: Int, tls: Int, out: Int) -> Int {
+fn rt_net_take(op: Int, id: Int, tls: Int) -> Int {
   let slot = rt_async_lookup(id, 3)
   if slot != 0 && op == 20 && rt_load(slot + 96) == tls && rt_load(rt_load(slot + 24) + 24) == slot {
     rt_dispatch_pending(rt_load(slot + 24), false)
@@ -543,27 +565,23 @@ fn rt_net_take(op: Int, id: Int, tls: Int, out: Int) -> Int {
     rt_rel(rt_load(slot + 64))
     rt_rel(rt_load(slot + 72))
     rt_async_release(slot)
-    rt_store(out + 32, kind)
+    if kind == 5 && rt_load(answer + 32) >= 0 { rt_store(answer + 32, -13) }
     answer
   }
 }
 fn rt_socket_io(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
   let room = if op == 4 { 16392 } else { 8 }
-  let out = rt_sized(t, 8, room, 33 + room)
+  let out = if op >= 20 { 0 } else { rt_sized(t, 8, room, 33 + room) }
   let result = if rt_on("wasm") { -5 } else if rt_on("android") { -5 } else if rt_on("ios") { -5 }
-    else if op >= 20 { rt_net_take(op, id, limit, out) }
+    else if op >= 20 { rt_net_take(op, id, limit) }
     else if op >= 10 { rt_net_submit(op - 10, id, limit, host, data, t) }
     else { rt_net_op(op, id, limit, rt_at(host), data, out + 40) }
   if op < 10 || op >= 20 || result < 0 { rt_rel(host); rt_rel(data) }
-  if op >= 20 && result > 0 {
-    let kind = rt_load(out + 32)
-    if kind == 5 && rt_load(result + 32) >= 0 { rt_store(result + 32, -13) }
-    rt_rel(out)
-    result
-  } else {
-    rt_store(out + 32, result)
-    if op == 4 && result > 0 { rt_store(out + 16, 8 + result) }
-    rt_store_byte(out + 32 + rt_load(out + 16), 0)
-    out
+  if op >= 20 && result > 0 { result } else {
+    let reply = if out == 0 { rt_sized(t, 8, 8, 41) } else { out }
+    rt_store(reply + 32, result)
+    if op == 4 && result > 0 { rt_store(reply + 16, 8 + result) }
+    rt_store_byte(reply + 32 + rt_load(reply + 16), 0)
+    reply
   }
 }
