@@ -313,6 +313,7 @@ layer Wasm(
   fn sum_text() { trap("WebAssembly uses the ordinary byte loop") }
   fn accumulate(step: SumStep) { trap("WebAssembly uses the ordinary Float loop") }
   fn skip_printable() { trap("WebAssembly uses the ordinary word scan") }
+  fn scan_table(_outside: Int) { trap("WebAssembly uses the ordinary ASCII scan") }
   fn count_utf8() { become code = w_set(w_number(code, -1), 0) }
   fn regroup(_bits: Int) { become code = w_set(w_number(code, 0), 0) }
   fn compact_digits(_bias: Int) { become code = w_set(w_number(code, 0), 0) }

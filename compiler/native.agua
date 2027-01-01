@@ -403,6 +403,7 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     let top = Machine.new_label()
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
+    if g.raw && name == "rt_slice" && w.target.ends_with("x64") { Machine.small_block(name) }
     if g.raw && (name == "rt_sized" || name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }

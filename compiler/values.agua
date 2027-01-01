@@ -272,7 +272,43 @@ fn done_looking(all: List<Seen>) needs Gen, Machine {
 
 fn discard(slot: Int, t: Ty) needs Gen, Machine {
   take_slot(0, slot, t)
-  Machine.drop_owner(t == TyStr)
+  // A record's layout is known here. Unroll just this level: children
+  // still use the iterative reaper, even for recursive types.
+  let fields = match t {
+    TyNamed(name, _) => match Gen.whole().names.types.lookup(name) {
+      Some(d) => if d.field_names != None && d.tparams == [] { d.variants[0].fields } else { [] }
+      None => []
+    }
+    _ => []
+  }
+  if fields == [] || fields.len() > 8 || Gen.whole().target == "wasm" { Machine.drop_owner(t == TyStr) } else {
+    let depth = Gen.depth()
+    let saved = Gen.new_slot()
+    let shared = Machine.new_label()
+    let done = Machine.new_label()
+    Machine.apply(OpCompare, Num(0), None)
+    Machine.jump_if(if_equal(), done)
+    Machine.load_at(1, 0, 0)
+    Machine.compare_argument(1, 1)
+    Machine.jump_if(if_unequal(), shared)
+    Machine.store_slot(saved, 0)
+    for i in 0..fields.len() {
+      if is_boxed(fields[i]) {
+        Machine.load_at(0, 0, 24 + 8 * i)
+        Machine.drop_owner(true)
+        Machine.load_slot(0, saved)
+      }
+    }
+    let head = 8 + (24 + fields.len() * 8 + 15) / 16
+    Machine.load_global(1, head)
+    Machine.store_at(0, 0, 1)
+    Machine.store_global(head, 0)
+    Machine.jump(done)
+    Machine.place_label(shared)
+    Machine.drop_owner(false)
+    Machine.place_label(done)
+    Gen.set_depth(depth)
+  }
 }
 
 // ---- Expressions ----
@@ -756,8 +792,8 @@ fn make(ty: Ty, tag: Int, fields: List<TField>, base: Option<TBase>, at: Span) n
           }
         }
         None => {
-          let bytes = flat_bytes(decl)
-          if bytes > 0 { small_object(ty, tag, bytes) } else {
+          let bytes = 24 + 8 * fields.len()
+          if bytes <= 1024 { small_object(ty, tag, bytes) } else {
             Machine.number(0, fields.len())
             Machine.address(1, TypeKey(ty), 0)
             Machine.number(2, tag)
@@ -2653,6 +2689,34 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       true
     }
     "byte_count" => size_of(args[0])
+    "scan_ascii" => match args[1].kind {
+      KStr(stops) => if stops == "" || !Gen.whole().target.ends_with("x64") || Gen.whole().layered.has("@") || operand(args[2]) == None { false } else {
+        // Use the full byte as an index. Deduplicate equal sets through
+        // TextKey and keep process programs on the step-counted scan.
+        let outside = for i in 0..256 with b = empty_bytes() { b.push_bytes(if i < 32 || i > 126 { 1 } else { 0 }, 1) }
+        let table = for i in 0..stops.size() with b = outside { b.set_bytes(stops.byte(i), 1, 1) }
+        let depth = Gen.depth()
+        let s = look(args[0], true)
+        let slow = Machine.new_label()
+        let done = Machine.new_label()
+        fetch(0, s)
+        into_second(must(operand(args[2])))
+        Machine.jump_if_short(slow)
+        Machine.address(2, TextKey(table.copy_text(0, 256)), 32)
+        Machine.scan_table(slow)
+        Machine.jump(done)
+        Machine.place_label(slow)
+        Machine.add_owner(true)
+        Machine.copy(2, 1)
+        load_easy(1, args[1])
+        Machine.call_piece(raw("rt_scan_ascii"))
+        Machine.place_label(done)
+        done_looking([s])
+        Gen.set_depth(depth)
+        true
+      }
+      _ => false
+    }
     "empty_bytes" => {
       Machine.address(0, NothingKey(TyNamed("Bytes", [])), 0)
       true
@@ -2866,8 +2930,7 @@ fn text_size(e: TExpr) needs Gen, Machine {
   }
   if !done {
     let depth = Gen.depth()
-    let s = look(e, true)
-    fetch(0, s)
+    let s = borrow_path(e)
     read_text(None)
     done_looking([s])
     Gen.set_depth(depth)

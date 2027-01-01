@@ -211,6 +211,8 @@ service Machine {
   fn sum_text()
   // Advance pointer 0 over whole printable ASCII blocks before end pointer 1.
   fn skip_printable()
+  // Scan heap text 0 from index 1 using a 256-byte stop table in 2.
+  fn scan_table(outside: Int)
   // Count a heap text of at least 64 bytes, or return -1 for the portable path.
   fn count_utf8()
   // Source, table and destination objects in 0..2. Return the number of input
@@ -404,16 +406,46 @@ layer X64(
   fn small_block(name: Str) {
     // Mirror rt_alloc and rt_give_back before saving a frame. A miss leaves
     // all the parameters intact for the ordinary runtime function.
-    let path = if name == "rt_push_bytes" {
+    let path = if name == "rt_slice" {
+      // Shared heap text: check unsigned from <= to <= length and both
+      // UTF-8 boundaries (the trailing zero is also a boundary).
+      [168,1,15,133,216,0,0,0,72,57,209,15,135,207,0,0,
+        0,72,59,80,16,15,135,197,0,0,0,15,182,116,8,32,
+        129,230,192,0,0,0,129,254,128,0,0,0,15,132,174,0,
+        0,0,15,182,116,16,32,129,230,192,0,0,0,129,254,128,
+        0,0,0,15,132,151,0,0,0,72,131,56,1,15,132,141,
+        // For 8..16 bytes pop a block and copy the first and last word.
+        0,0,0,73,137,208,73,41,200,73,131,248,8,114,81,73,
+        131,248,16,119,123,77,137,193,73,193,233,4,75,139,116,207,
+        88,72,133,246,116,106,72,139,62,75,137,124,207,88,72,199,
+        6,1,0,0,0,72,139,120,8,72,137,126,8,76,137,70,
+        16,76,137,70,24,72,139,124,8,32,72,137,126,32,72,139,
+        124,16,24,74,137,124,6,24,66,198,68,6,32,0,235,35,
+        // Otherwise pack the last word like rt_push_slice. Drop one
+        // reference unless the source is immortal.
+        190,1,0,0,0,77,133,192,116,25,72,139,116,16,24,68,
+        137,193,247,217,193,225,3,72,211,238,72,193,230,8,74,141,
+        116,70,1,72,131,56,1,124,3,72,255,8,72,137,240,195]
+    } else if name == "rt_push_bytes" {
       // With one owner, width <= 8 and eight bytes free, write the word
       // and advance the visible length by just the requested width.
-      [72,131,250,8,119,33,72,131,56,1,117,27,76,139,88,16,
-        77,141,67,8,76,59,64,24,119,13,74,137,76,24,32,73,1,211,76,137,88,16,195]
+      [72,131,250,8,119,97,72,131,56,1,117,27,76,139,88,16,
+        77,141,67,8,76,59,64,24,119,77,74,137,76,24,32,73,1,211,76,137,88,16,195,
+        // For the immortal empty buffer, pop a 64-byte block with 31 bytes of room.
+        72,131,120,16,0,117,57,72,131,56,0,127,51,77,139,71,96,77,133,192,116,42,77,139,24,
+        77,137,95,96,76,139,88,8,73,199,0,1,0,0,0,77,137,88,8,73,137,80,16,
+        73,199,64,24,31,0,0,0,73,137,72,32,76,137,192,195]
     } else if name == "rt_free" {
       // Only text and bytes (kinds 3 and 7). ceil((room + 33) / 16) = 3 + room / 16.
       [76,139,88,8,77,139,27,73,131,227,251,73,131,251,3,117,31,76,
         139,88,24,73,129,251,223,3,0,0,119,18,73,193,235,4,75,139,76,
-        223,88,72,137,8,75,137,68,223,88,195]
+        223,88,72,137,8,75,137,68,223,88,195,
+        // A one-field variant can go straight back to the 32-byte list
+        // unless it owns the last reference to a heap object.
+        76,139,88,8,73,131,59,5,117,68,72,139,72,16,72,193,225,5,76,1,217,72,131,121,32,
+        1,117,50,72,139,81,48,72,139,18,72,131,58,3,124,25,
+        72,139,72,24,246,193,1,117,16,72,133,201,116,11,72,131,
+        57,1,116,17,124,3,72,255,9,73,139,79,80,72,137,8,73,137,71,80,195]
     } else {
       // Pop globals[8 + (bytes + 15) / 16], install [1, type, length, room].
       [72,129,254,0,4,0,0,119,49,76,141,94,15,73,193,235,4,79,139,
@@ -849,6 +881,15 @@ layer X64(
       243,66,15,127,36,90,243,66,15,127,84,90,16,73,131,195,16,117,184,
       72,137,200,72,247,216,235,2,49,192,
     ] with out = code { out.push_bytes(byte, 1) }
+  }
+  fn scan_table(outside: Int) {
+    // Unsigned start <= length. Stop before reading at the end, even for
+    // text brought in from outside the runtime.
+    become code = x_mem(code, 59, 1, 1, 0, 16).push_bytes(34575, 2).push_bytes(0, 4)
+    become fixes = fixes.push(code.byte_count() - 4).push(outside)
+    // je found; movzx r11d,[rax+rcx+32]; cmp byte [rdx+r11],0; jne found;
+    // inc rcx; cmp rcx,[rax+16]; jb loop; mov rax,rcx
+    become code = for b in [116,22,68,15,182,92,8,32,66,128,60,26,0,117,9,72,255,193,72,59,72,16,114,234,72,137,200] with out = code { out.push_bytes(b, 1) }
   }
   fn skip_printable() {
     // SSE2: adding one to a byte and comparing signed > 32 accepts exactly 32..126.
@@ -1709,6 +1750,7 @@ layer Arm64(
       1289712162,1863058499,1310792770,1308819460,1308753925,1285521476,4043325968,1426063137,
     ] with out = code { a_word(out, op) }
   }
+  fn scan_table(_outside: Int) { trap("ARM64 uses the ordinary ASCII scan") }
   fn skip_printable() {
     become code = for word in [
       // movi v2.16b,32; sub x1,x1,32; cmp x0,x1; b.hi done

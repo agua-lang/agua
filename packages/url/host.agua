@@ -1,6 +1,22 @@
 fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
 fn hex_digit(c: Int) -> Bool { digit(c) || c >= 65 && c <= 70 || c >= 97 && c <= 102 }
 
+// For validated letters, digits and dots, setting bit 5 leaves every
+// non-letter intact. The overlapping words cover 8..16 bytes exactly.
+fn dns_name(s: Str, from: Int, to: Int) -> Str {
+  let n = to - from
+  if n >= 8 && n <= 16 {
+    let last = to - 8
+    let a = empty_bytes().push_text(s).number_at(from, 8)
+    let b = empty_bytes().push_text(s).number_at(last, 8)
+    let mask = 2314885530818453536
+    if bit_and(bit_and(a, b), mask) == mask { s.slice(from, to) } else {
+      let out = empty_bytes().push_bytes(bit_or(a, mask), n - 8).push_bytes(bit_or(b, mask), 8)
+      out.copy_text(0, out.byte_count())
+    }
+  } else { lowercase(s.slice(from, to)) }
+}
+
 fn lowercase(s: Str) -> Str {
   let bytes = for i in 0..s.size() with b = empty_bytes() {
     let c = s.byte(i)

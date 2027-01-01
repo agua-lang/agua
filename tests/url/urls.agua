@@ -40,6 +40,18 @@ test "RFC 3986 section 5.4 paths stay within the root and leave queries alone" {
 
 fn accepted(s: Str) -> Bool fails url::Problem { let _ = url::parse(s)?; true }
 
+test "fold only DNS letters across word boundaries and enforce label lengths" {
+  for n in 1..64 {
+    let label = for _ in 0..n with s = "" { s ++ "Z" }
+    let lower = for _ in 0..n with s = "" { s ++ "z" }
+    let u = url::parse("HtTp://${label}.A9/a.b?X.#Y")?
+    assert url::render(u) == "http://${lower}.a9/a.b?X.#Y"
+  }
+  let label = for _ in 0..63 with s = "" { s ++ "a" }
+  assert !(accepted("http://${label}x.org/") catch { _ => false })
+  assert !(accepted("http://${label}.${label}.${label}.${label}/") catch { _ => false })
+}
+
 test "reject ambiguous destinations, controls, malformed escapes and encoded dot segments" {
   for s in ["", "ftp://x", "http:///x", "http://u@h", "http://x\\y", "https://münchen.de", "http://%31/", "http://.a", "http://x..y", "http://x-", "http://-x", "http://x.",
     "http://127.1", "http://0177.0.0.1", "http://0x7f000001", "http://1.2.3.256", "http://[:::]", "http://[1::2::3]", "http://[1:2]", "http://[1:2:3:4:5:6:7:8::]", "http://[::1]evil", "http://[::ffff:127.1]",
