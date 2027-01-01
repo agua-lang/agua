@@ -119,8 +119,6 @@ pub struct Reply { status: Int, headers: List<Header>, body: Bytes }
 pub struct Incoming { method: Str, target: Str, headers: List<Header>, body: Bytes }
 struct Address { secure: Bool, host: Str, port: Int, authority: Str, target: Str }
 
-fn crlf() -> Str { empty_bytes().push_bytes(2573, 2).copy_text(0, 2) }
-
 fn lower(s: Str) -> Str {
   let b = for i in 0..s.size() with b = empty_bytes() {
     let c = s.byte(i)
@@ -137,9 +135,12 @@ fn token(s: Str) -> Bool {
 }
 
 fn printable(s: Str, space: Bool) -> Bool {
-  for i in 0..s.size() with ok = true {
-    let c = s.byte(i)
-    ok && (c > 32 && c < 127 || space && (c == 32 || c == 9))
+  let at = if space { s.scan_ascii("", 0) } else { s.scan_ascii(" ", 0) }
+  if at == s.size() { true } else if !space { false } else {
+    for i in at..s.size() with ok = true {
+      let c = s.byte(i)
+      ok && (c >= 32 && c < 127 || c == 9)
+    }
   }
 }
 
@@ -159,7 +160,7 @@ fn hex_digit(c: Int) -> Int fails Problem {
 fn check_target(target: Str) fails Problem {
   if !target.starts_with("/") { fail Invalid }
   let query = target.find_text("?", 0).or(target.size())
-  for i in 0..target.size() {
+  for i in 1..target.size() {
     let c = target.byte(i)
     if c == 37 {
       if i + 2 >= target.size() { fail Invalid }
@@ -192,57 +193,85 @@ fn address(url: Str) -> Address fails Problem {
   Address { secure, host, port, authority, target }
 }
 
-fn encode_head(first: Str, headers: List<Header>, framing: Option<UploadBody>, close: Bool) -> Bytes fails Problem {
-  let line = crlf()
-  let head = for h in headers with b = empty_bytes().push_text(first).push_text(line) {
+fn status_line(code: Int) -> Bytes {
+  empty_bytes().push_text("HTTP/1.1 ").push_text("${code}").push_bytes(32, 1)
+}
+
+fn encode_head(first: Bytes, headers: List<Header>, framing: Option<UploadBody>, close: Bool) -> Bytes fails Problem {
+  let head = for h in headers with b = first.push_bytes(2573, 2) {
     if !token(h.name) || !printable(h.value, true) || ["host", "content-length", "connection", "transfer-encoding", "expect", "upgrade", "trailer"].contains(lower(h.name)) { fail Invalid }
-    b.push_text(h.name).push_text(": ").push_text(h.value).push_text(line)
+    b.push_text(h.name).push_text(": ").push_text(h.value).push_bytes(2573, 2)
   }
   let sized = match framing {
     None => head
     Some(body) => match body {
-      Length(n) => head.push_text("Content-Length: ${n}").push_text(line)
-      Chunked(_) => head.push_text("Transfer-Encoding: chunked").push_text(line)
+      Length(n) => head.push_text("Content-Length: ${n}").push_bytes(2573, 2)
+      Chunked(_) => head.push_text("Transfer-Encoding: chunked").push_bytes(2573, 2)
     }
   }
-  let out = if close { sized.push_text("Connection: close").push_text(line).push_text(line) } else { sized.push_text(line) }
+  let out = if close { sized.push_text("Connection: close").push_bytes(2573, 2).push_bytes(2573, 2) } else { sized.push_bytes(2573, 2) }
   if out.byte_count() > 32768 { fail TooLarge }
   out
 }
 
-struct Head { first: Str, headers: List<Header>, length: Option<Int>, chunked: Bool, host: Bool }
+struct Head { first: Str, headers: List<Header>, length: Option<Int>, chunked: Bool, host: Bool, keep: Bool }
 
 fn parse_head(b: Bytes, start: Int, end: Int, request: Bool) -> Head fails Problem {
-  let lines = b.copy_text(start, end).split(crlf())
-  if !printable(lines[0], true) || lines.len() > 129 { fail Invalid }
-  let initial = Head { first: lines[0], headers: [], length: None, chunked: false, host: false }
-  let head = for i in 1..lines.len() with h = initial {
-    let s = lines[i]
-    let at = s.find_text(":", 0).or(s.size())
-    if at == s.size() || !printable(s, true) { fail Invalid }
-    let name = s.slice(0, at)
-    if !token(name) { fail Invalid }
-    let key = lower(name)
-    let value = s.slice(at + 1, s.size()).trim()
-    let next = Head { ..h, headers: h.headers.push(Header { name, value }) }
-    if key == "content-length" {
-      if h.length != None || h.chunked { fail Invalid }
-      Head { ..next, length: Some(decimal(value)?) }
-    } else if key == "transfer-encoding" {
-      if h.length != None || h.chunked || lower(value) != "chunked" { fail Invalid }
-      Head { ..next, chunked: true }
-    } else if key == "host" {
-      if h.host || value == "" || !printable(value, false) { fail Invalid }
-      Head { ..next, host: true }
-    } else if request && (key == "expect" || key == "upgrade") { fail Invalid } else { next }
-  }
+  let line = carriage(b, start, end)
+  let first = b.copy_text(start, line)
+  if !printable(first, true) { fail Invalid }
+  let initial = Head { first, headers: [], length: None, chunked: false, host: false, keep: true }
+  let head = fields(b, line, end, request, initial)?
   if request && !head.host { fail Invalid }
   head
 }
 
+fn carriage(b: Bytes, at: Int, end: Int) -> Int {
+  if at == end || b.byte_at(at) == 13 { at } else { carriage(b, at + 1, end) }
+}
+
+fn fields(b: Bytes, line: Int, end: Int, request: Bool, h: Head) -> Head fails Problem {
+  if line == end { h } else {
+    if line + 2 >= end || b.byte_at(line + 1) != 10 || h.headers.len() >= 128 { fail Invalid }
+    let after = carriage(b, line + 2, end)
+    let s = b.copy_text(line + 2, after)
+    let at = s.scan_ascii(":", 0)
+    if at == s.size() || s.byte(at) != 58 || !printable(s, true) { fail Invalid }
+    let name = s.slice(0, at)
+    // Recognize the usual spellings without allocating a lowercase copy.
+    let key = match name {
+      "Host" => "host"
+      "Content-Length" => "content-length"
+      "Transfer-Encoding" => "transfer-encoding"
+      "Connection" => "connection"
+      _ => { if !token(name) { fail Invalid }; lower(name) }
+    }
+    let value = s.slice(at + 1, s.size()).trim()
+    let next = if key == "content-length" {
+      if h.length != None || h.chunked { fail Invalid }
+      Head { ..h, length: Some(decimal(value)?) }
+    } else if key == "transfer-encoding" {
+      if h.length != None || h.chunked || lower(value) != "chunked" { fail Invalid }
+      Head { ..h, chunked: true }
+    } else if key == "host" {
+      if h.host || value == "" || !printable(value, false) { fail Invalid }
+      Head { ..h, host: true }
+    } else if request && key == "connection" {
+      // Every field and every token must allow reuse.
+      let keep = for option in value.split(",") with ok = h.keep { ok && lower(option.trim()) == "keep-alive" }
+      Head { ..h, keep }
+    } else if request && (key == "expect" || key == "upgrade") { fail Invalid } else { h }
+    fields(b, after, end, request, Head { ..next, headers: next.headers.push(Header { name, value }) })?
+  }
+}
+
 // Scan only newly arrived bytes. Never turn the body into text, even while looking for a line break.
 fn boundary(b: Bytes, i: Int, width: Int) -> Int {
-  if i + width > b.byte_count() { -1 } else if b.byte_at(i) == 13 && b.byte_at(i + 1) == 10 && (width == 2 || b.number_at(i + 2, 2) == 2573) { i } else { boundary(b, i + 1, width) }
+  let end = b.byte_count() - width + 1
+  if i >= end { -1 } else {
+    let at = carriage(b, i, end)
+    if at == end { -1 } else if b.byte_at(at + 1) == 10 && (width == 2 || b.number_at(at + 2, 2) == 2573) { at } else { boundary(b, at + 1, width) }
+  }
 }
 
 struct Frame { head: Option<Head>, status: Int, at: Int, scan: Int, body: Bytes, chunks: Int }
@@ -373,7 +402,7 @@ fn take_reply(ticket: Ticket, tls: Int) -> Option<Reply> fails Problem {
 
 fn request_head(call: Upload, a: Address, timeout_ms: Int, max_bytes: Int) -> Bytes fails Problem {
   if !token(call.method) || call.method == "CONNECT" || max_bytes < 0 || timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
-  let line = "${call.method} ${a.target} HTTP/1.1${crlf()}Host: ${a.authority}"
+  let line = empty_bytes().push_text("${call.method} ${a.target} HTTP/1.1").push_bytes(2573, 2).push_text("Host: ").push_text(a.authority)
   encode_head(line, call.headers, Some(call.body), true)?
 }
 
@@ -612,10 +641,14 @@ pub fn upload(call: Upload, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs 
 }
 
 fn incoming(h: Head, body: Bytes) -> Incoming fails Problem {
-  let parts = h.first.split(" ")
-  if parts.len() != 3 || !token(parts[0]) || parts[2] != "HTTP/1.1" { fail Invalid }
-  check_target(parts[1])?
-  Incoming { method: parts[0], target: parts[1], headers: h.headers, body }
+  let at = h.first.scan_ascii(" ", 0)
+  let end = h.first.size() - 9
+  if at >= end || h.first.byte(at) != 32 || !h.first.ends_with(" HTTP/1.1") { fail Invalid }
+  let method = h.first.slice(0, at)
+  if !token(method) { fail Invalid }
+  let target = h.first.slice(at + 1, end)
+  check_target(target)?
+  Incoming { method, target, headers: h.headers, body }
 }
 
 fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Async, Tcp fails Problem {
@@ -633,7 +666,7 @@ fn exchange(id: Int, limit: Int) needs Async, Tcp, Handler fails Problem {
   let r = Handler.respond(request)
   if r.status < 200 || r.status > 599 { fail Invalid }
   let empty = r.status == 204 || r.status == 304
-  let head = encode_head("HTTP/1.1 ${r.status} ", r.headers, if empty { None } else { Some(Length(r.body.byte_count())) }, true)?
+  let head = encode_head(status_line(r.status), r.headers, if empty { None } else { Some(Length(r.body.byte_count())) }, true)?
   let data = if empty || request.method == "HEAD" { head } else { head.push_all(r.body) }
   if finish(Tcp.write(id, data)?)? != Written { fail Io }
 }
@@ -685,15 +718,6 @@ fn reply_body(id: Int, chunked: Bool, room: Int, count: Int) needs Async, Tcp, S
   }
 }
 
-// Only keep a connection when we understand every connection option.
-fn persistent(headers: List<Header>) -> Bool {
-  for h in headers with keep = true {
-    if lower(h.name) != "connection" { keep } else {
-      for option in h.value.split(",") with ok = keep { ok && lower(option.trim()) == "keep-alive" }
-    }
-  }
-}
-
 fn stream_exchange(id: Int, limit: Int, remaining: Int, b: Bytes, start: Int, scan: Int) needs Async, Tcp, StreamHandler fails Problem {
   let f = read_head(b, start, scan, true)?
   match f.head {
@@ -708,8 +732,9 @@ fn stream_exchange(id: Int, limit: Int, remaining: Int, b: Bytes, start: Int, sc
       if length > limit { fail TooLarge }
       let consumed = if StreamHandler.head(request.method, request.target, request.headers)? == Stop {
         Consumed { end: Stopped(0), buffer: empty_bytes(), at: 0 }
-      } else { request_body(id, limit, if h.chunked { SizeLine } else { Fixed(length) }, 0, 0, b, f.at)? }
-      let keep = remaining > 1 && (match consumed.end { Finished(_) => true, Stopped(_) => false }) && persistent(h.headers)
+      } else if !h.chunked && length == 0 { Consumed { end: Finished(0), buffer: b, at: f.at } }
+      else { request_body(id, limit, if h.chunked { SizeLine } else { Fixed(length) }, 0, 0, b, f.at)? }
+      let keep = remaining > 1 && h.keep && (match consumed.end { Finished(_) => true, Stopped(_) => false })
       let r = StreamHandler.respond(consumed.end)?
       let room = match r.body { Length(n) => n, Chunked(n) => n }
       if room < 0 || r.status < 200 || r.status > 599 { fail Invalid }
@@ -718,7 +743,7 @@ fn stream_exchange(id: Int, limit: Int, remaining: Int, b: Bytes, start: Int, sc
       let framing = if r.status == 204 || r.status == 304 { None }
         else if r.status == 205 { Some(Length(0)) }
         else if head && chunked { None } else { Some(r.body) }
-      let bytes = encode_head("HTTP/1.1 ${r.status} ", r.headers, framing, !keep)?
+      let bytes = encode_head(status_line(r.status), r.headers, framing, !keep)?
       if finish(Tcp.write(id, bytes)?)? != Written { fail Io }
       if !head && framing != None && r.status != 205 { reply_body(id, chunked, room, 0)? }
       if keep {

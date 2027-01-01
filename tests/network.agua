@@ -316,6 +316,27 @@ test "EOF between requests is clean but a partial or ambiguous next request clos
   }
 }
 
+test "a reused connection checks field counts, separators and controls again" {
+  let l = line()
+  let start = "GET / HTTP/1.1${l}Host: x${l}"
+  let fields = for i in 0..127 with s = "" { s ++ "X: y${l}" }
+  let tab = empty_bytes().push_bytes(9, 1).copy_text(0, 1)
+  let cr = l.slice(0, 1)
+  for extra in [fields, "X: a${tab}b${l}", "${fields}X: z${l}", "Bad${tab}: y${l}", "X: a${cr}b${l}", "X: a\nb${l}"] {
+    let valid = extra == fields || extra == "X: a${tab}b${l}"
+    let data = empty_bytes().push_text("${start}${l}${start}${extra}${l}")
+    provide Records([data], 0, 0, empty_bytes()) {
+      provide Reflect(204, net::Length(0), 1, empty_bytes(), None, 0) {
+        let expected = if valid { None } else { Some(net::Invalid) }
+        assert (session(2) catch { e => Some(e) }) == expected && Records.closes == 1
+        let reply = "HTTP/1.1 204 ${l}"
+        let last = if valid { "${reply}Connection: close${l}${l}" } else { "" }
+        assert Records.wire == empty_bytes().push_text("${reply}${l}${last}")
+      }
+    }
+  }
+}
+
 test "stream a binary request across any split and pull only the promised reply" (cut: Int) {
   let payload = empty_bytes().push_bytes(65280, 2).push_text("z")
   for chunked in [false, true] {
