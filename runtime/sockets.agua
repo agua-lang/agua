@@ -402,14 +402,16 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         // Plain Linux and macOS sockets are nonblocking. Complete ready operations here,
         // but keep the stream busy until its owner collects the ticket.
         let direct = if rt_on("linux") { true } else if rt_on("macos") { true } else { false }
+        // Allow a framed 128 KiB write on macOS. Only try once before handing off.
+        let write_limit = if rt_on("macos") { 262144 } else { 65536 }
         let got = if direct {
           if op == 0 { rt_net_numeric(opened, rt_at(host), id, limit) }
-          // A framed 16 or 48 KiB piece still fits in one bounded, nonblocking send.
-          else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= 65536 && rt_now() / 1000000 < rt_load(stream + 32) {
-            let flags = if rt_on("linux") { 16384 } else { 0 }
-            let n = rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), flags, 0))
-            if n == rt_size(data) { 0 } else if n == 4294967295 {
-              let retry = if rt_on("macos") { let err = rt_mistake(); err == -35 || err == -4 } else {
+          // macOS sockets already have SO_NOSIGPIPE. Linux needs MSG_NOSIGNAL.
+          else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= write_limit && rt_now() / 1000000 < rt_load(stream + 32) {
+            let n = if rt_on("macos") { rt_syscall(1, rt_load(stream + 16), data + 32, rt_size(data), 0, 0, 0) }
+              else { rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), 16384, 0)) }
+            if n == rt_size(data) { 0 } else if n < 0 || n == 4294967295 {
+              let retry = if rt_on("macos") { n == -35 || n == -4 } else {
                 let err = rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0))
                 err == 11 || err == 4
               }
