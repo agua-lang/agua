@@ -170,7 +170,7 @@ fn rt_free(p: Int) {
   // Neither text nor bytes own children. Both reserve one trailing byte.
   let kind = rt_load(rt_load(p + 8))
   if kind == 3 || kind == 7 {
-    rt_give_back(p, 33 + rt_load(p + 24))
+    rt_drop_buffer(p, 33 + rt_load(p + 24))
   } else if rt_load(rt_global(5)) == 0 {
     rt_store(rt_global(5), 1)
     rt_bury(p, rt_load(p + 8))
@@ -191,7 +191,7 @@ fn rt_reap() {
   }
 }
 
-// Repeated list and map builds can reuse one mapping per class, less than
+// Repeated buffer builds can reuse one mapping per class, less than
 // 4 MiB in total. Never put a mapping in the middle of a free list.
 fn rt_drop_buffer(p: Int, n: Int) {
   if n <= 2097152 && rt_has_pages(p, n) {
@@ -229,7 +229,7 @@ fn rt_bury(p: Int, t: Int) {
     rt_drop_buffer(rt_load(p + 48), rt_load(p + 40) * 4)
     rt_give_back(p, 56)
   } else {
-    rt_give_back(p, 33 + rt_load(p + 24))
+    rt_drop_buffer(p, 33 + rt_load(p + 24))
   }
 }
 

@@ -85,5 +85,6 @@ fn main() needs Console fails io::Problem {
   for i in 0..data.byte_count() {
     assert read([data.copy_bytes(0, i), data.copy_bytes(i, data.byte_count())], 64)? == want
   }
+  output_checks() catch { _ => { assert false } }
   Console.print("lines ok")
 }

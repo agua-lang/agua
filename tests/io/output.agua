@@ -51,3 +51,40 @@ test "buffering arbitrary bytes never loses or repeats a chunk" (a: Bytes, b: By
     assert actual == all
   }
 }
+
+// Run in an ordinary build: even when a batch repeats, the sink must see
+// each flush at its own index, and a failure must stop the loop there.
+service Sink { fn write(i: Int, data: Bytes) fails Int }
+layer Log(at: List<Int>, chunks: List<Bytes>, stop: Int) for Sink {
+  fn write(i: Int, data: Bytes) fails Int {
+    if i == stop { fail i }
+    become at = at.push(i)
+    become chunks = chunks.push(data)
+  }
+}
+
+fn alternating(parts: List<Bytes>, count: Int, threshold: Int) -> Bytes needs Sink fails Int {
+  for i in 0..count with pending = empty_bytes() {
+    match io::buffer(pending, parts[i % 2], threshold) {
+      io::Buffered(rest) => rest
+      io::Flush(data) => { Sink.write(i, data)?; empty_bytes() }
+      io::FlushBoth(a, b) => { Sink.write(i, a)?; Sink.write(i, b)?; empty_bytes() }
+    }
+  }
+}
+
+fn output_checks() fails Int {
+  let parts = [bytes("a"), bytes("B")]
+  provide Log([], [], -1) {
+    assert alternating(parts, 9, 4)? == bytes("a")
+    assert Log.at == [3, 7] && Log.chunks == [bytes("aBaB"), bytes("aBaB")]
+  }
+  provide Log([], [], -1) {
+    assert alternating(parts, 10, 3)? == bytes("B")
+    assert Log.at == [2, 5, 8] && Log.chunks == [bytes("aBa"), bytes("BaB"), bytes("aBa")]
+  }
+  provide Log([], [], 7) {
+    let tail = alternating(parts, 16, 4) catch { i => { assert i == 7; bytes("stopped") } }
+    assert tail == bytes("stopped") && Log.at == [3]
+  }
+}

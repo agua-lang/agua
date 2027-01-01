@@ -1773,6 +1773,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   match split {
     Some(f) => feedback_loop(f, k, end)
     None => if !(native && (ty == TyFloat && float_sum(l, k, end) ||
+        ty == TyNamed("Bytes", []) && repeated_batches(ty, l, k, end) ||
         ty == TyNamed("decimal" ++ "::Decimal", []) && decimal_sum(ty, l, k, end))) { loop_body(ty, l, from, k, end) }
   }
   match l.acc {
@@ -1783,6 +1784,124 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
     None => close_scope(count, TyUnit)
   }
   Gen.set_depth(depth)
+}
+
+// How often the inputs repeat, assuming the accumulator restarts too.
+// Zero means an effect, a changing input, or a period we can't establish.
+fn input_period(e: TExpr, index: Int) -> Int needs Gen {
+  match e.kind {
+    KVar(id, _) => if id == index { 0 } else { 1 }
+    KInt(_) => 1
+    KBin("%", x, by) => if reads_id(x, index) && constant(by).or(0) > 0 { must(constant(by)) } else { 0 }
+    _ => {
+      let pure = match e.kind {
+        KCall(name, _, _) => match Gen.whole().names.sigs.lookup(name) {
+          Some(sig) => sig.uses == []
+          None => false
+        }
+        KIf(_, _, _) => true
+        KBlock(_) => true
+        KBin(_, _, _) => true
+        KIndex(_, _) => true
+        _ => false
+      }
+      if !pure { 0 } else {
+        for child in children(e) with period = 1 {
+          let n = input_period(child, index)
+          if n == 1 || period == n { period } else if period == 1 { n } else { 0 }
+        }
+      }
+    }
+  }
+}
+
+// A pure transition follows the same path when both the input phase and
+// accumulator restart. Run the reset arm (including every write) each time.
+fn repeated_batches(ty: Ty, l: TLoop, k: Int, end: Operand) -> Bool needs Gen, Machine {
+  let acc = must(l.acc)
+  if constant(l.iter) != Some(0) || acc.init.kind != KCall("empty_bytes", [], []) { false } else {
+    match only(l.body).kind {
+      KMatch(step, arms) => {
+        let cycle = input_period(step, l.id)
+        let carry = arms.len() > 1 && match arms[0].pat {
+          PVariant(_, _, args) => args.len() == 1 && match args[0] {
+            PBind(id, _) => reads_id(only(arms[0].body), id)
+            _ => false
+          }
+          _ => false
+        }
+        let resets = for i in 1..arms.len() with xs = [] { xs.push(arms[i]) }
+        let restart = for arm in resets with ok = true {
+          let last = match arm.body.kind { KBlock(all) => all.get(all.len() - 1).or(arm.body), _ => arm.body }
+          ok && last.kind == acc.init.kind && !reads(arm.body, map()).has(any_of(acc.id))
+        }
+        if cycle == 0 || !carry || !restart { false } else {
+          let around = Gen.open_region()
+          let inner = Gen.held().len()
+          Gen.set_var(l.id, k)
+          let start = Gen.new_slot()
+          if cycle > 1 { Machine.clear_slot(start) }
+          let top = Machine.new_label()
+          let done = Machine.new_label()
+          let reset = Machine.new_label()
+          let again = Machine.new_label()
+          let next = Machine.new_label()
+          Machine.place_label(top)
+          Machine.load_slot(0, k)
+          Machine.apply(OpCompare, end, None)
+          Machine.jump_if(if_at_least(), done)
+          value(step, false)
+          let slot = stash(known_type(step.ty))
+          test_pattern(arms[0].pat, slot, [], reset)
+          load_path(slot, [0])
+          Machine.add_owner(false)
+          Machine.jump(next)
+          Machine.place_label(reset)
+          // Only replay whole batches. If the next batch starts at another
+          // phase, compute it normally and measure its length afresh.
+          Machine.load_slot(0, k)
+          Machine.apply(OpAdd, Num(1), None)
+          if cycle > 1 { Machine.apply(OpSub, InSlot(start), None) }
+          let period = stash(TyInt)
+          Machine.place_label(again)
+          match_arms(resets, Theirs(slot), slot, false)
+          let result = stash(ty)
+          let tail = Machine.new_label()
+          if cycle > 1 {
+            Machine.load_slot(0, period)
+            Machine.number(1, cycle)
+            Machine.divide(true)
+            Machine.apply(OpCompare, Num(0), None)
+            Machine.jump_if(if_unequal(), tail)
+          }
+          Machine.load_slot(0, k)
+          Machine.apply(OpAdd, InSlot(period), Some(tail))
+          Machine.apply(OpCompare, end, None)
+          Machine.jump_if(if_at_least(), tail)
+          Machine.store_slot(k, 0)
+          Machine.load_slot(0, result)
+          Machine.drop_owner(false)
+          Machine.jump(again)
+          Machine.place_label(tail)
+          if cycle > 1 {
+            Machine.load_slot(0, k)
+            Machine.apply(OpAdd, Num(1), None)
+            Machine.store_slot(start, 0)
+          }
+          take_slot(0, result, ty)
+          Machine.place_label(next)
+          close_scope(inner, ty)
+          replace_slot(Gen.var_slot(acc.id), ty, l.body)
+          Machine.count_up(k)
+          Machine.jump(top)
+          Machine.place_label(done)
+          Gen.set_region(around)
+          true
+        }
+      }
+      _ => false
+    }
+  }
 }
 
 fn loop_body(ty: Ty, l: TLoop, from: Int, k: Int, end: Operand) needs Gen, Machine {
