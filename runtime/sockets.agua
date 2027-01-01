@@ -404,7 +404,8 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         let direct = if rt_on("linux") { true } else if rt_on("macos") { true } else { false }
         let got = if direct {
           if op == 0 { rt_net_numeric(opened, rt_at(host), id, limit) }
-          else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= 16384 && rt_now() / 1000000 < rt_load(stream + 32) {
+          // A framed 16 or 48 KiB piece still fits in one bounded, nonblocking send.
+          else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= 65536 && rt_now() / 1000000 < rt_load(stream + 32) {
             let flags = if rt_on("linux") { 16384 } else { 0 }
             let n = rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), flags, 0))
             if n == rt_size(data) { 0 } else if n == 4294967295 {

@@ -150,13 +150,14 @@ layer Ready for Async {
 
 // An unscripted read times out. This catches reading ahead after Stop or
 // waiting for EOF when the message is already complete.
-layer Records(parts: List<Bytes>, reads: Int, closes: Int) for net::Tls {
+layer Records(parts: List<Bytes>, reads: Int, closes: Int, wire: Bytes) for net::Tls {
   fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem {
     if host != "test.example" || port != 8443 || timeout_ms != 123 { fail net::Io }
     Ticket { id: 1 }
   }
   fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem {
     if stream != 42 { fail net::Io }
+    become wire = wire.push_all(data)
     Ticket { id: 2 }
   }
   fn read(stream: Int) -> Ticket fails net::Problem {
@@ -200,6 +201,79 @@ fn streamed(method: Str, limit: Int) -> net::StreamEnd needs net::Tls, net::Cons
   provide Ready { provide Offline { net::stream(call, 123, limit)? } }
 }
 
+layer Pieces(parts: List<Bytes>, at: Int) for net::Producer {
+  fn next() -> Bytes fails net::Problem {
+    let part = match parts.get(at) { Some(b) => b, None => fail net::Aborted }
+    become at = at + 1
+    part
+  }
+}
+
+fn uploaded(body: net::UploadBody, headers: List<Header>) -> net::StreamEnd needs net::Tls, net::Producer, net::Consumer fails net::Problem {
+  let call = net::Upload { method: "PUT", url: "https://test.example:8443/a", headers, body }
+  provide Ready { provide Offline { net::upload(call, 123, 2)? } }
+}
+
+// Adapted from Go net/http/internal/chunked_test.go TestChunk, Copyright 2011 The Go Authors (numbers/LICENSE-Go.txt).
+test "frame producer pieces and stream the response with a separate byte limit" {
+  let first = empty_bytes().push_text("hello, ")
+  let last = empty_bytes().push_text("world! 0123456789abcdef")
+  let reply = empty_bytes().push_text(["HTTP/1.1 201 Created", "Content-Length: 2", "", "ok"].join(line()))
+  for body in [net::Length(30), net::Chunked(30), net::Length(0), net::Chunked(0)] {
+    let chunked = body == net::Chunked(30) || body == net::Chunked(0)
+    let zero = body == net::Length(0) || body == net::Chunked(0)
+    let field = if chunked { "Transfer-Encoding: chunked" } else if zero { "Content-Length: 0" } else { "Content-Length: 30" }
+    let head = ["PUT /a HTTP/1.1", "Host: test.example:8443", field, "Connection: close", "", ""].join(line())
+    let data = if zero { "" } else if chunked { ["7", "hello, ", "17", "world! 0123456789abcdef", ""].join(line()) } else { "hello, world! 0123456789abcdef" }
+    let end = if chunked { "0${line()}${line()}" } else { "" }
+    provide Records([reply], 0, 0, empty_bytes()) {
+      provide Pieces(if zero { [empty_bytes()] } else { [first, last, empty_bytes()] }, 0) {
+        provide Capture(0, empty_bytes(), 3) {
+          let result = uploaded(body, []) catch { _ => trap("upload failed") }
+          assert result == net::Finished(2) && Capture.status == 201 && Capture.data == empty_bytes().push_text("ok")
+          assert Pieces.at == (if zero { 0 } else { 2 }) + (if chunked { 1 } else { 0 })
+          assert Records.wire == empty_bytes().push_text(head ++ data ++ end) && Records.closes == 1
+        }
+      }
+    }
+  }
+}
+
+test "close on producer failure or size mismatch without sending the offending piece" (word: Int) {
+  let part = empty_bytes().push_bytes(word, 2)
+  for body in [net::Length(3), net::Chunked(3), net::Length(4), net::Chunked(4)] {
+    let parts = if body == net::Length(4) { [part, empty_bytes()] } else if body == net::Chunked(4) { [part] } else { [part, part] }
+    let expected = if body == net::Length(4) { net::Truncated } else if body == net::Chunked(4) { net::Aborted } else { net::TooLarge }
+    provide Records([], 0, 0, empty_bytes()) {
+      provide Pieces(parts, 0) {
+        provide Capture(0, empty_bytes(), 1) {
+          let result = uploaded(body, []) catch { e => { assert e == expected; net::Stopped(-1) } }
+          assert result == net::Stopped(-1) && Records.closes == 1 && Records.reads == 0
+          let field = match body { net::Length(n) => "Content-Length: ${n}", net::Chunked(_) => "Transfer-Encoding: chunked" }
+          let head = ["PUT /a HTTP/1.1", "Host: test.example:8443", field, "Connection: close", "", ""].join(line())
+          let sent = match body { net::Length(_) => part, net::Chunked(_) => empty_bytes().push_text("2${line()}").push_all(part).push_text(line()) }
+          assert Records.wire == empty_bytes().push_text(head).push_all(sent)
+        }
+      }
+    }
+  }
+}
+
+test "reject invalid upload limits and caller framing before asking for bytes" {
+  provide Records([], 0, 0, empty_bytes()) {
+    provide Pieces([empty_bytes()], 0) {
+      provide Capture(0, empty_bytes(), 1) {
+        for body in [net::Length(-1), net::Chunked(-1), net::Length(1), net::Chunked(1)] {
+          let fields = if body == net::Length(1) { [Header { name: "Transfer-Encoding", value: "chunked" }] }
+            else if body == net::Chunked(1) { [Header { name: "content-LENGTH", value: "1" }] } else { [] }
+          let result = uploaded(body, fields) catch { e => { assert e == net::Invalid; net::Stopped(-1) } }
+          assert result == net::Stopped(-1) && Pieces.at == 0 && Records.wire == empty_bytes() && Records.closes == 0
+        }
+      }
+    }
+  }
+}
+
 // Adapted from Blood v0.0.30 pkg/http/stream_client_tests.blood (tests/LICENSE-Blood).
 test "stream binary replies across any split, including chunk boundaries" (cut: Int) {
   let binary = empty_bytes().push_bytes(65280, 2).push_text("z")
@@ -210,7 +284,7 @@ test "stream binary replies across any split, including chunk boundaries" (cut: 
     } else { start.push_all(binary) }
     let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
     let parts = [b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count()), empty_bytes()]
-    provide Records(parts, 0, 0) {
+    provide Records(parts, 0, 0, empty_bytes()) {
       provide Capture(0, empty_bytes(), 4) {
         let end = streamed("GET", 3) catch { _ => trap("valid stream refused") }
         assert end == net::Finished(3) && Capture.status == 404 && Capture.data == binary
@@ -228,7 +302,7 @@ test "short chunks keep binary payloads and check every delimiter and limit" {
   let end = ["3", "xyz", "0", "", ""].join(line())
   let wire = start.push_all(frames).push_text(end)
   for limit in [5, 8, 9] {
-    provide Records([wire], 0, 0) {
+    provide Records([wire], 0, 0, empty_bytes()) {
       provide Capture(0, empty_bytes(), 10) {
         let result = streamed("GET", limit) catch { e => { assert e == net::TooLarge; net::Stopped(-1) } }
         if limit == 9 {
@@ -242,7 +316,7 @@ test "short chunks keep binary payloads and check every delimiter and limit" {
   for i in 0..24 {
     if i % 6 != 3 {
       let bad = start.push_all(frames.copy_bytes(0, i)).push_text("!").push_all(frames.copy_bytes(i + 1, 24)).push_text(end)
-      provide Records([bad], 0, 0) {
+      provide Records([bad], 0, 0, empty_bytes()) {
         provide Capture(0, empty_bytes(), 10) {
           let result = streamed("GET", 9) catch { e => { assert e == net::Invalid; net::Stopped(-1) } }
           assert result == net::Stopped(-1) && Records.closes == 1
@@ -255,7 +329,7 @@ test "short chunks keep binary payloads and check every delimiter and limit" {
 test "stop or fail before reading the rest of a large chunk" {
   let b = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", "100000", "he"].join(line()))
   for stop in [-1, 0, 2] {
-    provide Records([b], 0, 0) {
+    provide Records([b], 0, 0, empty_bytes()) {
       provide Capture(0, empty_bytes(), stop) {
         let end = streamed("GET", 1048576) catch { e => { assert stop == -1 && e == net::Aborted; net::Stopped(-1) } }
         assert end == net::Stopped(stop) && Records.reads == 1 && Records.closes == 1
@@ -268,7 +342,7 @@ test "bodyless replies never wait for a body or charge the advertised length" {
   for code in [200, 204, 304] {
     let field = if code == 204 { "X: empty" } else { "Content-Length: 20" }
     let b = empty_bytes().push_text(["HTTP/1.1 ${code} OK", field, "", ""].join(line()))
-    provide Records([b], 0, 0) {
+    provide Records([b], 0, 0, empty_bytes()) {
       provide Capture(0, empty_bytes(), 1) {
         let end = streamed(if code == 200 { "HEAD" } else { "GET" }, 0) catch { _ => trap("expected no body") }
         assert end == net::Finished(0) && Capture.status == code && Records.reads == 1 && Records.closes == 1
@@ -285,7 +359,7 @@ test "reject conflicting framing, malformed delimiters and cumulative oversize" 
   for tail in invalid ++ large {
     let b = empty_bytes().push_text("HTTP/1.1 200 OK${line()}${tail}")
     let expected = if large.contains(tail) { net::TooLarge } else { net::Invalid }
-    provide Records([b], 0, 0) {
+    provide Records([b], 0, 0, empty_bytes()) {
       provide Capture(0, empty_bytes(), 4) {
         let end = streamed("GET", 2) catch { e => { assert e == expected; net::Stopped(-1) } }
         assert end == net::Stopped(-1) && Records.closes == 1 && Capture.data.byte_count() <= 2
@@ -299,7 +373,7 @@ test "a delivered prefix does not imply successful completion" {
   for tail in ["Content-Length: 10${line()}${line()}abc", "Transfer-Encoding: chunked${line()}${line()}5${line()}abc"] {
     let b = empty_bytes().push_text("HTTP/1.1 200 OK${line()}${tail}")
     for eof in [true, false] {
-      provide Records(if eof { [b, empty_bytes()] } else { [b] }, 0, 0) {
+      provide Records(if eof { [b, empty_bytes()] } else { [b] }, 0, 0, empty_bytes()) {
         provide Capture(0, empty_bytes(), 11) {
           let end = streamed("GET", 10) catch { e => { assert e == (if eof { net::Truncated } else { net::Timeout }); net::Stopped(-1) } }
           assert end == net::Stopped(-1) && Capture.data == empty_bytes().push_text("abc") && Records.closes == 1

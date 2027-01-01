@@ -415,7 +415,38 @@ Pass a URL as the first argument. `net::Finished(n)` means the response ended co
 the consumer chose to stop after receiving `n` bytes, including the last piece. Stopping in `head` delivers zero bytes.
 Agua closes the connection on either result or a failure. A malformed or truncated response can fail **after** the
 consumer has acted on a prefix. Wait for `Finished` before committing a download. The timeout covers network operations
-and does not interrupt the consumer. The request body is still a single `Bytes` value.
+and does not interrupt the consumer. `net::stream` takes the request body as a single `Bytes` value.
+
+Use `net::upload` to produce the request body one piece at a time. Supply a `net::Producer` and the same
+`net::Consumer` as above. For example, this producer sends numbered lines without building a whole file:
+
+```agua
+layer Lines(at: Int, end: Int) for net::Producer {
+  fn next() -> Bytes fails net::Problem {
+    if at == end { empty_bytes() } else {
+      let data = empty_bytes().push_text("${at}\n")
+      become at = at + 1
+      data
+    }
+  }
+}
+
+fn upload_lines(url: Str) -> net::StreamEnd needs Async, net::Tcp, net::Tls, net::Consumer fails net::Problem {
+  let call = net::Upload { method: "PUT", url, headers: [], body: net::Chunked(65536) }
+  provide Lines(0, 10000) { net::upload(call, 5000, 1048576)? }
+}
+```
+
+`net::Length(n)` sends `Content-Length` and stops asking for pieces at exactly `n` bytes. An empty piece before
+then fails with `net::Truncated`. `net::Chunked(limit)` sends one HTTP chunk per nonempty piece, up to 65,536
+chunks and `limit` payload bytes. Return empty bytes to end it, even at the limit. Either mode rejects a piece
+that would exceed the byte budget with `net::TooLarge` before writing it. Keep pieces small: the producer chooses
+their size and a chunked write also holds a framed copy.
+
+Agua waits for each write before calling `next` again. Fail with `net::Aborted` to cancel. The network deadline
+does not interrupt `next`. Agua reads the response only after sending the body, so an early server rejection can
+surface as a write error or timeout. The last argument and the result count **response** bytes. On failure Agua
+closes without retrying. The server may already have acted on some or all of the request.
 
 To serve HTTP, provide a handler and call `net::serve_one` once for each connection:
 
