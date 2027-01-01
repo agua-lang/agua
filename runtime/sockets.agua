@@ -274,6 +274,9 @@ fn rt_net_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
   if writing && done > 0 && done < n { rt_net_move(p, at + done, n - done, true) } else if writing && n > 0 && done == 0 { -1 } else { done }
 }
 
+// Keep TLS reads within one record. Each result also reserves eight status bytes.
+fn rt_net_read_size(tls: Bool) -> Int { if tls { 16384 } else { 49152 } }
+
 fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, dest: Int) -> Int {
   let until = if op <= 3 { rt_now() / 1000000 + limit } else { 0 }
   if op <= 2 {
@@ -296,7 +299,7 @@ fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, dest: Int) -> I
       port
     } else if rt_load(p + 24) == 2 {
       if op == 3 { rt_net_register(rt_net_accept(rt_load(p + 16), until), 0, 0, rt_now() / 1000000 + limit) } else { -6 }
-    } else if op == 4 { rt_net_move(p, dest, 16384, false) } else if op == 5 {
+    } else if op == 4 { rt_net_move(p, dest, rt_net_read_size(limit == 1), false) } else if op == 5 {
       if rt_load(data + 16) == 0 { 0 } else { rt_net_move(p, data + 32, rt_load(data + 16), true) }
     } else { -6 }
   }
@@ -387,7 +390,7 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         rt_store(slot + 80, stream)
         // Return ordinary buffers to the allocator that made them. Only results with their
         // own pages can move between allocators without leaving memory behind.
-        let room = if op == 4 { 16392 } else if op >= 8 { 65503 } else { 8 }
+        let room = if op == 4 { rt_net_read_size(tls) + 8 } else if op >= 8 { 65503 } else { 8 }
         let out = rt_sized(t, 8, room, 33 + room)
         rt_store(slot + 88, out)
         rt_store(slot + 96, if tls { 1 } else { 0 })
@@ -420,10 +423,10 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
                 rt_load(out + 32) * 1000 + rt_load(out + 40) / 1000000 < rt_load(stream + 32)
             }
             if timely {
+              let n = rt_syscall(0, rt_load(stream + 16), out + 32, room - 8, 0, 0, 0)
               if rt_on("macos") {
-                let n = rt_syscall(0, rt_load(stream + 16), out + 32, 16384, 0, 0, 0)
                 if n == -35 || n == -4 { -11 } else if n < 0 { -1 } else { n }
-              } else { rt_syscall(0, rt_load(stream + 16), out + 32, 16384, 0, 0, 0) }
+              } else { n }
             } else { -11 }
           } else { -11 }
         } else { -11 }
@@ -461,7 +464,7 @@ fn rt_net_pending_read(request: Int) -> Int {
   } else {
     let out = rt_load(slot + 88)
     let n = if rt_claim(slot + 32, 1) != 0 { -10 } else if request < 0 { -5 }
-      else { rt_net_move(rt_load(slot + 80), out + 32, 16384, false) }
+      else { rt_net_move(rt_load(slot + 80), out + 32, rt_net_read_size(false), false) }
     rt_net_read_result(out, n)
     rt_store(slot + 120, out)
     rt_async_publish(slot)
@@ -570,7 +573,7 @@ fn rt_net_take(op: Int, id: Int, tls: Int) -> Int {
   }
 }
 fn rt_socket_io(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
-  let room = if op == 4 { 16392 } else { 8 }
+  let room = if op == 4 { rt_net_read_size(limit == 1) + 8 } else { 8 }
   let out = if op >= 20 { 0 } else { rt_sized(t, 8, room, 33 + room) }
   let result = if rt_on("wasm") { -5 } else if rt_on("android") { -5 } else if rt_on("ios") { -5 }
     else if op >= 20 { rt_net_take(op, id, limit) }

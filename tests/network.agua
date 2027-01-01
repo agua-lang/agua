@@ -20,6 +20,7 @@ fn read(id: Int) -> Bytes needs Async, net::Tcp fails net::Problem {
 }
 fn drain(id: Int, out: Bytes) -> Bytes needs Async, net::Tcp fails net::Problem {
   let part = read(id)?
+  if part.byte_count() > 49152 { fail net::Invalid }
   if part.byte_count() == 0 { out } else { drain(id, out.push_all(part))? }
 }
 
@@ -58,8 +59,12 @@ fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Probl
       let busy = net::Tcp.read(receiver) catch { net::Busy => waiting, e => fail e }
       if busy != waiting || finish(net::Tcp.write(sender, part)?)? != net::Written { fail net::Invalid }
       if finish(waiting)? != net::Read(part) { fail net::Invalid }
+      // Cross the read ceiling without assuming where TCP splits the write.
+      let bytes = for i in 0..6144 with b = empty_bytes() { b.push_bytes(i, 8) }
+      let payload = bytes.push_all(part)
+      if finish(net::Tcp.write(sender, payload)?)? != net::Written { fail net::Invalid }
       net::Tcp.close(sender)?
-      if read(receiver)? != empty_bytes() || read(receiver)? != empty_bytes() { fail net::Invalid }
+      if drain(receiver, empty_bytes())? != payload || read(receiver)? != empty_bytes() { fail net::Invalid }
       net::Tcp.close(receiver)?
     }
     let idle = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?

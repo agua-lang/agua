@@ -444,8 +444,9 @@ Pass port zero to let the system choose, then read `net::Tcp.port(listener)?`. `
 
 For raw streams collect tickets with `net::Tcp.collect` or `net::Tls.collect`, matching the service that started
 the work. `listen`, `connect` and `accept` yield `Opened(id)`. `connect` resolves the name and tries the returned
-addresses. `accept` gives the new stream a fresh deadline. `read` yields `Read(bytes)` with up to 16 KiB, empty
-at EOF. `write` yields `Written` after sending all bytes. A mismatched or consumed ticket fails with `WrongTicket`.
+addresses. `accept` gives the new stream a fresh deadline. `read` yields `Read(bytes)` with up to 48 KiB for plain TCP
+or 16 KiB for TLS. A read can return fewer bytes, and an empty read means EOF. `write` yields `Written` after
+sending all bytes. A mismatched or consumed ticket fails with `WrongTicket`.
 Collect before starting another operation on that handle or closing it, or you get `Busy`. Close each handle on
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
