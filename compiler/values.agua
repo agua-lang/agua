@@ -1777,7 +1777,8 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let split = if native && ty == TyInt && Gen.whole().target.ends_with("x64") { feedback(l, must(l.acc).id) } else { None }
   match split {
     Some(f) => feedback_loop(f, k, end)
-    None => if !(native && (ty == TyFloat && float_sum(l, k, end) ||
+    None => if !(native && (ty == TyInt && (indexed_sum(l, k, end) catch { _ => false }) ||
+        ty == TyFloat && float_sum(l, k, end) ||
         ty == TyNamed("Bytes", []) && repeated_batches(ty, l, k, end) ||
         ty == TyNamed("decimal" ++ "::Decimal", []) && decimal_sum(ty, l, k, end))) { loop_body(ty, l, from, k, end) }
   }
@@ -1797,11 +1798,12 @@ fn input_period(e: TExpr, index: Int) -> Int needs Gen {
   match e.kind {
     KVar(id, _) => if id == index { 0 } else { 1 }
     KInt(_) => 1
+    KStr(_) => 1
     KBin("%", x, by) => if reads_id(x, index) && constant(by).or(0) > 0 { must(constant(by)) } else { 0 }
     _ => {
       let pure = match e.kind {
         KCall(name, _, _) => match Gen.whole().names.sigs.lookup(name) {
-          Some(sig) => sig.uses == []
+          Some(sig) => sig.uses == [] && name != "ask_host" && name != "socket_io"
           None => false
         }
         KIf(_, _, _) => true
@@ -1818,6 +1820,67 @@ fn input_period(e: TExpr, index: Int) -> Int needs Gen {
       }
     }
   }
+}
+
+// In `let j = ... % m; total + f(j)`, compute a pure term once per key.
+// Fill lazily: unused keys may trap. Keep the index calculation and every
+// checked addition in order. A zero result is simply a miss next time.
+fn indexed_sum(l: TLoop, k: Int, end: Operand) -> Bool needs Gen, Machine fails Unit {
+  let body = match l.body.kind { KBlock(xs) => xs, _ => fail () }
+  if body.len() != 2 { fail () }
+  let key = match body[0].kind { KLet(id, _) => id, _ => fail () }
+  let rem = binary_parts(children(body[0])[0], "%")?
+  let m = constant(rem[1]).or(0)
+  if m < 2 || m > 32 { fail () }
+  let sum = binary_parts(body[1], "+")?
+  let acc = must(l.acc).id
+  let term = sum[1]
+  let used = reads(term, map())
+  if !reads_id(sum[0], acc) || used.has(any_of(acc)) || used.has(any_of(l.id)) || !used.has(any_of(key)) ||
+      input_period(term, l.id) != 1 { fail () }
+  match term.kind { KCall(_, _, _) => (), _ => fail () }
+
+  let around = Gen.open_region()
+  Gen.set_var(l.id, k)
+  // Remainders range from 1-m to m-1. Address the middle slot, and
+  // access the whole table indirectly so it never gets register homes.
+  let middle = Gen.depth() + m - 1
+  Machine.slot_address(1, middle)
+  Machine.number(0, 0)
+  for i in 1 - m..m {
+    let _ = Gen.new_slot()
+    Machine.store_at(1, i * 8, 0)
+  }
+  let top = Machine.new_label()
+  let done = Machine.new_label()
+  let add = Machine.new_label()
+  Machine.place_label(top)
+  Machine.load_slot(0, k)
+  Machine.apply(OpCompare, end, None)
+  Machine.jump_if(if_at_least(), done)
+  let inner = Gen.held().len()
+  value(body[0], false)
+  close_scope(inner, TyUnit)
+  Machine.load_slot(0, Gen.var_slot(key))
+  Machine.shift_by(true, 3)
+  Machine.slot_address(1, middle)
+  Machine.apply(OpAdd, Second, None)
+  let address = stash(TyInt)
+  Machine.load_at(0, 0, 0)
+  Machine.apply(OpCompare, Num(0), None)
+  Machine.jump_if(if_unequal(), add)
+  value(term, false)
+  close_scope(inner, TyInt)
+  Machine.load_slot(1, address)
+  Machine.store_at(1, 0, 0)
+  Machine.place_label(add)
+  Machine.apply(OpAdd, InSlot(Gen.var_slot(acc)), Some(trap_label("integer overflow in `+`", body[1].span)))
+  Machine.store_slot(Gen.var_slot(acc), 0)
+  Machine.count_up(k)
+  Machine.jump(top)
+  Machine.place_label(done)
+  Gen.set_region(around)
+  true
 }
 
 // A pure transition follows the same path when both the input phase and
@@ -2852,7 +2915,28 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "byte" => byte_of(args, true)
     "byte_at" => byte_of(args, false)
-    "number_at" => word_of_text(args)
+    "number_at" => {
+      let start = constant(args[1]).or(-1)
+      let width = constant(args[2]).or(0)
+      if is_variable(args[0]) && start >= 0 && start <= 128 && width >= 1 && width <= 8 && Gen.whole().target != "wasm" {
+        // As in rt_get_bytes, end the load at the last requested byte.
+        // The buffer header covers any bytes before the start of the data.
+        let depth = Gen.depth()
+        let b = look(args[0], true)
+        let outside = Machine.new_label()
+        Gen.add_cold(ColdBounds(outside, "rt_bad_number_at"))
+        fetch(0, b)
+        Machine.load_at(0, 0, 16)
+        Machine.apply(OpCompare, Num(start + width), None)
+        Machine.jump_if(if_less(), outside)
+        fetch(0, b)
+        Machine.load_at(0, 0, 24 + start + width)
+        if width < 8 { Machine.shift_by(false, 64 - width * 8) }
+        done_looking([b])
+        Gen.set_depth(depth)
+        true
+      } else { word_of_text(args) }
+    }
     "copy_text" => fixed_text(args)
     _ => false
   }

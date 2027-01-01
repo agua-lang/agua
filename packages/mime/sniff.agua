@@ -43,30 +43,36 @@ fn signature(s: Bytes) -> Str requires s.byte_count() > 0 {
   let a = s.byte_at(0)
   let b = if n > 1 { s.byte_at(1) } else { -1 }
   let c = if n > 2 { s.byte_at(2) } else { -1 }
-  let d = if n > 3 { s.byte_at(3) } else { -1 }
-  if a == 37 && n >= 5 && s.copy_text(0, 5) == "%PDF-" { "application/pdf" }
+  // Read the four-byte tags as little-endian words without making strings.
+  let tag = if n >= 4 { s.number_at(0, 4) } else { -1 }
+  if tag == 1178882085 && n >= 5 && s.byte_at(4) == 45 { "application/pdf" } // %PDF-
   else if a == 254 && b == 255 || a == 255 && b == 254 || a == 239 && b == 187 && c == 191 { "text/plain" }
-  else if a == 137 && b == 80 && c == 78 && d == 71 && n >= 8 && s.byte_at(4) == 13 && s.byte_at(5) == 10 && s.byte_at(6) == 26 && s.byte_at(7) == 10 { "image/png" }
+  else if a == 137 && n >= 8 && s.number_at(0, 8) == 727905341920923785 { "image/png" }
   else if a == 255 && b == 216 && c == 255 { "image/jpeg" }
-  else if a == 71 && n >= 6 && s.copy_text(0, 4) == "GIF8" && (s.byte_at(4) == 55 || s.byte_at(4) == 57) && s.byte_at(5) == 97 { "image/gif" }
-  else if a == 82 && n >= 12 && s.copy_text(0, 4) == "RIFF" {
-    match s.copy_text(8, 12) { "WEBP" => "image/webp", "WAVE" => "audio/wav", "AVI " => "video/x-msvideo", _ => "" }
+  else if tag == 944130375 && n >= 6 && (s.byte_at(4) == 55 || s.byte_at(4) == 57) && s.byte_at(5) == 97 { "image/gif" } // GIF8
+  else if tag == 1179011410 && n >= 12 { // RIFF
+    match s.number_at(8, 4) {
+      1346520407 => "image/webp" // WEBP
+      1163280727 => "audio/wav" // WAVE
+      541677121 => "video/x-msvideo" // AVI plus a space
+      _ => ""
+    }
   }
   else if a == 66 && b == 77 { "image/bmp" }
-  else if a == 0 && b == 0 && (c == 1 || c == 2) && d == 0 { "image/x-icon" }
-  else if a == 79 && n >= 5 && s.copy_text(0, 4) == "OggS" && s.byte_at(4) == 0 { "audio/ogg" }
-  else if a == 77 && n >= 8 && s.copy_text(0, 4) == "MThd" && s.byte_at(4) == 0 && s.byte_at(5) == 0 && s.byte_at(6) == 0 && s.byte_at(7) == 6 { "audio/midi" }
-  else if a == 102 && n >= 4 && s.copy_text(0, 4) == "fLaC" { "audio/flac" }
+  else if tag == 65536 || tag == 131072 { "image/x-icon" }
+  else if tag == 1399285583 && n >= 5 && s.byte_at(4) == 0 { "audio/ogg" } // OggS
+  else if tag == 1684558925 && n >= 8 && s.number_at(4, 4) == 100663296 { "audio/midi" } // MThd
+  else if tag == 1130450022 { "audio/flac" } // fLaC
   else if a == 73 && b == 68 && c == 51 { "audio/mpeg" }
-  else if a == 80 && b == 75 && c == 3 && d == 4 { "application/zip" }
-  else if a == 26 && b == 69 && c == 223 && d == 163 && prefix(s).find_text("webm", 4) != None { "video/webm" }
+  else if tag == 67324752 { "application/zip" }
+  else if tag == 2749318426 && prefix(s).find_text("webm", 4) != None { "video/webm" }
   else if a == 31 && b == 139 { "application/gzip" }
-  else if a == 40 && b == 181 && c == 47 && d == 253 { "application/zstd" }
-  else if a == 0 && b == 97 && c == 115 && d == 109 { "application/wasm" }
-  else if a == 119 && b == 79 && c == 70 && d == 70 { "font/woff" }
-  else if a == 119 && b == 79 && c == 70 && d == 50 { "font/woff2" }
-  else if a == 79 && b == 84 && c == 84 && d == 79 { "font/otf" }
-  else if a == 0 && b == 1 && c == 0 && d == 0 { "font/ttf" }
+  else if tag == 4247762216 { "application/zstd" }
+  else if tag == 1836278016 { "application/wasm" }
+  else if tag == 1179012983 { "font/woff" }
+  else if tag == 843468663 { "font/woff2" }
+  else if tag == 1330926671 { "font/otf" }
+  else if tag == 256 { "font/ttf" }
   else { "" }
 }
 

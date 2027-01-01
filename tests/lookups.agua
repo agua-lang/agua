@@ -85,6 +85,14 @@ fn checksum(start: Int, end: Int) -> Int {
   }
 }
 fn main() needs Console {
+  // Signed keys at both edges, an unused (out-of-bounds) key, and a
+  // changing input that must not reuse the first answer for a key.
+  let signed = for i in -64..67 with s = 11 { let j = i % 32; s + toward(j).or(0) }
+  let keys = ["a", "", "longer"]
+  let lazy = for i in 0..17 with s = 0 { let j = (2 * i) % 4; s + keys[j].size() }
+  let changing = for i in 0..17 with s = 0 { let j = i % 3; s + toward(j + i).or(0) }
+  let effect = for i in 0..5 with s = 0 { let j = i % 2; s + label(j).or(fallback()).size() }
+  Console.print("${signed} ${lazy} ${changing} ${effect}")
   for seed in [-256, 0, 31, 65535] {
     let sparse = for i in 0..19 with s = seed { bit_xor(s + bit_and(s, 21) + 3, i) }
     let wide = for i in 0..19 with s = seed { s + bit_and(s, 65535) }
