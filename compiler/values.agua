@@ -439,8 +439,10 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         }
       }
     }
-    KCall(_, _, args) => match Gen.expansion() {
-      None => { let _ = call(e, tail, AsValue) }
+    KCall(name, _, args) => match Gen.expansion() {
+      None => if tail || ty != TyStr || !(dispatch_words(name, args, false) catch { _ => false }) {
+        let _ = call(e, tail, AsValue)
+      }
       Some(expansion) => {
         // Every call in this body is a self-call. Evaluate its argument with the caller's binding.
         let id = expansion.param
@@ -2390,9 +2392,12 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
           Gen.set_depth(depth)
         } else {
           arguments(args, turns(e), 0)
-          // A function of the runtime that ends with a call needs its frame no more. Its values have no owners to release.
+          // A split Option can pass both return registers straight through
+          // when the caller has no promises, roots or owners left to check.
+          let forward = tail && form != AsValue && w.roots == 0 && !w.layered.has("@") &&
+            match w.items.lookup(must(own).name) { Some(FuncItem(f)) => f.post == [], _ => false }
           // A plain callee does not clear the caller's failure register on success.
-          let leaves = tail && Gen.is_raw() && (!Gen.can_fail() || sig.failure != None) && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
+          let leaves = tail && (Gen.is_raw() || forward) && (!Gen.can_fail() || sig.failure != None) && args.len() <= 8 && live_holds(Gen.held(), 0) == [] && w.target != "wasm"
           if leaves { Machine.leave_to(key) } else { Machine.call_piece(key) }
         }
         again
@@ -2942,10 +2947,12 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
   }
 }
 
-// Reading a word of a text need not copy it to a buffer. Short texts never
-// contain a word. Compare against size - 8, so even a huge index cannot wrap.
+// Reading a word of a text need not copy it to a buffer. Compare against
+// size - 8 for dynamic starts, so even a huge index cannot wrap.
 fn word_of_text(args: List<TExpr>) -> Bool needs Gen, Machine {
-  if constant(args[2]) != Some(8) || operand(args[1]) == None { false } else {
+  let width = constant(args[2]).or(0)
+  let start = constant(args[1]).or(-1)
+  if width < 1 || width > 8 || operand(args[1]) == None || width < 8 && (start < 0 || start > 128 || Gen.whole().target == "wasm") { false } else {
     match args[0].kind {
       KCall("push_text", _, parts) => match parts[0].kind {
         KCall("empty_bytes", _, _) => {
@@ -2954,11 +2961,13 @@ fn word_of_text(args: List<TExpr>) -> Bool needs Gen, Machine {
           let outside = Machine.new_label()
           Gen.add_cold(ColdBounds(outside, "rt_bad_number_at"))
           fetch(0, s)
-          Machine.jump_if_short(outside)
+          let short = Machine.new_label()
+          let done = Machine.new_label()
+          let inline_text = start >= 0 && start <= 7 - width
+          Machine.jump_if_short(if inline_text { short } else { outside })
           Machine.load_at(0, 0, 16)
-          let start = constant(args[1]).or(-1)
           if start >= 0 && start <= 128 {
-            Machine.apply(OpCompare, Num(start + 8), None)
+            Machine.apply(OpCompare, Num(start + width), None)
           } else {
             Machine.apply(OpSub, Num(8), None)
             Machine.apply(OpCompare, must(operand(args[1])), None)
@@ -2968,9 +2977,23 @@ fn word_of_text(args: List<TExpr>) -> Bool needs Gen, Machine {
           }
           Machine.jump_if(if_less(), outside)
           fetch(0, s)
-          if start >= 0 && start <= 128 { Machine.load_at(0, 0, 32 + start) } else {
+          if start >= 0 && start <= 128 {
+            Machine.load_at(0, 0, 24 + start + width)
+            if width < 8 { Machine.shift_by(false, 64 - width * 8) }
+          } else {
             Machine.apply(OpAdd, must(operand(args[1])), None)
             Machine.load_at(0, 0, 32)
+          }
+          if inline_text {
+            Machine.jump(done)
+            Machine.place_label(short)
+            Machine.apply(OpAnd, Num(255), None)
+            Machine.apply(OpCompare, Num(2 * (start + width)), None)
+            Machine.jump_if(if_less(), outside)
+            fetch(0, s)
+            Machine.shift_by(false, 8 * (start + 1))
+            if start + width < 7 { Machine.apply(OpAnd, Num(shift_left(1, width * 8) - 1), None) }
+            Machine.place_label(done)
           }
           done_looking([s])
           Gen.set_depth(depth)
@@ -3021,6 +3044,15 @@ fn fixed_text(args: List<TExpr>) -> Bool needs Gen, Machine {
     Machine.call_piece(raw("rt_copy_range"))
     Machine.place_label(done)
     true
+  } else if n > 0 && n < 8 && Gen.whole().target != "wasm" {
+    let parts = text_parts(args[0], n, [])
+    if parts.len() != 1 { false } else {
+      value(parts[0].base, false)
+      if n < 7 { Machine.apply(OpAnd, Num(shift_left(1, n * 8) - 1), None) }
+      Machine.shift_by(true, 8)
+      Machine.apply(OpOr, Num(n * 2 + 1), None)
+      true
+    }
   } else if n < 8 || n > 128 { false } else {
     let parts = text_parts(args[0], n, [])
     if parts == [] { false } else {
@@ -3139,6 +3171,7 @@ fn text_size(e: TExpr) needs Gen, Machine {
       KStr(s) => option_or(args[0], TExpr { ..args[1], ty: TyInt, kind: KInt(s.size()) }, true)
       _ => false
     }
+    KCall(name, _, args) => dispatch_words(name, args, true) catch { _ => false }
     _ => false
   }
   if !done {

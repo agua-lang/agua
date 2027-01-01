@@ -1,0 +1,114 @@
+// A chain of tests of fixed byte ranges can borrow the input and return a
+// literal directly. Stop at the first unknown test or promise. A miss calls
+// the original function with the same argument, never evaluating it twice.
+struct WordTest { end: Int, width: Int, number: Int }
+struct WordCase { tests: List<WordTest>, text: Str }
+
+fn dispatch_body(w: Whole, name: Str) -> TFunc fails Unit {
+  let item = match w.items.lookup(name) { Some(v) => v, None => fail () }
+  if !byte_dispatch(item) { fail () }
+  match check_alone(w.names, w.source, item) { TypedFunction(_, f) => f, _ => fail () }
+}
+
+fn word_predicate(w: Whole, name: Str) fails Unit {
+  let f = dispatch_body(w, name)?
+  let ids = f.params
+  if ids.len() != 4 { fail () }
+  let pair = binary_parts(only(f.body), "&&")?
+  let guard = binary_parts(pair[0], ">=")?
+  let end = binary_parts(guard[1], "+")?
+  let check = binary_parts(pair[1], "==")?
+  let args = match check[0].kind { KCall("number_at", _, xs) => xs, _ => fail () }
+  if !counts_bytes(guard[0], ids[0]) || !reads_id(end[0], ids[1]) || !reads_id(end[1], ids[2]) ||
+      !reads_id(args[0], ids[0]) || !reads_id(args[1], ids[1]) || !reads_id(args[2], ids[2]) || !reads_id(check[1], ids[3]) { fail () }
+}
+
+fn word_tests(e: TExpr, id: Int, predicate: Str) -> List<WordTest> fails Unit {
+  match e.kind {
+    KBin("&&", a, b) => word_tests(a, id, predicate)? ++ word_tests(b, id, predicate)?
+    KCall(name, _, args) => {
+      if name != predicate || !reads_id(args[0], id) { fail () }
+      let at = constant(args[1]).or(-1)
+      let width = constant(args[2]).or(0)
+      if at < 0 || at > 128 || width < 1 || width > 8 { fail () }
+      let number = match constant(args[3]) { Some(n) => n, None => fail () }
+      [WordTest { end: at + width, width, number }]
+    }
+    _ => fail ()
+  }
+}
+
+fn literal_meets(e: TExpr, id: Int, text: Str) -> Bool {
+  match e.kind {
+    KBin("&&", a, b) => literal_meets(a, id, text) && literal_meets(b, id, text)
+    KBin("!=", a, b) => reads_id(a, id) && match b.kind { KStr(s) => text != s, _ => false }
+    KBin(">", a, b) => match a.kind {
+      KCall("size", _, args) => reads_id(args[0], id) && text.size() > constant(b).or(9223372036854775807)
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn word_cases(f: TFunc, body: TExpr, predicate: Str, found: List<WordCase>) -> List<WordCase> {
+  match only(body).kind {
+    KIf(cond, yes, Some(no)) => match only(yes).kind {
+      KStr(text) => {
+        let tests = word_tests(cond, f.params[0], predicate) catch { _ => [] }
+        if tests == [] || !(for e in f.post with ok = true { ok && literal_meets(e, f.result, text) }) { found }
+        else { word_cases(f, no, predicate, found.push(WordCase { tests, text })) }
+      }
+      _ => found
+    }
+    _ => found
+  }
+}
+
+fn dispatch_words(name: Str, args: List<TExpr>, size: Bool) -> Bool needs Gen, Machine fails Unit {
+  let w = Gen.whole()
+  if args.len() != 1 || Gen.is_raw() || w.live || w.cases != None || w.layered.has("@") || w.target == "wasm" ||
+      known_type(args[0].ty) != TyNamed("Bytes", []) { fail () }
+  let f = dispatch_body(w, name)?
+  if f.sig.ret != TyStr { fail () }
+  let predicate = match only(f.body).kind {
+    KIf(cond, _, _) => match cond.kind { KCall(n, _, _) => n, _ => fail () }
+    _ => fail ()
+  }
+  word_predicate(w, predicate)?
+  let cases = word_cases(f, f.body, predicate, [])
+  if cases == [] { fail () }
+  let depth = Gen.depth()
+  let owner = match args[0].kind {
+    KIndex(i, xs) => borrow_item(i, xs, args[0].span)
+    _ => borrow_path(args[0])
+  }
+  Machine.copy(2, 0)
+  Machine.load_at(1, 2, 16)
+  let done = Machine.new_label()
+  for c in cases {
+    let next = Machine.new_label()
+    for t in c.tests {
+      Machine.compare_argument(1, t.end)
+      Machine.jump_if(if_less(), next)
+      Machine.load_at(0, 2, 24 + t.end)
+      if t.width < 8 { Machine.shift_by(false, 64 - t.width * 8) }
+      Machine.apply(OpCompare, Num(t.number), None)
+      Machine.jump_if(if_unequal(), next)
+    }
+    if size { Machine.number(0, c.text.size()) } else { load_text(0, c.text) }
+    Machine.jump(done)
+    Machine.place_label(next)
+  }
+  Machine.copy(0, 2)
+  Machine.add_owner(false)
+  Machine.call_piece(FuncKeyOf(name, []))
+  if size {
+    let result = stash(TyStr)
+    read_text(None)
+    done_looking([Ours(result, TyStr)])
+  }
+  Machine.place_label(done)
+  done_looking([owner])
+  Gen.set_depth(depth)
+  true
+}

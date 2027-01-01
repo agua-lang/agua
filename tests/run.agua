@@ -301,6 +301,7 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     Trap { body: "let n = \"éclair\".slice(1, 3).size()", message: "this cuts a character in two" },
     Trap { body: "let n = \"abcdefgh\".slice(1, 9).size()", message: "bytes 1 to 9 are outside a text of 8" },
     Trap { body: "let n = empty_bytes().push_text(\"1234567\").number_at(0, 8)", message: "these bytes are outside the buffer" },
+    Trap { body: "let n = empty_bytes().push_text(\"abc\").number_at(1, 3)", message: "these bytes are outside the buffer" },
     Trap { body: "let b = empty_bytes().push_text(\"12345\"); let n = b.number_at(2, 4)", message: "these bytes are outside the buffer" },
     Trap { body: "let n = for i in 0..3 with s = 9223372036854775804 { let j = i % 2; s + next(j).or(0) }", message: "integer overflow in `+`" },
     Trap { body: "let i = 9223372036854775807; let n = empty_bytes().push_text(\"12345678\").number_at(i, 8)", message: "these bytes are outside the buffer" },
@@ -311,15 +312,18 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     Trap { body: "let n = 1 / (n_of([1]) - 1)", message: "division by zero\n  at " },
     Trap { body: "let n = Even { n: 3 }", message: "`Even` broke `where n % 2 == 0`\n  at " },
     Trap { body: "let n = grown(3)", message: "`grown` broke `ensures result > n`\n  at " },
+    Trap { body: "let n = present(0).or(\"\").size()", message: "`present` broke `ensures result == None || n > 0`" },
+    Trap { body: "let n = kind(empty_bytes().push_bytes(65, 1)).size()", message: "`kind` broke `ensures result.size() > 0`" },
   ]
   let helpers = "struct Even { n: Int } where n % 2 == 0\nfn n_of(xs: List<Int>) -> Int { xs.len() }\nfn grown(n: Int) -> Int ensures result > n { n }\nfn half(n: Int) -> Int requires n % 2 == 0 { n / 2 }\nfn deep(n: Int) -> Int { if n == 0 { 0 } else { 1 + deep(n - 1) } }\nfn next(n: Int) -> Option<Int> { if n < 0 { None } else { Some(n + 1) } }"
+  let options = "fn present(n: Int) -> Option<Str> ensures result == None || n > 0 { Some(\"x\") }\nfn tagged(b: Bytes, i: Int, w: Int, x: Int) -> Bool { b.byte_count() >= i + w && b.number_at(i, w) == x }\nfn kind(b: Bytes) -> Str ensures result.size() > 0 { if tagged(b, 0, 1, 65) { \"\" } else { \"ok\" } }"
   let processes = Files.read("tests/processes.agua")?
   let exhausted = program(under, "run", processes.split("restarts 2").join("restarts 1"))?
   let escalated = exhausted.status == 101 && has_text(exhausted.output, "process handler exceeded its step limit")
   let short = program(under, "run", processes.split("deadline 2").join("deadline 1"))?
   let timed = verdict("the deadline includes time waiting for admission", short.status == 101 && has_text(short.output, "process call exceeded its deadline"), short)
   for t in all with failed = timed + verdict("exhausted supervision escalates to the owner", escalated, exhausted) {
-    let ran = program(under, "run", "${helpers}\nfn cut(i: Int) -> Option<Str> { Some(\"é12345678\".slice(0, i)) }\nfn main() { ${t.body} }")?
+    let ran = program(under, "run", "${helpers}\n${options}\nfn cut(i: Int) -> Option<Str> { Some(\"é12345678\".slice(0, i)) }\nfn main() { ${t.body} }")?
     failed + verdict("traps: ${t.body}", ran.status == 101 && has_text(ran.output, t.message), ran)
   }
 }

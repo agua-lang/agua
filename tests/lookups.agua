@@ -84,7 +84,23 @@ fn checksum(start: Int, end: Int) -> Int {
     bit_xor(s + n + length, i)
   }
 }
+fn tagged(b: Bytes, at: Int, width: Int, tag: Int) -> Bool {
+  b.byte_count() >= at + width && b.number_at(at, width) == tag
+}
+fn header(b: Bytes) -> Str ensures result.size() > 0 {
+  if tagged(b, 1, 2, 16961) { "first match" }
+  else if tagged(b, 1, 1, 65) && tagged(b, 3, 1, 67) { "second" }
+  else { "unknown ${b.byte_count()}" }
+}
 fn main() needs Console {
+  for s in ["", "xA", "xAB", "xABC", "xADC", "xADD"] {
+    let b = empty_bytes().push_text(s)
+    Console.print("${header(b)} ${header([b][0]).size()} ${header(empty_bytes().push_text(s))}")
+  }
+  for s in ["xAB", "xABcdef", "xABcdefg"] {
+    assert empty_bytes().push_text(s).number_at(1, 2) == 16961
+  }
+  assert empty_bytes().push_bytes(1145258561, 3).copy_text(0, 3) == "ABC"
   // Signed keys at both edges, an unused (out-of-bounds) key, and a
   // changing input that must not reuse the first answer for a key.
   let signed = for i in -64..67 with s = 11 { let j = i % 32; s + toward(j).or(0) }

@@ -1,6 +1,28 @@
 // Signature rules adapted from Blood v0.0.30 std/mime/lib.blood (LICENSE-Blood).
-// Keep the public policy independent of additions to the signature table.
+// Fixed signatures are little-endian words. Check the size before each
+// read, including the second tag in a RIFF file.
+fn tagged(data: Bytes, at: Int, width: Int, tag: Int) -> Bool {
+  data.byte_count() >= at + width && data.number_at(at, width) == tag
+}
+
 pub fn sniff(data: Bytes) -> Str
+  ensures result.size() > 0
+  ensures result != "text/html" && result != "text/xml" && result != "image/svg+xml" && result != "application/postscript"
+{
+  if tagged(data, 0, 2, 19778) { "image/bmp" }
+  else if tagged(data, 0, 3, 16767231) { "image/jpeg" }
+  else if tagged(data, 0, 4, 67324752) { "application/zip" }
+  else if tagged(data, 0, 5, 194452410405) { "application/pdf" }
+  else if tagged(data, 0, 6, 106889795225927) { "image/gif" } // GIF87a
+  else if tagged(data, 0, 6, 106898385160519) { "image/gif" } // GIF89a
+  else if tagged(data, 0, 8, 727905341920923785) { "image/png" }
+  else if tagged(data, 0, 4, 1179011410) && tagged(data, 8, 4, 1346520407) { "image/webp" }
+  else if tagged(data, 0, 4, 1179011410) && tagged(data, 8, 4, 1163280727) { "audio/wav" }
+  else if tagged(data, 0, 4, 1179011410) && tagged(data, 8, 4, 541677121) { "video/x-msvideo" }
+  else { checked_type(data) }
+}
+
+fn checked_type(data: Bytes) -> Str
   ensures result.size() > 0
   ensures result != "text/html" && result != "text/xml" && result != "image/svg+xml" && result != "application/postscript"
 {
@@ -30,7 +52,7 @@ fn detect(data: Bytes) -> Str ensures result.size() > 0 {
 // Opt in only for trusted data. A signature is not a safety check.
 pub fn sniff_trusted(data: Bytes) -> Str ensures result.size() > 0 {
   let kind = markup(prefix(data))
-  if kind.size() > 0 { kind } else { detect(data) }
+  if kind.size() > 0 { kind } else { sniff(data) }
 }
 
 fn prefix(data: Bytes) -> Str ensures result.size() <= 512 {
@@ -45,26 +67,12 @@ fn signature(s: Bytes) -> Str requires s.byte_count() > 0 {
   let c = if n > 2 { s.byte_at(2) } else { -1 }
   // Read the four-byte tags as little-endian words without making strings.
   let tag = if n >= 4 { s.number_at(0, 4) } else { -1 }
-  if tag == 1178882085 && n >= 5 && s.byte_at(4) == 45 { "application/pdf" } // %PDF-
-  else if a == 254 && b == 255 || a == 255 && b == 254 || a == 239 && b == 187 && c == 191 { "text/plain" }
-  else if a == 137 && n >= 8 && s.number_at(0, 8) == 727905341920923785 { "image/png" }
-  else if a == 255 && b == 216 && c == 255 { "image/jpeg" }
-  else if tag == 944130375 && n >= 6 && (s.byte_at(4) == 55 || s.byte_at(4) == 57) && s.byte_at(5) == 97 { "image/gif" } // GIF8
-  else if tag == 1179011410 && n >= 12 { // RIFF
-    match s.number_at(8, 4) {
-      1346520407 => "image/webp" // WEBP
-      1163280727 => "audio/wav" // WAVE
-      541677121 => "video/x-msvideo" // AVI plus a space
-      _ => ""
-    }
-  }
-  else if a == 66 && b == 77 { "image/bmp" }
+  if a == 254 && b == 255 || a == 255 && b == 254 || a == 239 && b == 187 && c == 191 { "text/plain" }
   else if tag == 65536 || tag == 131072 { "image/x-icon" }
   else if tag == 1399285583 && n >= 5 && s.byte_at(4) == 0 { "audio/ogg" } // OggS
   else if tag == 1684558925 && n >= 8 && s.number_at(4, 4) == 100663296 { "audio/midi" } // MThd
   else if tag == 1130450022 { "audio/flac" } // fLaC
   else if a == 73 && b == 68 && c == 51 { "audio/mpeg" }
-  else if tag == 67324752 { "application/zip" }
   else if tag == 2749318426 && prefix(s).find_text("webm", 4) != None { "video/webm" }
   else if a == 31 && b == 139 { "application/gzip" }
   else if tag == 4247762216 { "application/zstd" }

@@ -154,7 +154,21 @@ fn small_reader(item: Item) -> Bool {
   }
 }
 
-fn body_in_head(item: Item) -> Bool { small_guard(item) || small_sender(item) || small_step(item) || small_reader(item) }
+// A caller can fold a chain of checked word comparisons into its own
+// branches. Both the choices and the predicate are inputs to that code.
+fn byte_dispatch(item: Item) -> Bool {
+  match item {
+    FuncItem(f) => f.params != [] && f.params[0].ty.name == "Bytes" && f.uses == [] && f.tparams == [] &&
+      f.failure == None && f.pre == [] && f.body != None && match f.ret {
+        Some(t) => t.name == "Str" && f.params.len() == 1 && must(f.body).span.end - must(f.body).span.start <= 2048 ||
+          t.name == "Bool" && f.params.len() == 4 && f.post == [] && must(f.body).span.end - must(f.body).span.start <= 192
+        None => false
+      }
+    _ => false
+  }
+}
+
+fn body_in_head(item: Item) -> Bool { small_guard(item) || small_sender(item) || small_step(item) || small_reader(item) || byte_dispatch(item) }
 
 fn text_marks(source: Source, item: Item) -> TextMarks {
   let at = extent(item)

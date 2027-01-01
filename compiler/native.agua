@@ -400,6 +400,22 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
   let _ = function_body(Whole { ..w, roots }, name, f, targs, at, in_layer, form)
 }
 
+// A postcondition guarded by `result == None` needs only the tag as
+// long as the remaining check refers exclusively to the inputs.
+fn some_check(f: TFunc) -> Option<TExpr> {
+  if f.post.len() != 1 { None } else {
+    match f.post[0].kind {
+      KBin("||", guard, check) => match guard.kind {
+        KBin("==", a, b) => if reads_id(a, f.result) && b.kind == KMake(0, [], None) && !reads(check, map()).has(any_of(f.result)) {
+          Some(check)
+        } else { None }
+        _ => None
+      }
+      _ => None
+    }
+  }
+}
+
 fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) -> Int needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
@@ -409,12 +425,13 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
     find_step(w, name, f) catch { _ => None }
   } else { None }
   let repeat = match step { Some(s) => Some(Repeat { at: s.call.span.start, label: Machine.new_label() }), None => None }
-  let own = if f.post == [] && !in_layer {
+  let check = if (form == AsSize || form == AsOption) && !in_layer && !starts_again(f.body, name) { some_check(f) } else { None }
+  let own = if (f.post == [] || check != None) && !in_layer {
     Some(Own { name, targs, params: inputs, stream: if form == AsValue { stream_parameter(w, name, f, inputs) } else { -1 }, repeat })
   } else { None }
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   let split = form != AsValue
-  let body_form = if f.post == [] { form } else { AsValue }
+  let body_form = if f.post == [] || check != None { form } else { AsValue }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
     if !g.raw && !g.fallible && !in_layer && !w.live && w.cases == None && !w.layered.has("@") &&
@@ -493,7 +510,18 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
     } else { count_step() }
     let ret = known_type(f.sig.ret)
     value(body, true)
-    if f.post != [] {
+    if check != None {
+      let saved = Gen.new_slot()
+      Machine.store_slot(saved, 0)
+      let done = Machine.new_label()
+      Machine.load_slot(0, inputs.len())
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_equal(), done)
+      let at = f.post[0].span
+      branch_apart(must(check), false, trap_label("`${name}` broke `ensures ${words_of(at)}`", at))
+      Machine.place_label(done)
+      Machine.load_slot(0, saved)
+    } else if f.post != [] {
       let slot = stash(ret)
       Gen.set_var(f.result, slot)
       for e in f.post {

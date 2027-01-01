@@ -2,32 +2,70 @@ fn lower(c: Int) -> Int requires c >= 0 && c <= 255 ensures result >= 0 && resul
   if c >= 65 && c <= 90 { c + 32 } else { c }
 }
 
-// The longest registered key is webmanifest. Reject longer inputs before copying.
-fn extension_key(s: Str, start: Int) -> Option<Str> requires start >= 0 && start <= s.size() {
-  let n = s.size() - start
-  if n < 2 || n > 11 { None } else {
-    let fold = for i in start..s.size() with found = start != 0 {
-      let c = s.byte(i)
-      found || c >= 65 && c <= 90
-    }
-    if !fold { registered(s) } else {
-      let folded = for i in start..s.size() with b = empty_bytes() { b.push_bytes(lower(s.byte(i)), 1) }
-      registered(folded.copy_text(0, folded.byte_count()))
-    }
-  }
+// Copy bit 6 to bit 5 in each ASCII byte. This folds letters, leaves
+// digits distinct from controls and cannot turn punctuation into a key.
+fn three(key: Int) -> Option<Str> {
+  let folded = bit_or(key, shift_right(bit_and(key, 4210752), 1))
+  if bit_and(key, 8421504) != 0 { None } else { registered(bit_and(folded, 255), empty_bytes().push_bytes(folded, 3).copy_text(0, 3)) }
 }
 
+fn four(key: Int) -> Option<Str> {
+  let folded = bit_or(key, shift_right(bit_and(key, 1077952576), 1))
+  if bit_and(key, 2155905152) != 0 { None } else { registered(bit_and(folded, 255), empty_bytes().push_bytes(folded, 4).copy_text(0, 4)) }
+}
+
+// The longest registered key is webmanifest. Reject longer inputs before copying.
 pub fn from_extension(ext: Str) -> Option<Str> ensures result == None || ext.size() >= 2 && ext.size() <= 12 {
-  if ext.size() < 2 || ext.size() > 12 { None } else { extension_key(ext, if ext.byte(0) == 46 { 1 } else { 0 }) }
+  let n = ext.size()
+  if n == 3 {
+    let key = empty_bytes().push_text(ext).number_at(0, 3)
+    if bit_and(key, 255) == 46 { other_key(ext, 1) } else { three(key) }
+  } else if n == 4 {
+    let key = empty_bytes().push_text(ext).number_at(0, 4)
+    if bit_and(key, 255) == 46 { three(shift_right(key, 8)) } else { four(key) }
+  } else if n < 2 || n > 12 { None }
+  else { other_key(ext, if ext.byte(0) == 46 { 1 } else { 0 }) }
+}
+
+fn other_key(ext: Str, start: Int) -> Option<Str> requires start >= 0 && start < ext.size() {
+  let n = ext.size()
+  let fold = for i in start..n with found = start != 0 {
+    let c = ext.byte(i)
+    found || c >= 65 && c <= 90
+  }
+  let key = if !fold { ext } else {
+    let folded = for i in start..n with b = empty_bytes() { b.push_bytes(lower(ext.byte(i)), 1) }
+    folded.copy_text(0, folded.byte_count())
+  }
+  registered(lower(ext.byte(start)), key)
 }
 
 // Use the same path rules on every host. Unlike paths::extension, a directory
 // ending in a separator is never a candidate for serving a file.
-pub fn from_path(path: Str) -> Option<Str> ensures path.size() >= 4 || result == None {
-  if path.size() < 4 { None } else {
-    let last = path.byte(path.size() - 1)
-    if last == 47 || last == 92 { None } else {
-      match paths::extension(paths::Windows, path) { Some(ext) => extension_key(ext, 0), None => None }
+pub fn from_path(path: Str) -> Option<Str> ensures result == None || path.size() >= 4 {
+  let n = path.size()
+  if n < 4 { None }
+  else if n >= 8 && path.byte(0) != 47 && path.byte(0) != 92 {
+    // The final word contains the dot and the preceding filename byte.
+    // Give a possible two-letter suffix priority, including in x.a.gz.
+    let offset = n - 8
+    let word = empty_bytes().push_text(path).number_at(offset, 8)
+    let before = bit_and(shift_right(word, 24), 255)
+    if bit_and(shift_right(word, 40), 255) == 46 { path_type(path) }
+    else if bit_and(shift_right(word, 32), 255) == 46 && before != 47 && before != 92 {
+      three(shift_right(word, 40))
+    } else if before == 46 && path.byte(n - 6) != 47 && path.byte(n - 6) != 92 {
+      four(shift_right(word, 32))
+    } else { path_type(path) }
+  } else { path_type(path) }
+}
+
+fn path_type(path: Str) -> Option<Str> {
+  let last = path.byte(path.size() - 1)
+  if last == 47 || last == 92 { None } else {
+    match paths::extension(paths::Windows, path) {
+      Some(ext) => from_extension(ext)
+      None => None
     }
   }
 }

@@ -1,6 +1,6 @@
 // Adapted from Blood v0.0.30 std/mime/lib.blood (LICENSE-Blood).
-fn registered(key: Str) -> Option<Str> {
-  match key.byte(0) {
+fn registered(first: Int, key: Str) -> Option<Str> {
+  match first {
     55 => match key {
       "7z" => Some("application/x-7z-compressed")
       _ => None

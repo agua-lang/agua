@@ -62,3 +62,14 @@ test "bytes past the window never influence a classification" (tail: Int) {
 test "an optional dot does not change a bare key" (key: Str) {
   if !key.starts_with(".") { assert mime::from_extension(key) == mime::from_extension("." ++ key) }
 }
+
+test "packed suffixes respect the last separator, dot and digit" {
+  for prefix in ["long/name", "C:\\long\\name", "éééé"] {
+    assert mime::from_path(prefix ++ ".a.gz") == Some("application/gzip")
+    assert mime::from_path(prefix ++ ".WeBp") == Some("image/webp")
+    assert mime::from_path(prefix ++ "/.png") == None
+    assert mime::from_path(prefix ++ "\\.webp") == None
+    assert mime::from_path(prefix ++ ".bz2") == Some("application/x-bzip2")
+    assert mime::from_path(prefix ++ ".bz" ++ raw([18]).copy_text(0, 1)) == None
+  }
+}
