@@ -1,0 +1,53 @@
+// Adapted from Blood v0.0.30 std/io_tests.blood, StdoutWriter (LICENSE-Blood).
+test "flush at the threshold, combine small writes and bypass large ones" {
+  let e = empty_bytes()
+  assert io::buffer(e, e, 0) == io::Buffered(e)
+  assert io::buffer(e, bytes("!"), 0) == io::Flush(bytes("!"))
+  assert io::buffer(bytes("xy"), e, 0) == io::Flush(bytes("xy"))
+  assert io::buffer(bytes("xy"), e, 6) == io::Buffered(bytes("xy"))
+  assert io::buffer(bytes("abcd"), bytes("e"), 6) == io::Buffered(bytes("abcde"))
+  assert io::buffer(bytes("abcde"), bytes("f"), 6) == io::Flush(bytes("abcdef"))
+  assert io::buffer(bytes("1234"), bytes("567"), 6) == io::Flush(bytes("1234567"))
+  for s in ["ABCDEFGH", "0123456789"] {
+    assert io::buffer(bytes("pq"), bytes(s), 8) == io::FlushBoth(bytes("pq"), bytes(s))
+    assert io::buffer(e, bytes(s), 8) == io::Flush(bytes(s))
+  }
+  assert io::buffer(bytes("pq"), bytes("x"), 9223372036854775807) == io::Buffered(bytes("pqx"))
+}
+
+struct Batch { chunks: List<Bytes>, pending: Bytes }
+
+fn batch(parts: List<Bytes>, threshold: Int) -> List<Bytes> {
+  let start = Batch { chunks: [], pending: empty_bytes() }
+  let end = for part in parts with s = start {
+    match io::buffer(s.pending, part, threshold) {
+      io::Buffered(rest) => Batch { chunks: s.chunks, pending: rest }
+      io::Flush(data) => Batch { chunks: s.chunks.push(data), pending: empty_bytes() }
+      io::FlushBoth(a, b) => Batch { chunks: s.chunks.push(a).push(b), pending: empty_bytes() }
+    }
+  }
+  if end.pending.byte_count() == 0 { end.chunks } else { end.chunks.push(end.pending) }
+}
+
+// Rust contributors, 1.85.0 library/std/src/io/buffered/tests.rs,
+// test_buffered_writer (LICENSE-Rust). Agua flushes on equality like Blood.
+test "binary writes preserve the prefix before bypass and the final tail" {
+  let data = for i in 0..12 with b = empty_bytes() { b.push_bytes(i, 1) }
+  let parts = [data.copy_bytes(0, 2), data.copy_bytes(2, 3), data.copy_bytes(3, 4), data.copy_bytes(4, 5),
+    data.copy_bytes(5, 6), data.copy_bytes(6, 7), data.copy_bytes(7, 9), data.copy_bytes(9, 12)]
+  assert batch(parts, 2) == [data.copy_bytes(0, 2), data.copy_bytes(2, 4), data.copy_bytes(4, 6),
+    data.copy_bytes(6, 7), data.copy_bytes(7, 9), data.copy_bytes(9, 12)]
+  assert batch([data.copy_bytes(0, 2)], 3) == [data.copy_bytes(0, 2)]
+}
+
+test "buffering arbitrary bytes never loses or repeats a chunk" (a: Bytes, b: Bytes, c: Bytes) {
+  let all = a.push_all(b).push_all(c)
+  for threshold in [0, b.byte_count(), a.byte_count() + b.byte_count(), all.byte_count() + 1] {
+    let chunks = batch([a, b, empty_bytes(), c], threshold)
+    let actual = for part in chunks with out = empty_bytes() {
+      assert part.byte_count() > 0
+      out.push_all(part)
+    }
+    assert actual == all
+  }
+}

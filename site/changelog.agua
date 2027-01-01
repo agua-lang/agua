@@ -8,8 +8,8 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
-      slug: "bounded-lines", title: "Read lines across byte chunks", date: "2027-01-01", version: "0.26.0",
-      summary: "Set a byte limit per line and read LF or CRLF across file and network chunks without decoding text.",
+      slug: "bounded-lines", title: "Read lines and buffer output", date: "2027-01-01", version: "0.26.0",
+      summary: "Read LF or CRLF across chunks with a byte limit per line. Group small writes and pass large chunks through in order.",
       body: embed "changelog/bounded-lines.html",
     },
     Update {

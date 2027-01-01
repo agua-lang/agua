@@ -440,6 +440,29 @@ once. It returns `Some(body)` for a final unterminated line, including any lone 
 or after a final LF. Empty lines are real lines. Neither operation decodes UTF-8. Both fail with
 `io::TooLong(limit)` as soon as the body must exceed the limit. Stop reading that stream on failure.
 
+## Buffering output
+
+The same `io` gota groups small byte chunks before you write them. Start with `empty_bytes()` and carry
+the returned bytes into the next call. Here `Sink` is a service your program supplies:
+
+```rust
+service Sink { fn write(data: Bytes) fails FileError }
+
+fn append(pending: Bytes, chunk: Bytes) -> Bytes needs Sink fails FileError {
+  match io::buffer(pending, chunk, 65536) {
+    io::Buffered(rest) => rest
+    io::Flush(data) => { Sink.write(data)?; empty_bytes() }
+    io::FlushBoth(first, second) => { Sink.write(first)?; Sink.write(second)?; empty_bytes() }
+  }
+}
+```
+
+Write any nonempty remainder once at the end or when you need to flush. The threshold is a byte count,
+not a maximum write size. Two smaller chunks can cross it in one batch. A chunk at least as large as the
+threshold goes straight through, after any pending bytes. Zero passes every nonempty chunk through.
+`io::buffer` does no I/O. Wait for each write to succeed before starting the next. If a write fails without
+reporting progress, stop: replaying the batch might duplicate bytes.
+
 ## HTTP and HTTPS URLs
 
 The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,

@@ -1,0 +1,19 @@
+// The caller owns the sink. Only discard a batch after a successful write.
+pub enum Output { Buffered(Bytes), Flush(Bytes), FlushBoth(Bytes, Bytes) }
+
+pub fn buffer(pending: Bytes, chunk: Bytes, threshold: Int) -> Output
+  requires threshold >= 0
+  ensures match result {
+    Buffered(rest) => rest.byte_count() == 0 || rest.byte_count() < threshold
+    Flush(data) => data.byte_count() > 0 && data.byte_count() >= threshold
+    FlushBoth(first, second) => first.byte_count() > 0 && second.byte_count() > 0 && second.byte_count() >= threshold
+  }
+{
+  let n = chunk.byte_count()
+  if n > 0 && n >= threshold {
+    if pending.byte_count() == 0 { Flush(chunk) } else { FlushBoth(pending, chunk) }
+  } else {
+    let data = if n == 0 { pending } else if pending.byte_count() == 0 { chunk } else { pending.push_all(chunk) }
+    if data.byte_count() >= threshold && data.byte_count() > 0 { Flush(data) } else { Buffered(data) }
+  }
+}
