@@ -72,7 +72,7 @@ struct Compiled { program: Bytes, loaded: Loaded, cache: Cache, kept: Option<Cac
 // `more` is text that is not in any file.
 fn compiled(
   file: Str, files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
-) -> Compiled needs Files fails Str {
+) -> Compiled needs Files, Process fails Str {
   let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more, gota: None }) }, true)
   check_lock(without_slash(file), source, false)?
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
@@ -103,7 +103,7 @@ fn follow(s: Running) -> Int needs Clock, Console, Files, Process {
   }
 }
 
-fn look_for_edits(s: Running) -> Running needs Console, Files {
+fn look_for_edits(s: Running) -> Running needs Console, Files, Process {
   let next = read_again(s) catch { message => {
     // A file can be missing for a moment while an editor saves it.
     if s.missed == 50 { refuse(s, message) } else { Running { ..s, missed: s.missed + 1 } }
@@ -111,18 +111,17 @@ fn look_for_edits(s: Running) -> Running needs Console, Files {
   next
 }
 
-fn read_again(s: Running) -> Running needs Console, Files fails Str { compared(s, read_files(s.file)?) }
+fn read_again(s: Running) -> Running needs Console, Files, Process fails Str { compared(s, read_files(s.file)?) }
 
 fn refuse(s: Running, message: Str) -> Running needs Console {
   if message != s.refused { Console.print_error("refused    the old code keeps running\n${message}") }
   Running { ..s, refused: message }
 }
 
-fn compared(before: Running, files: List<Written>) -> Running needs Console, Files {
+fn compared(before: Running, files: List<Written>) -> Running needs Console, Files, Process {
   let s = Running { ..before, missed: 0, refused: if before.missed == 50 { "" } else { before.refused } }
   let same = for path in s.embedded.keys() with same = files == s.files {
-    let text = Files.read(path) catch { _ => "" }
-    same && s.embedded.lookup(path) == Some(text)
+    same && s.embedded.lookup(path) == (embedded_text(path) catch { _ => None })
   }
   if same {
     s
@@ -139,7 +138,7 @@ fn still_behind(loaded: Loaded, c: Conversion, more: List<Behind>) -> List<Behin
   if c.stuck.keys() == [] { more } else { more.push(Behind { loaded, names: c.stuck.keys() }) }
 }
 
-fn reload(s: Running) -> Running needs Console, Files fails Str {
+fn reload(s: Running) -> Running needs Console, Files, Process fails Str {
   let wanted = Wanted { live: s.loaded.live, marking: Some(s.loaded.marking), moved: [], layers: [], run: None, extra: -1 }
   let plain = compiled(s.file, s.files, "", s.target, s.compiler, s.cache, wanted)?
   if plain.loaded.live.heads == s.loaded.live.heads {
@@ -149,7 +148,7 @@ fn reload(s: Running) -> Running needs Console, Files fails Str {
   }
 }
 
-fn converted_reload(s: Running, plain: Compiled, wanted: Wanted) -> Running needs Console, Files fails Str {
+fn converted_reload(s: Running, plain: Compiled, wanted: Wanted) -> Running needs Console, Files, Process fails Str {
   let last = conversion(Turn { old: s.loaded, new: plain.loaded, n: (s.number + 1) * 1000, only: None })
   // What an older version says about a name counts, since that is the one that runs.
   let older = for b in s.behind with names = [] { names ++ b.names }

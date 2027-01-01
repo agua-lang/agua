@@ -114,7 +114,7 @@ fn changed_by_hand(name: Str, folder: Str) -> Str {
 }
 
 // The hash of the files that are there, or nothing if none are.
-fn present(program: Str, g: Grant) -> Str needs Files fails Str {
+fn present(program: Str, g: Grant) -> Str needs Files, Process fails Str {
   let names = Files.list("${program}/${g.folder}") catch { _ => [] }
   if names == [] { "" } else {
     let s = join_files(read_gota(program, g, [])?, false)

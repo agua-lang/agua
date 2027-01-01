@@ -169,7 +169,7 @@ fn read_program(path: Str) -> List<Written> needs Files, Process, Async, net::Tc
   read_files(path)?
 }
 
-fn read_files(path: Str) -> List<Written> needs Files fails Str { with_window(path, read_parts(path)?)? }
+fn read_files(path: Str) -> List<Written> needs Files, Process fails Str { with_window(path, read_parts(path)?)? }
 
 fn read_parts(path: Str) -> List<Written> needs Files fails Str {
   if path.ends_with(".agua") {
@@ -205,7 +205,7 @@ fn with_modules(
   if i == files.len() {
     files
   } else {
-    let all = for name in modules_in(files[i].text, 0, []) with all = files {
+    let all = for name in modules_in(files[i].text, []) with all = files {
       // A gota does not see the modules of the program.
       let hidden = match files[i].gota {
         Some(g) => !g.uses.contains(name) && !is_built_in("${name}::")
@@ -239,21 +239,34 @@ fn with_modules(
   }
 }
 
-// Every word before a `::`. Finding too many, as in a comment, does no harm.
-fn modules_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
-  match text.find_text("::", i) {
-    Some(at) => {
-      let name = text.slice(word_start(text, at), at)
-      modules_in(text, at + 2, if name == "" || out.contains(name) { out } else { out.push(name) })
+// Only code can introduce a dependency. Interpolations contain code of their own.
+fn modules_in(text: Str, previous: List<Str>) -> List<Str> {
+  let tokens = if text.find_text("::", 0) == None { [] } else { lex(text, 0) catch { _ => [] } }
+  for token in tokens with out = previous {
+    match token.tok {
+      TokStr(parts) => for part in parts with names = out {
+        match part {
+          PartCode(a, b) => modules_in(text.slice(a, b), names)
+          PartText(_) => names
+        }
+      }
+      _ => {
+        let word = match token.tok { TokLower(w) => w, TokUpper(w) => w, _ => "" }
+        match word.find_text("::", 0) {
+          Some(at) => {
+            let name = word.slice(0, at)
+            if out.contains(name) { out } else { out.push(name) }
+          }
+          None => out
+        }
+      }
     }
-    None => out
   }
 }
 
-fn word_start(text: Str, i: Int) -> Int { if i > 0 && is_word(text.byte(i - 1)) { word_start(text, i - 1) } else { i } }
-
 test "modules that a text mentions" {
-  assert modules_in("web::a(db::B { x: web::c() }) ::", 0, []) == ["web", "db"]
+  assert modules_in("web::a(db::B { x: web::c() }) // ignored::a", []) == ["web", "db"]
+  assert modules_in("\"example::a \${db::read()}\"", []) == ["db"]
 }
 
 fn load(path: Str, native: Bool) -> Source needs Files, Process, Async, net::Tcp, net::Tls fails Str {
@@ -262,7 +275,7 @@ fn load(path: Str, native: Bool) -> Source needs Files, Process, Async, net::Tcp
   source
 }
 
-fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
+fn join_files(all: List<Written>, native: Bool) -> Source needs Files, Process {
   let empty = Source { files: [], user: 0, runtime: 0, text: "", lines: [], embedded: map() }
   let user = for f in all with s = empty {
     Source { ..s, files: s.files.push(File { path: f.path, start: s.text.size(), home: f.home, gota: f.gota }), text: s.text ++ f.text ++ "\n" }
@@ -274,15 +287,31 @@ fn join_files(all: List<Written>, native: Bool) -> Source needs Files {
   Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 
-// The files that a program embeds, by path. Looking for too many does no harm, and `embed_files` reports missing ones.
-fn read_embedded(s: Source) -> Map<Str, Str> needs Files {
+// Only ask the host for actual embeds. A comment or a quoted example must
+// not trigger I/O. Leave diagnostics to the parser and embed_files.
+fn read_embedded(s: Source) -> Map<Str, Str> needs Files, Process {
+  // WASI counts paths from a preopened directory. Never turn an absolute
+  // embed into a request for a workspace file with the same name.
+  let relative_only = Process.platform() == "wasm"
   for i in 0..s.files.len() with all = map() {
     let path = s.files[i].path
-    let parts = file_text(s, i).split("embed \"")
-    for k in 1..parts.len() with all = all {
-      let file = folder_of(path, path.size()) ++ parts[k].split("\"")[0]
-      let more = with_file(all, file) catch { _ => all }
-      more
+    let text = file_text(s, i)
+    let toks = if text.find_text("embed", 0) == None { [] } else { lex(text, 0) catch { _ => [] } }
+    for k in 1..toks.len() with all = all {
+      if toks[k - 1].tok != TokLower("embed") { all } else {
+        match toks[k].tok {
+          TokStr(parts) => match plain(parts) {
+            Some(name) => {
+              let file = folder_of(path, path.size()) ++ name
+              if all.has(file) || has_nul(name) || relative_only && name.starts_with("/") ||
+                  s.files[i].gota != None && !stays_inside(name) { all }
+              else { with_file(all, file) catch { _ => all } }
+            }
+            None => all
+          }
+          _ => all
+        }
+      }
     }
   }
 }
@@ -395,14 +424,19 @@ fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Proces
   }
 }
 
+// A missing embed differs from a file containing zero bytes.
+fn embedded_text(path: Str) -> Option<Str> needs Files fails FileError { Some(Files.read(path)?) }
+
 // The program that an earlier build made from the same files, if the ones it embeds are the same too.
 fn finished(slot: Str, key: Mark) -> Option<Bytes> needs Files {
   let old = Files.read_bytes("${slot}.program") catch { _ => empty_bytes() }
   match read_finished(old, key) {
     Some(f) => {
       let same = for path in f.embedded.keys() with same = true {
-        let text = Files.read(path) catch { _ => "" }
-        same && f.embedded.lookup(path) == Some(mark_of(empty_bytes().push_text(text)))
+        same && match embedded_text(path) catch { _ => None } {
+          Some(text) => f.embedded.lookup(path) == Some(mark_of(empty_bytes().push_text(text)))
+          None => false
+        }
       }
       if same { Some(f.program) } else { None }
     }
@@ -411,7 +445,7 @@ fn finished(slot: Str, key: Mark) -> Option<Bytes> needs Files {
 }
 
 // What the function `respond` needs.
-fn server_needs(path: Str, files: List<Written>) -> List<Str> needs Files fails Str {
+fn server_needs(path: Str, files: List<Written>) -> List<Str> needs Files, Process fails Str {
   let found = for item in parse_all(join_files(files, false))? with found = None {
     match item {
       FuncItem(f) => if f.name == "respond" { Some(f) } else if f.name == "main" { fail "${path} has a `main`; a server has only `respond`" } else { found }
@@ -426,7 +460,7 @@ fn server_needs(path: Str, files: List<Written>) -> List<Str> needs Files fails 
 
 // Adds the `main` that serves `respond`. It provides the services of a Worker, and needs the others and the files that stand
 // for the request.
-fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fails Str {
+fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files, Process fails Str {
   let all = server_needs(path, files)?
   let uses = for n in all with uses = ["Files"] { if uses.contains(n) || worker_services().contains(n) { uses } else { uses.push(n) } }
   let answer = for n in all with inside = "respond(request)" {
@@ -443,7 +477,7 @@ fn with_server(path: Str, files: List<Written>) -> List<Written> needs Files fai
 }
 
 // Adds the `main` that shows a program in a window, if it has no `main` but a `view`. Without a mistake in its text, that is.
-fn with_window(path: Str, files: List<Written>) -> List<Written> needs Files fails Str {
+fn with_window(path: Str, files: List<Written>) -> List<Written> needs Files, Process fails Str {
   let texts = for f in files with all = "" { if f.home == "" { all ++ f.text } else { all } }
   if texts.find_text("fn view(", 0) == None || texts.find_text("ui::View", 0) == None || texts.find_text("fn main(", 0) != None {
     files

@@ -437,7 +437,9 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let built = agua(under, ["build", "${under.folder}/server.agua", "--worker", "-o", "${under.folder}/server"])?
   let ran = if built.status == 0 { agua(node, ["--no-warnings", "tests/web.mjs", "serve", "${under.folder}/server"])? } else { built }
   let right = "GET /a?b=1 201 b=1 got \nPOST /a 201  got one\ntwo\n\n\n"
+  let browser = agua(node, ["tests/browser.mjs", under.agua, under.folder])?
   failed + verdict("a Worker serves `respond`", ran.output.starts_with(right) && has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "\n201 16777220\n413 17\n"), ran)
+    + verdict("the browser compiler writes the same binaries", browser.status == 0, browser)
     + verdict("a failed second random read returns no bytes", has_text(ran.output, "GET /unavailable 503 null unavailable"), ran)
     + waiting(under, node)?
 }
@@ -520,6 +522,7 @@ fn modules(under: Under) -> Int needs Console, Files, Process fails FileError {
     Version { main: calls, web: "struct Hidden { n: Int }\npub fn go(n: Int) -> Hidden { Hidden { n } }", output: "error[private_name]" },
     Version { main: calls, web: "pub fn go(n: Int) -> Int { n }\nfn len(n: Int) -> Int { n }", output: "error[duplicate_name]" },
     Version { main: calls.split("web::").join("wob::"), web: "pub fn go(n: Int) -> Int { n }", output: "error[unknown_module]" },
+    Version { main: "// other::broken()\nfn main() needs Console { Console.print(\"other::text \${web::go()}\") }", web: "pub fn go() -> Int { 7 }", output: "other::text 7\n" },
     Version { main: summed, web: bag, output: "big 9 5\n" },
     Version { main: summed, web: bag.split("Small, Big(Int)").join("Big(Int), Small"), output: "big 9 5\n" },
   ]
@@ -636,7 +639,15 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
   let ok = built.status == 0 && Files.read_bytes(mine)? == Files.read_bytes(fresh)?
   let tested = agua(under, ["test", file])?
   let sound = tested == capture(under, ["test", file], "")?
+  let asset = "${under.folder}/empty.txt"
+  Files.write(asset, "")?
+  Files.write(file, "fn main() needs Console { Console.print(embed \"empty.txt\") }")?
+  let args = ["build", file, "-o", mine]
+  let empty = agua(under, args)?
+  Files.remove(asset)?
+  let missing = agua(under, args)?
   done.failed + verdict("a damaged cache is ignored", ok && sound, built)
+    + verdict("a missing embed invalidates a cached empty file", empty.status == 0 && missing.status == 2 && has_text(missing.output, "error[cannot_embed]"), missing)
 }
 struct Edited { text: Str, failed: Int }
 

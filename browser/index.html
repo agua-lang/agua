@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build Agua in your browser</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="font.css">
+<link rel="stylesheet" href="style.css">
+<style>
+  h1, main { width: min(840px, 100% - 2 * var(--side)); margin: auto }
+  .tiled { padding-block: 40px }
+  main { padding-block: 28px }
+  textarea, select { font: 500 16px/1.6 var(--mono); color: inherit; border: 1.5px solid var(--aqua); border-radius: 6px }
+  textarea { display: block; width: 100%; padding: 16px; margin: 8px 0 18px; background: var(--shallow); resize: vertical }
+  @media (max-width: 440px) { textarea { padding: 8px; font-size: 15px } }
+  select { background: white; padding: 9px }
+  div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+  button { margin-left: auto }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--red) }
+  output { display: block; margin-top: 20px }
+  p { margin-bottom: 20px }
+</style>
+<header class="tiled"><h1>Build Agua in your browser</h1></header>
+<main>
+  <p>Edit one file and choose a target. Your code stays in this tab. The compiler builds the binary without running it.</p>
+  <label for="source"><code>main.agua</code></label>
+  <textarea id="source" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off">fn main() needs Console {
+  Console.print("Hello from Agua!")
+}
+</textarea>
+  <div>
+    <label for="target">Target</label>
+    <select id="target"></select>
+    <button disabled>Build</button>
+  </div>
+  <output aria-live="polite"><noscript>Enable JavaScript to load the compiler.</noscript></output>
+</main>
+<script type="module">
+  import { Agua, targets } from './agua.mjs'
+  const agua = new Agua()
+  const source = document.querySelector('#source')
+  const target = document.querySelector('#target')
+  const button = document.querySelector('button')
+  const result = document.querySelector('output')
+  for (const name of targets) target.add(new Option(name, name))
+  let build, url
+  function reset() {
+    build?.abort()
+    build = null
+    if (url) URL.revokeObjectURL(url)
+    result.replaceChildren()
+    button.textContent = 'Build'
+  }
+  function fail(message) {
+    reset()
+    const error = document.createElement('pre')
+    error.textContent = message
+    result.append(error)
+  }
+  source.oninput = target.onchange = reset
+  button.onclick = async () => {
+    const cancel = !!build
+    reset()
+    if (cancel) return
+    const name = target.value
+    const current = build = new AbortController()
+    button.textContent = 'Cancel'
+    result.textContent = `Building for ${name}…`
+    try {
+      const data = await agua.run({
+        graph: { nodes: [{ name: 'main', entry: 'main.agua', target: name }] },
+        files: { 'main.agua': source.value },
+      }, { signal: current.signal })
+      if (current !== build) return
+      reset()
+      const binary = data.get('main')
+      const link = document.createElement('a')
+      link.href = url = URL.createObjectURL(binary)
+      link.download = `main-${name}` + (name.startsWith('windows') ? '.exe' : name === 'wasm' ? '.wasm' : '')
+      link.textContent = `Download ${link.download}`
+      result.append(link, ` (${binary.size.toLocaleString()} bytes)`)
+    } catch (error) {
+      if (current === build) fail(error.message)
+    }
+  }
+  button.disabled = false
+</script>
+</html>

@@ -32,6 +32,7 @@ let q = Point { ..p, y: 5 }
 `==`, `!=` and `"${..}"` work on every type. `<`, `<=`, `>` and `>=` work on `Int`, `Float` and `Str`. `++` joins texts or lists.
 
 `embed "notes.txt"` is the text of a file next to the source, read when the program is compiled.
+The compiler rejects a NUL byte in the file name before opening the file.
 
 ### Fractions and math
 

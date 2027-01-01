@@ -81,8 +81,9 @@ The code generator talks to a processor through the `Machine` service, which has
 The one for WebAssembly notes jumps and puts blocks and loops around them at the end. One backend serves the browser,
 servers and hot reloading during development.
 
-`--target wasm` works: the compiler runs as WebAssembly in Node, reproduces itself, and builds the same bytes for Linux, macOS
-and Windows as the native one. `--worker` makes a [server](language.md#servers) for Cloudflare. Still missing:
+`--target wasm` works: the compiler runs as WebAssembly in Node and reproduces itself. In a
+[browser](../browser/README.md) it builds projects from a supplied graph and files for all ten targets. `--worker` makes a
+[server](language.md#servers) for Cloudflare. Still missing:
 
 - **`agua test` and `agua dev`** for programs in WebAssembly. Both have to leave a function from deep inside a call.
 - **Smaller files:** `hello` takes 6.5 KB, 1.4 times its size on Linux.

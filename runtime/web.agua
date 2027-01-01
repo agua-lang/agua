@@ -64,15 +64,16 @@ fn rt_web_1(f: Int, at: Int, n: Int) -> Int {
   let part = rt_web_part(at, n)
   rt_web_moved(part, rt_library("fd_write", f, part, 1, part + 8, 0, 0))
 }
+// WASI finishes one transfer before starting another. Reuse two native-only
+// words so reporting a failed memory.grow never needs another allocation.
 fn rt_web_part(at: Int, n: Int) -> Int {
-  let part = rt_alloc(16)
+  let part = rt_global(17418)
   rt_store(part, at + rt_shl(n, 32))
   rt_store(part + 8, 0)
   part
 }
 fn rt_web_moved(part: Int, code: Int) -> Int {
   let n = rt_half(part + 8)
-  rt_give_back(part, 16)
   if code == 0 { n } else { rt_web_mistake(code) }
 }
 fn rt_web_done(code: Int) -> Int { if code == 0 { 0 } else { rt_web_mistake(code) } }

@@ -870,6 +870,11 @@ fn folder_of(path: Str, i: Int) -> Str {
 
 fn stays_inside(name: Str) -> Bool { !name.split("/").contains("..") && name.find_text("\\", 0) == None }
 
+// File APIs stop at the first NUL. Check before opening and when reporting the error.
+fn has_nul(name: Str) -> Bool {
+  for i in 0..name.size() with found = false { found || name.byte(i) == 0 }
+}
+
 // Replaces `embed "name"` by the text of that file, which sits next to the program's.
 fn embed_files(toks: List<Token>, file: File, embedded: Map<Str, Str>) -> List<Token> fails Diag {
   let folder = folder_of(file.path, file.path.size())
@@ -884,6 +889,7 @@ fn embed_files(toks: List<Token>, file: File, embedded: Map<Str, Str>) -> List<T
             Some(name) => name
             None => fail oops("cannot_embed", t.span, "`embed` takes the name of a file")
           }
+          if has_nul(name) { fail oops("cannot_embed", t.span, "an `embed` file name cannot contain a NUL byte") }
           if file.gota != None && !stays_inside(name) {
             fail oops("cannot_embed", t.span, "a gota can only embed files from its own folder")
           }
