@@ -1482,9 +1482,18 @@ fn rt_copy_range(b: Int, from: Int, to: Int) -> Int {
 }
 fn rt_copy_bytes(b: Int, from: Int, to: Int, t: Int) -> Int {
   rt_in_bytes(b, from, to, rt_ptr("a call to `copy_bytes`"))
-  let s = rt_object(t, b + from + 32, to - from)
-  rt_rel(b)
-  s
+  // Trim a private buffer without keeping a large allocation for a small slice.
+  let n = to - from
+  if rt_load(b) == 1 && n >= rt_load(b + 24) / 2 {
+    if from > 0 { rt_copy(b + 32, b + 32 + from, n) }
+    rt_store(b + 16, n)
+    rt_store_byte(b + 32 + n, 0)
+    b
+  } else {
+    let s = rt_object(t, b + from + 32, n)
+    rt_rel(b)
+    s
+  }
 }
 // WebAssembly asks worker.js, and the systems of Apple draw with Metal. Everywhere else there is no such system call.
 fn rt_ask_host(b: Int, t: Int) -> Int {

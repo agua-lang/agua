@@ -82,10 +82,11 @@ fn received(b: Bytes) -> Bytes fails Problem {
 
 fn take(ticket: Ticket, tls: Int) -> Option<Result> fails Problem {
   let b = socket_io(20, ticket.id, tls, "", empty_bytes())
-  match b.number_at(0, 8) {
+  let end = b.byte_count() - 8
+  match b.number_at(end, 8) {
     -12 => None
     -13 => Some(Written)
-    0 => Some(Read(b.copy_bytes(8, b.byte_count())))
+    0 => Some(Read(b.copy_bytes(0, end)))
     _ => Some(Opened(checked(b)?))
   }
 }
@@ -409,17 +410,45 @@ fn receive(c: Connection) -> Bytes needs Async, Tcp, Tls fails Problem {
 
 enum Body { UntilClose, Fixed(Int), SizeLine, Payload(Int), Delimiter(Bool) }
 
+// Join complete, single-word chunks already in this read. Leave a partial,
+// invalid or oversized chunk for the normal decoder, after delivering the prefix.
+struct Batch { data: Bytes, at: Int, count: Int }
+fn small_chunks(b: Bytes, at: Int, room: Int, count: Int, data: Bytes) -> Batch {
+  // Four minimum-size frames fit in three words. Mask only the payload
+  // bytes (3, 9, 15 and 21), checking every size and CRLF together.
+  let word = if at + 24 <= b.byte_count() && room >= 4 && count <= 65532 {
+    let a = b.number_at(at, 8)
+    let m = b.number_at(at + 8, 8)
+    let z = b.number_at(at + 16, 8)
+    if bit_and(a, -4278190081) == 950552047303396657 && bit_and(m, 72057594037862655) == 2829254040289290 && bit_and(z, -280375465082881) == 724235158247508493 {
+      let pair = bit_and(shift_right(a, 24), 255) + bit_and(m, 65280)
+      pair + bit_and(shift_right(m, 40), 16711680) + bit_and(shift_right(z, 16), 4278190080)
+    } else { -1 }
+  } else { -1 }
+  if word >= 0 {
+    small_chunks(b, at + 24, room - 4, count + 4, data.push_bytes(word, 4))
+  } else {
+    let n = if at + 6 <= b.byte_count() { b.byte_at(at) - 48 } else { 0 }
+    if n < 1 || n > 8 || n > room || count >= 65536 || at + n + 5 > b.byte_count() ||
+        b.number_at(at + 1, 2) != 2573 || b.number_at(at + 3 + n, 2) != 2573 {
+      Batch { data, at, count }
+    } else {
+      small_chunks(b, at + n + 5, room - n, count + 1, data.push_bytes(b.number_at(at + 3, n), n))
+    }
+  }
+}
+
 // Only a partial size line or CRLF can carry over to the next read. A single
 // HTTP chunk can be much larger than the socket buffer.
 fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
   let available = b.byte_count() - at
-  let line = if body == SizeLine { boundary(b, at, 2) } else { -1 }
+  let line = match body { SizeLine => boundary(b, at, 2), _ => -1 }
   let need_more = match body {
     SizeLine => line < 0
     Delimiter(_) => available < 2
     _ => available == 0
   }
-  if body == Fixed(0) { Finished(total) }
+  if match body { Fixed(n) => n == 0, _ => false } { Finished(total) }
   else if need_more {
     if available > 9 { fail Invalid }
     let data = receive(c)?
@@ -434,8 +463,23 @@ fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b:
     match body {
       SizeLine => {
         let n = chunk_size(b, at, line, limit - total, count)?
-        let next = if n == 0 { Delimiter(true) } else { Payload(n) }
-        stream_body(c, limit, next, count + 1, total, b, line + 2)?
+        if n > 0 && n <= 8 && line + n + 4 <= b.byte_count() && b.number_at(line + n + 2, 2) == 2573 {
+          let first = empty_bytes().push_bytes(b.number_at(line + 2, n), n)
+          let batch = small_chunks(b, line + n + 4, limit - total - n, count + 1, first)
+          let sent = total + batch.data.byte_count()
+          if Consumer.chunk(batch.data)? == Stop { Stopped(sent) }
+          else { stream_body(c, limit, SizeLine, batch.count, sent, b, batch.at)? }
+        } else if n > b.byte_count() - line - 2 && line + 2 < b.byte_count() {
+          // Deliver the tail of this read without allocating an intermediate
+          // payload state or carrying a consumed buffer into the next read.
+          let used = b.byte_count() - line - 2
+          let tail = b.copy_bytes(line + 2, b.byte_count())
+          if Consumer.chunk(tail)? == Stop { Stopped(total + used) }
+          else { stream_body(c, limit, Payload(n - used), count + 1, total + used, empty_bytes(), 0)? }
+        } else {
+          let next = if n == 0 { Delimiter(true) } else { Payload(n) }
+          stream_body(c, limit, next, count + 1, total, b, line + 2)?
+        }
       }
       Delimiter(last) => {
         if b.number_at(at, 2) != 2573 { fail Invalid }
@@ -446,7 +490,11 @@ fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b:
         let n = if left < available { left } else { available }
         if n > limit - total { fail TooLarge }
         let data = if at == 0 && n == available { b } else { b.copy_bytes(at, at + n) }
-        if Consumer.chunk(data)? == Stop { Stopped(total + n) } else {
+        if Consumer.chunk(data)? == Stop { Stopped(total + n) }
+        else if n == left && available >= n + 2 && (match body { Payload(_) => true, _ => false }) {
+          if b.number_at(at + n, 2) != 2573 { fail Invalid }
+          stream_body(c, limit, SizeLine, count, total + n, b, at + n + 2)?
+        } else {
           let next = match body {
             Fixed(_) => Fixed(left - n)
             Payload(_) => if left == n { Delimiter(false) } else { Payload(left - n) }

@@ -215,6 +215,38 @@ test "stream binary replies across any split, including chunk boundaries" (cut: 
   }
 }
 
+test "short chunks keep binary payloads and check every delimiter and limit" {
+  let start = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", "2", "ab", ""].join(line()))
+  let frames = for byte in [255, 0, 13, 128] with b = empty_bytes() {
+    b.push_text("1${line()}").push_bytes(byte, 1).push_text(line())
+  }
+  let end = ["3", "xyz", "0", "", ""].join(line())
+  let wire = start.push_all(frames).push_text(end)
+  for limit in [5, 8, 9] {
+    provide Records([wire], 0, 0) {
+      provide Capture(0, empty_bytes(), 10) {
+        let result = streamed("GET", limit) catch { e => { assert e == net::TooLarge; net::Stopped(-1) } }
+        if limit == 9 {
+          assert result == net::Finished(9)
+          assert Capture.data == empty_bytes().push_text("ab").push_bytes(255, 2).push_bytes(13, 1).push_bytes(128, 1).push_text("xyz")
+        } else { assert result == net::Stopped(-1) && Capture.data.byte_count() <= limit }
+        assert Records.closes == 1
+      }
+    }
+  }
+  for i in 0..24 {
+    if i % 6 != 3 {
+      let bad = start.push_all(frames.copy_bytes(0, i)).push_text("!").push_all(frames.copy_bytes(i + 1, 24)).push_text(end)
+      provide Records([bad], 0, 0) {
+        provide Capture(0, empty_bytes(), 10) {
+          let result = streamed("GET", 9) catch { e => { assert e == net::Invalid; net::Stopped(-1) } }
+          assert result == net::Stopped(-1) && Records.closes == 1
+        }
+      }
+    }
+  }
+}
+
 test "stop or fail before reading the rest of a large chunk" {
   let b = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", "100000", "he"].join(line()))
   for stop in [-1, 0, 2] {

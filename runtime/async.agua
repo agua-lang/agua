@@ -86,6 +86,8 @@ fn rt_async_page() -> Int {
 fn rt_async_reserve(kind: Int) -> Int {
   let page = rt_async_page()
   if page == 0 { 0 } else {
+    // A second submission needs independent progress on the first one.
+    if rt_load(page + 24) != 0 { rt_dispatch_pending(page, false) }
     let free = rt_free_index(page + 64, 128, 0)
     let generation = rt_load(page + 16) + 64
     if free < 0 || generation <= 0 { 0 } else {
@@ -130,7 +132,18 @@ fn host_Async_ready(tickets: Int, wait: Bool, t: Int, e: Int) -> Int fails Int {
   if found < 0 { fail rt_case(e, 1) }
   if found == 0 { rt_none(t) } else { rt_some(t, found) }
 }
+// The owner can wait directly for one pending operation. Polling or
+// selecting among tickets instead hands it to its reserved worker lane.
+fn rt_dispatch_pending(page: Int, wait: Bool) {
+  let slot = rt_load(page + 24)
+  rt_store(page + 24, 0)
+  let _ = rt_call_at(rt_load(slot + 112), if wait { slot } else { 0 - slot })
+}
 fn rt_ready(page: Int, tickets: Int, wait: Bool) -> Int {
+  let pending = rt_load(page + 24)
+  if pending != 0 {
+    rt_dispatch_pending(page, wait && rt_load(tickets + 16) == 1 && rt_async_find(rt_load(tickets + 32), 0) == pending)
+  }
   let before = rt_claim(page, 0)
   let chosen = for i in 0..rt_load(tickets + 16) with found = 0 {
     let ticket = rt_load(tickets + 32 + i * 8)
