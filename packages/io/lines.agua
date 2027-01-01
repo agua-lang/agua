@@ -1,0 +1,56 @@
+// Keep only the unfinished line between reads, never the consumed chunk.
+pub struct Lines { limit: Int, pending: Bytes }
+pub enum Step { Line(Bytes, Int), More(Lines) }
+pub enum Problem { TooLong(Int) }
+
+pub fn lines(limit: Int) -> Lines
+  requires limit >= 0
+  ensures result.limit == limit && result.pending.byte_count() == 0
+{ Lines { limit, pending: empty_bytes() } }
+
+// Look for LF only as far as a legal line could extend.
+fn newline(data: Bytes, at: Int, end: Int) -> Int {
+  if at == end || data.byte_at(at) == 10 { at } else { newline(data, at + 1, end) }
+}
+
+pub fn next_line(reader: Lines, chunk: Bytes, from: Int) -> Step fails Problem
+  requires reader.limit >= 0 && from >= 0 && from <= chunk.byte_count()
+  ensures match result {
+    Line(body, next) => body.byte_count() <= reader.limit && next > from && next <= chunk.byte_count()
+    More(rest) => rest.limit == reader.limit && rest.pending.byte_count() - 1 <= reader.limit
+  }
+{
+  let limit = reader.limit
+  let pending = reader.pending
+  let n = pending.byte_count()
+  let size = chunk.byte_count()
+  // One extra CR can still turn out to be part of CRLF, even across chunks.
+  if n > limit && (n - 1 > limit || pending.byte_at(n - 1) != 13) { fail TooLong(limit) }
+  let room = limit - n
+  let stop = if size - from - 1 > room { from + room + 2 } else { size }
+  let at = newline(chunk, from, stop)
+  let complete = at < stop
+  let cr = if at > from { chunk.byte_at(at - 1) == 13 } else { n > 0 && pending.byte_at(n - 1) == 13 }
+  if at - from - (if cr { 1 } else { 0 }) > room { fail TooLong(limit) }
+  if complete {
+    let end = if cr { at - 1 } else { at }
+    let body = if end < from { pending.copy_bytes(0, n - 1) }
+      else if end == from { pending }
+      else if n == 0 { chunk.copy_bytes(from, end) }
+      else { pending.push_all(chunk.copy_bytes(from, end)) }
+    Line(body, at + 1)
+  } else {
+    let part = if from == 0 { chunk } else { chunk.copy_bytes(from, size) }
+    More(Lines { limit, pending: if n == 0 { part } else { pending.push_all(part) } })
+  }
+}
+
+// EOF is distinct from an empty chunk. A CR without a following LF is data.
+pub fn finish(reader: Lines) -> Option<Bytes> fails Problem
+  requires reader.limit >= 0
+  ensures match result { None => reader.pending.byte_count() == 0, Some(body) => body.byte_count() <= reader.limit }
+{
+  let n = reader.pending.byte_count()
+  if n > reader.limit { fail TooLong(reader.limit) }
+  if n == 0 { None } else { Some(reader.pending) }
+}

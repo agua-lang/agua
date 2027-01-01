@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "bounded-lines", title: "Read lines across byte chunks", date: "2027-01-01", version: "0.26.0",
+      summary: "Set a byte limit per line and read LF or CRLF across file and network chunks without decoding text.",
+      body: embed "changelog/bounded-lines.html",
+    },
+    Update {
       slug: "http-urls", title: "Parse HTTP and HTTPS URLs", date: "2026-12-31", version: "0.25.0",
       summary: "Resolve relative links, keep escaped separators intact and build a request target without the fragment.",
       body: embed "changelog/http-urls.html",

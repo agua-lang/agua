@@ -1,0 +1,68 @@
+fn bytes(s: Str) -> Bytes { empty_bytes().push_text(s) }
+fn cr() -> Str { empty_bytes().push_bytes(13, 1).copy_text(0, 1) }
+
+fn drain(reader: io::Lines, data: Bytes, from: Int, out: List<Bytes>, rest: List<Bytes>, i: Int) -> List<Bytes> fails io::Problem {
+  let limit = reader.limit
+  match io::next_line(reader, data, from)? {
+    io::Line(body, next) => drain(io::lines(limit), data, next, out.push(body), rest, i)?
+    io::More(r) => if i < rest.len() { drain(r, rest[i], 0, out, rest, i + 1)? }
+      else { match io::finish(r)? { None => out, Some(last) => out.push(last) } }
+  }
+}
+
+fn read(parts: List<Bytes>, limit: Int) -> List<Bytes> fails io::Problem {
+  drain(io::lines(limit), empty_bytes(), 0, [], parts, 0)?
+}
+
+// Blood v0.0.30 std/io_tests.blood line_corpus (LICENSE-Blood). Unlike
+// Blood we keep a final CR without LF. Include Rust 1.85.0's test_lines
+// from library/std/src/io/buffered/tests.rs (LICENSE-Rust, Rust contributors).
+test "line endings at every chunk boundary" {
+  let inputs = ["", "a", "a\n", "\n", "\n\n", "a\n\n", "a${cr()}\n", "a${cr()}\nb${cr()}\n", "a${cr()}", "a${cr()}b\n", "a${cr()}${cr()}\n", "a\nb\nc"]
+  let a = bytes("a")
+  let b = bytes("b")
+  let e = empty_bytes()
+  let want: List<List<Bytes>> = [[], [a], [a], [e], [e, e], [a, e], [a], [a, b], [bytes("a${cr()}")], [bytes("a${cr()}b")], [bytes("a${cr()}")], [a, b, bytes("c")]]
+  for i in 0..inputs.len() {
+    let data = bytes(inputs[i])
+    for j in 0..(data.byte_count() + 1) {
+      assert read([data.copy_bytes(0, j), e, data.copy_bytes(j, data.byte_count())], 3)? == want[i]
+    }
+  }
+}
+
+// Blood's raw byte, small read and line limit cases.
+test "invalid UTF-8 is data and a line can span thousands of small chunks" {
+  let bad = empty_bytes().push_bytes(65279, 2)
+  let tail = empty_bytes().push_bytes(128, 1)
+  assert read([bad.push_bytes(10, 1), tail], 2)? == [bad, tail]
+  let parts = for _ in 0..3000 with xs: List<Bytes> = [] { xs.push(bytes("abc")) }
+  let body = for _ in 0..3000 with s = empty_bytes() { s.push_text("abc") }
+  assert read(parts.push(bytes(cr())).push(bytes("\n")), 9000)? == [body]
+}
+
+test "only CR immediately before LF is exempt from the byte limit" {
+  assert read([bytes(cr()), bytes("\n\n")], 0)? == [empty_bytes(), empty_bytes()]
+  assert read([bytes("a${cr()}b\n")], 9223372036854775807)? == [bytes("a${cr()}b")]
+  for limit in [0, 1, 7, 8, 9, 16, 31, 32, 63, 64] {
+    let full = for _ in 0..limit with s = empty_bytes() { s.push_bytes(65, 1) }
+    assert read([full, bytes(cr()), bytes("\n")], limit)? == [full]
+    for suffix in ["x", "x\n", cr(), "${cr()}x", "${cr()}${cr()}\n"] {
+      let result = read([full, bytes(suffix)], limit) catch { e => { assert e == io::TooLong(limit); [] } }
+      assert result == []
+    }
+    let error = first_error(full.push_bytes(0, 1), limit) catch { io::TooLong(max) => max }
+    assert error == limit
+  }
+}
+
+fn first_error(data: Bytes, limit: Int) -> Int fails io::Problem {
+  let _ = io::next_line(io::lines(limit), data, 0)?
+  -1
+}
+
+test "arbitrary bytes give the same lines in one chunk or three" (a: Bytes, b: Bytes, c: Bytes) {
+  let all = a.push_all(b).push_all(c)
+  let limit = all.byte_count()
+  assert read([a, b, c], limit)? == read([all], limit)?
+}

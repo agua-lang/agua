@@ -415,6 +415,31 @@ Collect before starting another operation on that handle or closing it, or you g
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
 
+## Reading lines across chunks
+
+The [io gota](../packages/io) reads raw bytes without a service. In a folder next to `packages`, put
+`io ../packages/io` in `gotas.txt` and run `agua lock` with the folder name. Start with `io::lines(limit)`
+and byte offset zero. The nonnegative limit counts bytes in one line, excluding LF or CRLF.
+
+```agua
+fn consume(reader: io::Lines, chunk: Bytes, from: Int) -> io::Lines needs Console fails io::Problem {
+  let limit = reader.limit
+  match io::next_line(reader, chunk, from)? {
+    io::Line(body, next) => {
+      Console.print("${body.byte_count()} bytes")
+      consume(io::lines(limit), chunk, next)?
+    }
+    io::More(rest) => rest
+  }
+}
+```
+
+Pass the returned reader to `consume` with the next chunk and offset zero. It holds at most `limit` bytes
+and one possible CR. An empty chunk does not end the stream. At `FileEnd` or TCP EOF, call `io::finish(reader)?`
+once. It returns `Some(body)` for a final unterminated line, including any lone CR, or `None` for empty input
+or after a final LF. Empty lines are real lines. Neither operation decodes UTF-8. Both fail with
+`io::TooLong(limit)` as soon as the body must exceed the limit. Stop reading that stream on failure.
+
 ## HTTP and HTTPS URLs
 
 The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,
