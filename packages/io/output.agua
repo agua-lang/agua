@@ -9,11 +9,13 @@ pub fn buffer(pending: Bytes, chunk: Bytes, threshold: Int) -> Output
     FlushBoth(first, second) => first.byte_count() > 0 && second.byte_count() > 0 && second.byte_count() >= threshold
   }
 {
-  let n = chunk.byte_count()
-  if n > 0 && n >= threshold {
+  if chunk.byte_count() < threshold - pending.byte_count() {
+    Buffered(pending.push_all(chunk))
+  } else if chunk.byte_count() == 0 {
+    if pending.byte_count() == 0 { Buffered(pending) } else { Flush(pending) }
+  } else if chunk.byte_count() >= threshold {
     if pending.byte_count() == 0 { Flush(chunk) } else { FlushBoth(pending, chunk) }
   } else {
-    let data = if n == 0 { pending } else if pending.byte_count() == 0 { chunk } else { pending.push_all(chunk) }
-    if data.byte_count() >= threshold && data.byte_count() > 0 { Flush(data) } else { Buffered(data) }
+    Flush(pending.push_all(chunk))
   }
 }

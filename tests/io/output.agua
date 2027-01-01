@@ -74,6 +74,20 @@ fn alternating(parts: List<Bytes>, count: Int, threshold: Int) -> Bytes needs Si
 }
 
 fn output_checks() fails Int {
+  let x = bytes("xy")
+  let z = bytes("Z")
+  provide Log([], [], -1) {
+    let end = for i in 0..21 with pending = x {
+      match io::buffer(pending, if i * 3 % 29 < 13 { x } else { z }, 7) {
+        io::Buffered(rest) => rest
+        io::Flush(data) => { Sink.write(i, data)?; empty_bytes() }
+        io::FlushBoth(_, _) => trap("small chunks never bypass the buffer")
+      }
+    }
+    assert x == bytes("xy") && end == bytes("Zxy")
+    assert Log.at == [2, 7, 12, 18]
+    assert Log.chunks == [bytes("xyxyxyxy"), bytes("xyxyZZZ"), bytes("ZZxyxyxy"), bytes("xyZZZZZ")]
+  }
   let parts = [bytes("a"), bytes("B")]
   provide Log([], [], -1) {
     assert alternating(parts, 9, 4)? == bytes("a")

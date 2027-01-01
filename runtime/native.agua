@@ -1384,9 +1384,53 @@ fn rt_set_bytes(b: Int, index: Int, value: Int, width: Int) -> Int {
   s
 }
 fn rt_push_all(b: Int, more: Int) -> Int {
-  let s = rt_add(b, more + 32, rt_load(more + 16))
-  rt_rel(more)
-  s
+  if rt_load(b + 16) == 0 { rt_rel(b); more } else {
+    let s = rt_add(b, more + 32, rt_load(more + 16))
+    rt_rel(more)
+    s
+  }
+}
+
+// The caller borrows the chunk and has checked that the result fits.
+// Bound the reservation by both the threshold and the bytes seen so far.
+fn rt_stage(b: Int, more: Int, limit: Int, extra: Int) -> Int {
+  let n = rt_load(b + 16)
+  let width = rt_load(more + 16)
+  let size = width * (extra + 1)
+  if size == 0 { b } else {
+    let s = if rt_load(b) == 1 && n + size <= rt_load(b + 24) { b }
+      else if limit <= 65536 {
+        // Both the prefix and the final non-bypassing chunk can have
+        // limit - 1 bytes. Avoid growing the block just to flush it.
+        let room = if n + size < limit / 16 { 8 * (n + size) } else { 2 * (limit - 1) }
+        let fresh = rt_sized(rt_load(b + 8), n, room, 33 + room)
+        rt_copy(fresh + 32, b + 32, n)
+        rt_rel(b)
+        fresh
+      } else { rt_bytes_room(b, size) }
+    rt_copy(s + n + 32, more + 32, width)
+    if extra > 0 { rt_tile(s + n + 32, width, size) }
+    rt_store(s + 16, n + size)
+    rt_store_byte(s + n + size + 32, 0)
+    s
+  }
+}
+
+// Count extra appends strictly before the next observable flush.
+fn rt_repeat_room(b: Int, more: Int, extra: Int, left: Int, limit: Int) -> Int {
+  let size = rt_load(more + 16)
+  let wanted = if extra < left { extra } else { left }
+  if size == 0 { wanted } else if limit > 65536 { 0 } else {
+    let room = (limit - 1 - rt_load(b + 16)) / size - 1
+    if wanted < room { wanted } else { room }
+  }
+}
+fn rt_tile(base: Int, done: Int, total: Int) {
+  if done < total {
+    let next = if done < total - done { done } else { total - done }
+    rt_copy(base + done, base, next)
+    rt_tile(base, done + next, total)
+  }
 }
 fn rt_push_text(b: Int, more: Int) -> Int {
   let n = rt_load(b + 16)

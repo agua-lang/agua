@@ -170,3 +170,189 @@ fn emit_step(s: DirectStep, slow: Int) needs Gen, Machine {
   Gen.set_held(holds)
   Gen.set_depth(depth)
 }
+
+fn counts_bytes(e: TExpr, id: Int) -> Bool {
+  match e.kind { KCall("byte_count", _, args) => reads_id(args[0], id), _ => false }
+}
+
+fn single_binding(p: TPat, tag: Int) -> Int fails Unit {
+  match p {
+    PVariant(_, n, args) => if n == tag && args.len() == 1 {
+      match args[0] { PBind(id, _) => id, _ => fail () }
+    } else { fail () }
+    _ => fail ()
+  }
+}
+
+// Recognize a guarded append by its checked body, not the package or function
+// name. The strict bound implies the postcondition of the carried variant.
+fn append_tag(f: TFunc) -> Int fails Unit {
+  let limit = f.params[2]
+  if f.pre.len() != 1 || f.post.len() != 1 || f.sig.failure != None { fail () }
+  match only(f.pre[0]).kind {
+    KBin(">=", x, y) => if !reads_id(x, limit) || constant(y) != Some(0) { fail () }
+    _ => fail ()
+  }
+  let made = match only(f.body).kind {
+    KIf(c, yes, _) => {
+      match c.kind {
+        KBin("<", size, room) => match room.kind {
+          KBin("-", cap, used) => if !counts_bytes(size, f.params[1]) || !reads_id(cap, limit) || !counts_bytes(used, f.params[0]) { fail () }
+          _ => fail ()
+        }
+        _ => fail ()
+      }
+      only(yes)
+    }
+    _ => fail ()
+  }
+  let tag = match made.kind {
+    KMake(n, fields, None) => {
+      if fields.len() != 1 { fail () }
+      match fields[0].value.kind {
+        KCall("push_all", _, args) => if !reads_id(args[0], f.params[0]) || !reads_id(args[1], f.params[1]) { fail () }
+        _ => fail ()
+      }
+      n
+    }
+    _ => fail ()
+  }
+  let check = match only(f.post[0]).kind { KMatch(r, arms) => if reads_id(r, f.result) { arms[0] } else { fail () }, _ => fail () }
+  let id = single_binding(check.pat, tag)?
+  match only(check.body).kind {
+    KBin("||", empty, fits) => {
+      match empty.kind { KBin("==", x, y) => if !counts_bytes(x, id) || constant(y) != Some(0) { fail () }, _ => fail () }
+      match fits.kind { KBin("<", x, y) => if !counts_bytes(x, id) || !reads_id(y, limit) { fail () }, _ => fail () }
+    }
+    _ => fail ()
+  }
+  tag
+}
+
+// A periodic comparison stays on the same side until its next boundary.
+// Only group iterations if even the last product is known not to overflow.
+struct Interval { stride: Int, period: Int, split: Int }
+fn interval(l: TLoop, c: TExpr) -> Option<Interval> fails Unit {
+  if constant(l.iter) != Some(0) || l.end == None { fail () }
+  let end = constant(must(l.end)).or(0)
+  let phase = match c.kind { KBin("<", x, _) => x, _ => fail () }
+  let scaled = match phase.kind { KBin("%", x, _) => x, _ => phase }
+  let stride = match scaled.kind {
+    KBin("*", x, y) => if reads_id(x, l.id) { constant(y).or(0) } else { fail () }
+    _ => if reads_id(scaled, l.id) { 1 } else { fail () }
+  }
+  let period = match phase.kind { KBin("%", _, y) => constant(y).or(0), _ => 9223372036854775807 }
+  let split = constant(children(c)[1]).or(0)
+  if stride <= 0 || split <= 0 || split >= period || end < 2 || end - 1 > 9223372036854775807 / stride { fail () }
+  Some(Interval { stride, period, split })
+}
+
+// Borrow a selected chunk once. The slow path takes an owner for the call;
+// the common path keeps the accumulator unboxed until a flush is possible.
+fn append_step(l: TLoop) -> Bool needs Gen, Machine fails Unit {
+  let w = Gen.whole()
+  let acc = must(l.acc).id
+  let body = only(l.body)
+  let arms = match body.kind { KMatch(_, a) => a, _ => fail () }
+  let step = children(body)[0]
+  let name = match step.kind { KCall(n, _, _) => n, _ => fail () }
+  let item = match w.items.lookup(name) { Some(x) => x, _ => fail () }
+  if !small_step(item) { fail () }
+  let args = children(step)
+  let limit = match operand(args[2]) { Some(o) => o, None => fail () }
+  if reads_id(args[2], l.id) || !reads_id(args[0], acc) || reads(args[1], map()).has(any_of(acc)) { fail () }
+  let f = match check_alone(w.names, w.source, item) { TypedFunction(_, t) => t, _ => fail () }
+  let tag = append_tag(f)?
+  let carry = single_binding(arms[0].pat, tag)?
+  if !reads_id(only(arms[0].body), carry) || (for a in arms with seen = false { seen || reads(a.body, map()).has(any_of(acc)) }) { fail () }
+  match f.sig.ret { TyNamed(n, _) => if must(w.names.types.lookup(n)).invariant != None { fail () }, _ => fail () }
+  let chunk = args[1]
+  let run = match chunk.kind {
+    KIf(c, yes, Some(no)) => {
+      if !is_variable(only(yes)) || !is_variable(only(no)) { fail () }
+      let other = Machine.new_label()
+      let ready = Machine.new_label()
+      match interval(l, c) catch { _ => None } {
+        Some(r) => {
+          value(children(c)[0], false)
+          let phase = stash(TyInt)
+          Machine.apply(OpCompare, Num(r.split), None)
+          Machine.jump_if(if_at_least(), other)
+          load_easy(1, only(yes))
+          Machine.number(0, r.split - 1)
+          Machine.jump(ready)
+          Machine.place_label(other)
+          load_easy(1, only(no))
+          Machine.number(0, r.period - 1)
+          Machine.place_label(ready)
+          let src = Gen.new_slot()
+          Machine.store_slot(src, 1)
+          Machine.apply(OpSub, InSlot(phase), None)
+          Machine.number(1, r.stride)
+          Machine.divide(false)
+          let extra = stash(TyInt)
+          Machine.load_slot(0, src)
+          Some(extra)
+        }
+        None => {
+          branch(c, false, other)
+          load_easy(0, only(yes))
+          Machine.jump(ready)
+          Machine.place_label(other)
+          load_easy(0, only(no))
+          Machine.place_label(ready)
+          None
+        }
+      }
+    }
+    KIndex(i, xs) => if is_variable(xs) { let _ = borrow_item(i, xs, chunk.span); None } else { fail () }
+    KVar(_, _) => { load_easy(0, chunk); None }
+    _ => fail ()
+  }
+  let source = stash(TyInt)
+  let slot = Gen.var_slot(acc)
+  let slow = Machine.new_label()
+  let done = Machine.new_label()
+  Machine.load_at(0, 0, 16)
+  Machine.load_slot(1, slot)
+  Machine.load_at(1, 1, 16)
+  Machine.apply(OpAdd, Second, Some(slow))
+  Machine.apply(OpCompare, limit, None)
+  Machine.jump_if(if_at_least(), slow)
+  match run {
+    Some(extra) => {
+      let k = Gen.var_slot(l.id)
+      Machine.number(0, must(constant(must(l.end))) - 1)
+      Machine.apply(OpSub, InSlot(k), None)
+      Machine.copy(3, 0)
+      Machine.load_slot(0, slot)
+      Machine.load_slot(1, source)
+      Machine.load_slot(2, extra)
+      load_easy(4, args[2])
+      Machine.call_piece(raw("rt_repeat_room"))
+      Machine.store_slot(extra, 0)
+      Machine.apply(OpAdd, InSlot(k), None)
+      Machine.store_slot(k, 0)
+      Machine.load_slot(3, extra)
+    }
+    None => Machine.number(3, 0)
+  }
+  Machine.load_slot(0, slot)
+  Machine.load_slot(1, source)
+  load_easy(2, args[2])
+  Machine.call_piece(raw("rt_stage"))
+  Machine.jump(done)
+  Machine.place_label(slow)
+  Machine.load_slot(0, source)
+  Machine.add_owner(false)
+  Machine.copy(1, 0)
+  Machine.load_slot(0, slot)
+  Machine.clear_slot(slot)
+  load_easy(2, args[2])
+  Machine.call_piece(FuncKeyOf(name, []))
+  let t = known_type(step.ty)
+  let result = stash(t)
+  match_arms(arms, Ours(result, t), result, false)
+  Machine.place_label(done)
+  true
+}

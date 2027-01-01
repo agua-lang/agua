@@ -135,11 +135,11 @@ fn small_guard(item: Item) -> Bool {
   }
 }
 
-// A loop matching a fallible step can inline its guarded success path.
+// Loops may inline a guarded slice or byte append from the first arm.
 fn small_step(item: Item) -> Bool {
   match item {
     FuncItem(f) => f.params.len() == 3 && f.params[1].ty.name == "Bytes" && f.params[2].ty.name == "Int" &&
-      f.uses == [] && f.tparams == [] && f.failure != None && f.body != None &&
+      f.uses == [] && f.tparams == [] && (f.failure != None || f.params[0].ty.name == "Bytes") && f.body != None &&
       must(f.body).span.end - must(f.body).span.start <= 768
     _ => false
   }

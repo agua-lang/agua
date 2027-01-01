@@ -1742,6 +1742,11 @@ fn decimal_sum(ty: Ty, l: TLoop, index: Int, end: Operand) -> Bool needs Gen, Ma
   }
 }
 
+fn can_batch(l: TLoop) -> Bool needs Gen {
+  l.acc != None && !Gen.is_raw() && Gen.whole().target != "wasm" &&
+    Gen.whole().cases == None && !Gen.whole().live && !Gen.whole().layered.has("@")
+}
+
 fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let depth = Gen.depth()
   let count = Gen.held().len()
@@ -1767,8 +1772,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let over_list = l.end == None
   let k = if over_list { Gen.new_slot() } else { from }
   if over_list { Machine.clear_slot(k) }
-  let native = !over_list && l.acc != None && !Gen.is_raw() && Gen.whole().target != "wasm" &&
-    Gen.whole().cases == None && !Gen.whole().live && !Gen.whole().layered.has("@")
+  let native = !over_list && can_batch(l)
   let split = if native && ty == TyInt && Gen.whole().target.ends_with("x64") { feedback(l, must(l.acc).id) } else { None }
   match split {
     Some(f) => feedback_loop(f, k, end)
@@ -1925,10 +1929,12 @@ fn loop_body(ty: Ty, l: TLoop, from: Int, k: Int, end: Operand) needs Gen, Machi
     Gen.set_var(l.id, k)
   }
   count_step()
-  value(l.body, false)
+  let staged = ty == TyNamed("Bytes", []) && can_batch(l) && (append_step(l) catch { _ => false })
+  if !staged { value(l.body, false) }
   close_scope(inner, known_type(l.body.ty))
   match l.acc {
-    Some(a) => if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty, l.body) }
+    Some(a) => if staged { Machine.store_slot(Gen.var_slot(a.id), 0) }
+      else if known_type(l.body.ty) != TyNever { replace_slot(Gen.var_slot(a.id), ty, l.body) }
     None => ()
   }
   Machine.count_up(k)
