@@ -132,6 +132,7 @@ service Machine {
   // Before the frame of rt_fp_short: return bits or fall through with s intact.
   fn short_float()
   fn small_block(name: Str)
+  fn search_byte(byte: Int)
   // Starts a function. With `overflow`, it jumps there when the stack is used up. `provides` says that it puts layers in
   // place, so some of its slots need addresses.
   fn open_frame(overflow: Option<Key>, provides: Bool)
@@ -405,10 +406,47 @@ layer X64(
     }
   }
   fn return_early() { become code = code.push_bytes(195, 1) }
+  fn search_byte(byte: Int) {
+    // Shared Bytes in rax. Require VBMI (includes BW) and unsigned i <= end <= size.
+    // Unique inputs still need the ordinary release. Broadcast the needle.
+    become code = for b in [65,246,195,2,15,132,140,0,0,0,72,57,209,15,135,131,0,0,0,72,59,80,16,119,125,
+      72,131,56,1,116,119,124,3,72,255,8,65,187,byte,0,0,0,98,210,125,72,122,195,72,41,202,72,131,250,64,114,35,
+      // vpcmpeqb k1,zmm0,[rax+rcx+32]; stop at the first nonempty mask.
+      98,241,125,72,116,140,8,32,0,0,0,196,97,251,147,217,77,133,219,117,60,72,131,193,64,72,131,234,64,72,131,250,64,115,221,
+      // Mask the final load to the remaining bytes. Include end as a sentinel before bsf.
+      73,199,195,255,255,255,255,73,137,200,137,209,73,211,227,73,247,211,76,137,193,196,193,251,146,203,
+      98,241,125,73,116,140,8,32,0,0,0,196,97,251,147,217,73,15,171,211,77,15,188,219,74,141,4,25,197,248,119,195
+    ] with out = x_features(code) { out.push_bytes(b, 1) }
+  }
   fn small_block(name: Str) {
     // Mirror rt_alloc and rt_give_back before saving a frame. A miss leaves
     // all the parameters intact for the ordinary runtime function.
-    let path = if name == "rt_slice" {
+    let path = if name == "rt_copy_bytes" {
+      // Shared source, unsigned from <= to <= size. Pop a block for up to
+      // 991 bytes plus the header and terminator, or fall through unchanged.
+      become code = x_features(code)
+      [65,246,195,2,15,132,230,0,0,0,72,57,209,15,135,221,0,0,0,72,59,80,16,15,135,211,0,0,0,
+        72,131,56,1,15,132,201,0,0,0,73,137,208,73,41,200,73,129,248,223,3,0,0,15,135,182,0,0,0,
+        77,137,193,73,193,233,4,75,139,124,207,88,72,133,255,15,132,161,0,0,0,76,139,31,79,137,92,207,88,
+        72,199,7,1,0,0,0,72,137,119,8,76,137,71,16,76,137,71,24,66,198,68,7,32,0,72,131,56,1,124,3,72,255,8,
+        // For 16..32 bytes two overlapping loads avoid a masked store.
+        72,141,68,8,32,72,141,87,32,76,137,193,76,141,89,240,73,131,251,16,119,24,197,250,111,0,
+        196,161,122,111,12,24,197,250,127,2,196,161,122,127,12,26,72,137,248,195,
+        // Copy full vectors and mask both the read and write of the tail.
+        72,131,249,64,114,30,98,241,254,72,111,0,98,241,254,72,127,2,
+        72,131,192,64,72,131,194,64,72,131,233,64,72,131,249,64,115,226,73,199,195,255,255,255,255,73,211,227,
+        73,247,211,196,193,251,146,203,98,241,127,201,111,0,98,241,127,73,127,2,197,248,119,72,137,248,195]
+    } else if name == "rt_copy" {
+      // Copy forwards in groups of four vectors, then one. The ordinary
+      // loop handles the final partial vector and CPUs without AVX-512.
+      become code = x_features(code)
+      [65,246,195,2,15,132,133,0,0,0,72,129,250,0,1,0,0,114,83,
+        98,241,254,72,111,1,98,241,254,72,111,73,1,98,241,254,72,111,81,2,98,241,254,72,111,89,3,
+        98,241,254,72,127,0,98,241,254,72,127,72,1,98,241,254,72,127,80,2,98,241,254,72,127,88,3,
+        72,129,193,0,1,0,0,72,5,0,1,0,0,72,129,234,0,1,0,0,72,129,250,0,1,0,0,115,173,
+        72,131,250,64,114,26,98,241,254,72,111,1,98,241,254,72,127,0,72,131,193,64,72,131,192,64,
+        72,131,234,64,235,224,72,133,210,117,4,197,248,119,195]
+    } else if name == "rt_slice" {
       // Shared heap text: check unsigned from <= to <= length and both
       // UTF-8 boundaries (the trailing zero is also a boundary).
       [168,1,15,133,216,0,0,0,72,57,209,15,135,207,0,0,
@@ -1369,6 +1407,7 @@ layer Arm64(
   }
   fn return_early() { become code = a_word(code, 3596551104) }
   fn short_float() {}
+  fn search_byte(_byte: Int) {}
   fn small_block(name: Str) {
     // As on x64, miss before changing any arguments. x28 holds worker globals.
     let path = if name == "rt_sized" {

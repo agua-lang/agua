@@ -270,6 +270,14 @@ fn done_looking(all: List<Seen>) needs Gen, Machine {
   }
 }
 
+// Register 0 holds a unique record or variant whose children are accounted for.
+fn recycle_variant(fields: Int) needs Machine {
+  let head = 8 + (24 + fields * 8 + 15) / 16
+  Machine.load_global(1, head)
+  Machine.store_at(0, 0, 1)
+  Machine.store_global(head, 0)
+}
+
 fn discard(slot: Int, t: Ty) needs Gen, Machine {
   take_slot(0, slot, t)
   // A record's layout is known here. Unroll just this level: children
@@ -301,10 +309,7 @@ fn discard(slot: Int, t: Ty) needs Gen, Machine {
         Machine.load_slot(0, saved)
       }
     }
-    let head = 8 + (24 + fields.len() * 8 + 15) / 16
-    Machine.load_global(1, head)
-    Machine.store_at(0, 0, 1)
-    Machine.store_global(head, 0)
+    recycle_variant(fields.len())
     Machine.jump(done)
     Machine.place_label(shared)
     Machine.drop_owner(false)
@@ -3037,10 +3042,43 @@ fn match_arms(cases: List<TArm>, subject: Seen, slot: Int, tail: Bool) needs Gen
     // The checker proved the arms cover everything, so the last one needs no test.
     if i + 1 < cases.len() { test_pattern(cases[i].pat, slot, [], next) }
     let around = Gen.open_region()
-    bind_parts(cases[i].pat, slot)
-    match subject {
-      Ours(own, t) => if is_boxed(t) { discard(own, t) }
-      _ => ()
+    let moved = match subject {
+      Ours(_, t) => match cases[i].pat {
+        PVariant(_, _, args) => if args != [] && args.len() <= 8 && Gen.whole().target != "wasm" &&
+            (for a in args with all = true { all && match a { PBind(_, _) => true, _ => false } }) { Some(t) } else { None }
+        _ => None
+      }
+      _ => None
+    }
+    if moved != None {
+      // All fields move out of a unique variant. Only shared variants
+      // need new references to their children.
+      let parts = parts_of(cases[i].pat, [], [])
+      for part in parts {
+        load_path(slot, part.path)
+        Gen.set_var(part.id, stash(known_type(part.ty)))
+      }
+      let shared = Machine.new_label()
+      let ready = Machine.new_label()
+      take_slot(0, slot, must(moved))
+      Machine.load_at(1, 0, 0)
+      Machine.compare_argument(1, 1)
+      Machine.jump_if(if_unequal(), shared)
+      recycle_variant(parts.len())
+      Machine.jump(ready)
+      Machine.place_label(shared)
+      Machine.drop_owner(false)
+      for part in parts {
+        let t = known_type(part.ty)
+        if is_boxed(t) { Machine.load_slot(0, Gen.var_slot(part.id)); Machine.add_owner(t == TyStr) }
+      }
+      Machine.place_label(ready)
+    } else {
+      bind_parts(cases[i].pat, slot)
+      match subject {
+        Ours(own, t) => if is_boxed(t) { discard(own, t) }
+        _ => ()
+      }
     }
     value(cases[i].body, tail)
     close_scope(count, known_type(cases[i].body.ty))

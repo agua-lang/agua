@@ -179,6 +179,7 @@ layer Wasm(
   fn return_early() { trap("WebAssembly returns only at the end") }
   fn short_float() {}
   fn small_block(_name: Str) {}
+  fn search_byte(_byte: Int) {}
   fn open_frame(_overflow: Option<Key>, provides: Bool) { become framed = provides }
   fn count_step(_stop: Key) { trap("WebAssembly cannot search for counterexamples yet") }
   fn close_frame(n: Int) { become words = n }

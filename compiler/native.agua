@@ -412,6 +412,13 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     let top = Machine.new_label()
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
+    if !g.raw && !g.fallible && !in_layer && !w.live && w.cases == None && !w.layered.has("@") &&
+        w.target.ends_with("x64") && inputs.len() == 3 && inputs[0].ty == TyNamed("Bytes", []) &&
+        inputs[1].ty == TyInt && inputs[2].ty == TyInt && f.pre == [] && f.post == [] && targs == [] {
+      let byte = searched_byte(f.body, name, inputs) catch { _ => -1 }
+      if byte >= 0 && byte <= 255 { Machine.search_byte(byte) }
+    }
+    if g.raw && (name == "rt_copy" || name == "rt_copy_bytes") && w.target.ends_with("x64") { Machine.small_block(name) }
     if g.raw && (name == "rt_slice" || name == "rt_sized" || name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
@@ -521,6 +528,37 @@ fn expansion_budget(e: TExpr, name: Str, left: Int) -> Int {
   }
   if cost > left { -1 } else {
     for c in children(e) with n = left - cost { if n < 0 { n } else { expansion_budget(c, name, n) } }
+  }
+}
+
+// if i == end || b.byte_at(i) == c { i } else { search(b, i + 1, end) }
+// The machine keeps the ordinary loop for invalid bounds, including i > end.
+fn searched_byte(body: TExpr, name: Str, inputs: List<TInput>) -> Int fails Unit {
+  let b = inputs[0].id
+  let i = inputs[1].id
+  let end = inputs[2].id
+  match only(body).kind {
+    KIf(cond, yes, Some(no)) => {
+      if !reads_id(only(yes), i) { fail () }
+      match only(no).kind {
+        KCall(next, _, args) => {
+          if next != name || !reads_id(args[0], b) || !reads_id(args[2], end) { fail () }
+          match args[1].kind { KBin("+", x, y) => if !reads_id(x, i) || constant(y) != Some(1) { fail () }, _ => fail () }
+        }
+        _ => fail ()
+      }
+      match cond.kind {
+        KBin("||", bound, probe) => {
+          match bound.kind { KBin("==", x, y) => if !reads_id(x, i) || !reads_id(y, end) { fail () }, _ => fail () }
+          match probe.kind {
+            KBin("==", x, y) => if indexed_byte(x, "byte_at", i, 0)? == b { constant(y).or(-1) } else { fail () }
+            _ => fail ()
+          }
+        }
+        _ => fail ()
+      }
+    }
+    _ => fail ()
   }
 }
 

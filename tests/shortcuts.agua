@@ -25,7 +25,27 @@ fn triples(n: Int, stop: Int) -> Bytes fails Int {
     out.push_bytes(-1 - i, 3)
   }
 }
+fn find_zero(b: Bytes, at: Int, stop: Int) -> Int {
+  if at == stop || b.byte_at(at) == 0 { at } else { find_zero(b, at + 1, stop) }
+}
+enum Piece { Part(Bytes, Int) }
+fn append_size(p: Piece) -> Bytes {
+  match p { Part(data, size) => data.push_bytes(size, 2) }
+}
 fn main() needs Console {
+  // Masked scans must neither see the zero just outside the range nor
+  // treat inactive bytes as matches. Exercise both sides of the copy cutoff.
+  let source = for i in 0..1025 with b = empty_bytes() { b.push_bytes(1 + i % 255, 1) }
+  for n in [0, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 255, 256, 257, 990, 991, 992, 1024] {
+    let data = source.copy_bytes(0, n + 1).push_bytes(0, 1).push_text("tail")
+    assert find_zero(data, 1, n + 1) == n + 1
+    assert find_zero(data, 1, n + 6) == n + 1
+    let p = Part(data.copy_bytes(1, n + 1), n)
+    let shared = append_size(p)
+    let moved = append_size(p)
+    assert shared == moved && moved.byte_count() == n + 2 && moved.number_at(n, 2) == n
+    for i in 0..n { assert moved.byte_at(i) == source.byte_at(i + 1) }
+  }
   // Empty ranges, a partial last word and growth beyond the initial reservation.
   for n in [-1, 0, 1, 21831, 21832, 50000] {
     let bytes = triples(n, -1) catch { _ => trap("unexpected stop") }
