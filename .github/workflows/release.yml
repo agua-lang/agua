@@ -35,12 +35,14 @@ jobs:
   test:
     name: Test on ${{ matrix.runner }}
     needs: cross
-    runs-on: ${{ matrix.runner }}
+    # GitHub sometimes cancels a queued Mac job before assigning a runner.
+    # Try the other ARM64 image on the first rerun, keeping the same matrix job.
+    runs-on: ${{ matrix.runner == 'macos-arm64' && (github.run_attempt == '2' && 'macos-26' || 'macos-15') || matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +54,7 @@ jobs:
       - if: matrix.runner == 'ubuntu-24.04'
         run: sudo apt-get install -y binaryen
       # The tests run a program in it.
-      - if: matrix.runner == 'macos-15'
+      - if: runner.os == 'macOS'
         run: |
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl boot "$phone"
