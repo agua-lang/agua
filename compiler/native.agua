@@ -21,6 +21,7 @@ enum Cold {
   ColdBounds(Int, Str),
   ColdFailure(Int, Str, Int),
   ColdShort(Int, Int, Option<Int>), // goes on with the size of a short text, or with a byte of it
+  ColdScan(Int, Int, Str),
   ColdCall(Int, Str, Int),
   ColdExit(Int, List<Hold>, Int), // releases what is held, then passes on the failure in register 0
 }
@@ -325,6 +326,14 @@ fn write_colds(i: Int) needs Gen, Machine {
         read_short(outside)
         Machine.jump(back)
       }
+      ColdScan(label, back, stops) => {
+        Machine.place_label(label)
+        Machine.add_owner(true)
+        Machine.copy(2, 1)
+        load_text(1, stops)
+        Machine.call_piece(raw("rt_scan_ascii"))
+        Machine.jump(back)
+      }
       ColdCall(label, name, at) => {
         Machine.place_label(label)
         Machine.copy(1, 0)
@@ -403,8 +412,7 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
     let top = Machine.new_label()
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
-    if g.raw && name == "rt_slice" && w.target.ends_with("x64") { Machine.small_block(name) }
-    if g.raw && (name == "rt_sized" || name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
+    if g.raw && (name == "rt_slice" || name == "rt_sized" || name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
     let body = if split || !g.raw && w.layered.has("@") { f.body } else { answer_early(f.body, inputs) }

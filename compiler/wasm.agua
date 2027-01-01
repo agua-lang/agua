@@ -326,6 +326,7 @@ layer Wasm(
   fn advance_homes(base: Int) -> Bool { false }
   fn combine_home(slot: Int, op: Op) -> Bool { false }
   fn xor_homes(to: Int, from: Int) -> Bool { false }
+  fn choose() { trap("WebAssembly branches between alternatives") }
   fn truth(condition: Int) {
     become code = w_set(w_op(w_flag(code, must(compared), condition, framed), 173), 0)
     become compared = None
@@ -430,6 +431,7 @@ layer Wasm(
     become code = w_results(start)
     if text { become code = w_op(code, 11) }
   }
+  fn drop_text_field(_optional: Bool) { trap("WebAssembly uses the ordinary release") }
   fn release_routine(free: Key) {
     // Stops at nothing, and at a constant.
     let nothing = w_get(code.push_bytes(16386, 2), 0).push_bytes(80, 1).push_bytes(13, 2)

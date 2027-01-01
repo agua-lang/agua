@@ -205,7 +205,7 @@ fn look(e: TExpr, soon: Bool) -> Seen needs Gen, Machine {
 // outer owner. Keep it until the item (or length) has been read.
 fn borrow_path(e: TExpr) -> Seen needs Gen, Machine {
   match e.kind {
-    KField(object, i) => if moves_field(object) {
+    KField(object, i) => if moves_field(object) && known_type(e.ty) != TyStr {
       // A last read of just this field can make another reference unique.
       let owner = look(e, true)
       fetch(0, owner)
@@ -295,7 +295,9 @@ fn discard(slot: Int, t: Ty) needs Gen, Machine {
     for i in 0..fields.len() {
       if is_boxed(fields[i]) {
         Machine.load_at(0, 0, 24 + 8 * i)
-        Machine.drop_owner(true)
+        if Gen.whole().target.ends_with("arm64") && (fields[i] == TyStr || fields[i] == TyNamed("Option", [TyStr])) {
+          Machine.drop_text_field(fields[i] != TyStr)
+        } else { Machine.drop_owner(true) }
         Machine.load_slot(0, saved)
       }
     }
@@ -453,10 +455,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     }
     KTry(inner) => {
       if !call(inner, tail, AsValue) {
-        Machine.copy(2, 0)
-        Machine.copy(0, 1)
-        Machine.apply(OpCompare, Num(0), None)
-        Machine.copy(0, 2)
+        Machine.compare_argument(1, 0)
         if Gen.can_fail() {
           Machine.jump_if(if_unequal(), failure_exit())
         } else {
@@ -475,10 +474,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       let fail_ty = fails_with(inner)
       let fine = Machine.new_label()
       let _ = call(inner, false, AsValue)
-      Machine.copy(2, 0)
-      Machine.copy(0, 1)
-      Machine.apply(OpCompare, Num(0), None)
-      Machine.copy(0, 2)
+      Machine.compare_argument(1, 0)
       if tail && Gen.returning() != AsValue {
         let failed = Machine.new_label()
         Machine.jump_if(if_unequal(), failed)
@@ -566,6 +562,12 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
         branch(cond, true, bad)
         Gen.add_cold(ColdFailure(bad, must(failure), failure_exit()))
         match other { Some(o) => scoped(o, tail), None => () }
+      } else if other != None && Gen.whole().target.ends_with("arm64") && is_variable(cond) && ty != TyUnit &&
+          (!tail || Gen.returning() == AsValue) && is_easy(only(then)) && is_easy(only(must(other))) {
+        value(cond, false)
+        load_easy(1, only(then))
+        load_easy(2, only(must(other)))
+        Machine.choose()
       } else {
         let otherwise = Machine.new_label()
         branch(cond, false, otherwise)
@@ -2690,7 +2692,7 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "byte_count" => size_of(args[0])
     "scan_ascii" => match args[1].kind {
-      KStr(stops) => if stops == "" || !Gen.whole().target.ends_with("x64") || Gen.whole().layered.has("@") || operand(args[2]) == None { false } else {
+      KStr(stops) => if stops == "" || Gen.whole().target == "wasm" || Gen.whole().layered.has("@") || operand(args[2]) == None { false } else {
         // Use the full byte as an index. Deduplicate equal sets through
         // TextKey and keep process programs on the step-counted scan.
         let outside = for i in 0..256 with b = empty_bytes() { b.push_bytes(if i < 32 || i > 126 { 1 } else { 0 }, 1) }
@@ -2704,12 +2706,7 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
         Machine.jump_if_short(slow)
         Machine.address(2, TextKey(table.copy_text(0, 256)), 32)
         Machine.scan_table(slow)
-        Machine.jump(done)
-        Machine.place_label(slow)
-        Machine.add_owner(true)
-        Machine.copy(2, 1)
-        load_easy(1, args[1])
-        Machine.call_piece(raw("rt_scan_ascii"))
+        Gen.add_cold(ColdScan(slow, done, stops))
         Machine.place_label(done)
         done_looking([s])
         Gen.set_depth(depth)

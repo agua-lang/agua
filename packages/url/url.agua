@@ -4,7 +4,7 @@ pub struct Url { scheme: Scheme, host: Str, port: Int, path: Str, query: Option<
 
 fn default_port(scheme: Scheme) -> Int { match scheme { Https => 443, Http => 80 } }
 
-fn read_port(s: Str, start: Int, end: Int) -> Int fails Problem {
+fn checked_port(s: Str, start: Int, end: Int) -> Int fails Problem {
   let n = for i in start..end with n = 0 {
     let c = s.byte(i)
     let next = n * 10 + c - 48
@@ -74,64 +74,71 @@ fn path_end(s: Str, stop: Int) -> Int {
 }
 
 fn finish(s: Str, end: Int, scheme: Scheme, host: Str, port: Int, path: Str, inherited: Option<Str>) -> Url fails Problem {
-  let has_query = end < s.size() && s.byte(end) == 63
+  let size = s.size()
+  let has_query = end < size && s.byte(end) == 63
   let after = if has_query { end + 1 } else { end }
   let q = if has_query { s.scan_ascii(" \"#%<>[\\]^`{|}", after) } else { end }
-  let hash = if q == s.size() || s.byte(q) == 35 { q } else { s.find_text("#", q).or(s.size()) }
+  let hash = if q == size || s.byte(q) == 35 { q } else { s.find_text("#", q).or(size) }
   let query = if has_query { Some(if q == hash { s.slice(after, hash) } else { component(s, after, hash, false)? }) } else { inherited }
-  let fragment = if hash < s.size() {
+  let fragment = if hash < size {
     let f = hash + 1
-    Some(if s.scan_ascii(" \"#%<>[\\]^`{|}", f) == s.size() { s.slice(f, s.size()) } else { component(s, f, s.size(), false)? })
+    Some(if s.scan_ascii(" \"#%<>[\\]^`{|}", f) == size { s.slice(f, size) } else { component(s, f, size, false)? })
   } else { None }
   Url { scheme, host, port, path, query, fragment }
 }
 
-// Alphanumeric labels need only ASCII case folding.
-// A digit at the start of the final label needs the full IPv4 checks.
-fn plain_host(s: Str, label: Int) -> Int {
-  let end = s.scan_ascii(" !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", label)
-  let delimiter = if end == s.size() { 0 } else { s.byte(end) }
-  if end == label || end - label > 63 { -1 }
-  else if delimiter == 46 { plain_host(s, end + 1) }
-  else if s.byte(label) < 65 { -1 }
-  else if end == s.size() || delimiter == 47 || delimiter == 58 || delimiter == 63 || delimiter == 35 { end }
-  else { -1 }
-}
-
 fn authority(s: Str, start: Int, scheme: Scheme) -> Url fails Problem {
-  let direct = plain_host(s, start)
-  let split = if direct >= 0 { direct } else if start < s.size() && s.byte(start) == 91 {
+  let size = s.size()
+  // A pair of alphanumeric and alphabetic labels needs only case folding.
+  // Numeric endings, extra labels and punctuation need the full checks.
+  let dot = s.scan_ascii(" !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", start)
+  let direct = if dot > start && dot - start <= 63 && dot < size && s.byte(dot) == 46 {
+    let label = dot + 1
+    let at = s.scan_ascii(" !\"#$%&'()*+,-./0123456789:;<=>?@[\\]^_`{|}~", label)
+    if at > label && at - label <= 63 && (at == size || s.byte(at) == 58 || s.byte(at) == 47 || s.byte(at) == 63 || s.byte(at) == 35) { at } else { -1 }
+  } else { -1 }
+  let split = if direct >= 0 { direct } else if start < size && s.byte(start) == 91 {
     let close = s.scan_ascii("]/?#", start)
-    if close == s.size() || s.byte(close) != 93 { fail BadHost(start) }
+    if close == size || s.byte(close) != 93 { fail BadHost(start) }
     close + 1
   } else { s.scan_ascii(":/?#", start) }
   if split - start > 253 { fail BadHost(start) }
   let host = if direct >= 0 { dns_name(s, start, split) } else { checked_host(s.slice(start, split), start)? }
-  let end = if split < s.size() && s.byte(split) == 58 {
+  let end = if split < size && s.byte(split) == 58 {
     let from = split + 1
     s.scan_ascii("/?#", from)
   } else { split }
-  if end < s.size() && (direct < 0 || end != split) {
+  if end < size && (direct < 0 || end != split) {
     let delimiter = s.byte(end)
     if delimiter != 47 && delimiter != 63 && delimiter != 35 { fail BadHost(end) }
   }
-  let port = if split == end { default_port(scheme) } else {
-    read_port(s, split + 1, end)?
+  let port = if split == end { default_port(scheme) } else if end - split == 5 && end >= 8 {
+    // XOR ASCII zero from four bytes. Both d and d+6 fit a nibble
+    // exactly for decimal digits. On failure retain the precise offset.
+    let last = end - 8
+    let d = bit_xor(bit_and(shift_right(empty_bytes().push_text(s).number_at(last, 8), 32), 4294967295), 808464432)
+    if d != 0 && bit_and(bit_or(d, d + 101058054), 4042322160) == 0 {
+      let pairs = bit_and(shift_right(d * 2561, 8), 16711935)
+      bit_and(pairs, 255) * 100 + shift_right(pairs, 16)
+    } else { checked_port(s, split + 1, end)? }
+  } else {
+    checked_port(s, split + 1, end)?
   }
   let first = s.scan_ascii(" \"#%.<>?[\\]^`{|}", end)
-  let dotted = first < s.size() && s.byte(first) == 46
+  let dotted = first < size && s.byte(first) == 46
   let stop = if dotted { s.scan_ascii(" \"#%<>?[\\]^`{|}", first) } else { first }
-  let plain = stop == s.size() || s.byte(stop) == 63 || s.byte(stop) == 35
+  let plain = stop == size || s.byte(stop) == 63 || s.byte(stop) == 35
   let limit = if plain { stop } else { path_end(s, stop) }
   let path = if limit == end { "/" } else if !plain { normalize(component(s, end, limit, true)?) }
     else if dotted { normalize(s.slice(end, limit)) } else { s.slice(end, limit) }
-  if limit == s.size() { Url { scheme, host, port, path, query: None, fragment: None } }
+  if limit == size { Url { scheme, host, port, path, query: None, fragment: None } }
   else { finish(s, limit, scheme, host, port, path, None)? }
 }
 
 pub fn parse(text: Str) -> Url fails Problem {
-  if text.size() < 8 {
-    if text.size() == 7 && text.has_at(4, "://") && bit_or(text.byte(0), 32) == 104 && bit_or(text.byte(1), 32) == 116 &&
+  let end = text.size()
+  if end < 8 {
+    if end == 7 && text.has_at(4, "://") && bit_or(text.byte(0), 32) == 104 && bit_or(text.byte(1), 32) == 116 &&
         bit_or(text.byte(2), 32) == 116 && bit_or(text.byte(3), 32) == 112 { fail BadHost(7) }
     fail BadScheme(0)
   }
@@ -140,7 +147,18 @@ pub fn parse(text: Str) -> Url fails Problem {
   let head = empty_bytes().push_text(text).number_at(0, 8)
   let secure = bit_or(head, 137977929760) == 3400000511170344040
   if !secure && bit_or(bit_and(head, 72057594037927935), 538976288) != 13281251946689640 { fail BadScheme(0) }
-  authority(text, if secure { 8 } else { 7 }, if secure { Https } else { Http })?
+  let start = if secure { 8 } else { 7 }
+  // Lowercase DNS and a path without escapes or dots need no normalization.
+  let dot = text.scan_ascii(" !\"#$%&'()*+,-./:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`{|}~", start)
+  if dot > start && dot - start <= 63 && dot < end && text.byte(dot) == 46 {
+    let label = dot + 1
+    let split = text.scan_ascii(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`{|}~", label)
+    if split > label && split - label <= 63 && split < end && text.byte(split) == 47 &&
+        text.scan_ascii(" \"#%.<>?[\\]^`{|}", split) == end {
+      Url { scheme: if secure { Https } else { Http }, host: text.slice(start, split), port: if secure { 443 } else { 80 },
+        path: text.slice(split, end), query: None, fragment: None }
+    } else { authority(text, start, if secure { Https } else { Http })? }
+  } else { authority(text, start, if secure { Https } else { Http })? }
 }
 
 pub fn resolve(base: Url, reference: Str) -> Url fails Problem

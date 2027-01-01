@@ -48,8 +48,17 @@ test "fold only DNS letters across word boundaries and enforce label lengths" {
     assert url::render(u) == "http://${lower}.a9/a.b?X.#Y"
   }
   let label = for _ in 0..63 with s = "" { s ++ "a" }
+  assert url::parse("http://${label}.${label}/ok")?.host == "${label}.${label}"
   assert !(accepted("http://${label}x.org/") catch { _ => false })
+  assert !(accepted("http://a.${label}x/") catch { _ => false })
   assert !(accepted("http://${label}.${label}.${label}.${label}/") catch { _ => false })
+}
+
+test "four-digit ports preserve decimal order and the first error offset" {
+  assert url::parse("https://a.b:0091/")?.port == 91
+  assert url::parse("http://x.y:9876")?.port == 9876
+  assert !(accepted("http://a.b:0000/") catch { e => { assert e == url::BadPort(11); false } })
+  assert !(accepted("http://a.b:12:4/") catch { e => { assert e == url::BadPort(13); false } })
 }
 
 test "reject ambiguous destinations, controls, malformed escapes and encoded dot segments" {

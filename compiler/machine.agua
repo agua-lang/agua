@@ -196,6 +196,7 @@ service Machine {
   fn xor_homes(to: Int, from: Int) -> Bool
   // Sets register 0 to whether the last comparison came out as `condition`.
   fn truth(condition: Int)
+  fn choose()
   fn jump(label: Int)
   fn jump_if(condition: Int, label: Int)
   // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
@@ -245,6 +246,7 @@ service Machine {
   fn add_owner(text: Bool)
   // Takes an owner from the value in register 0, if there is one. `text` is as above.
   fn drop_owner(text: Bool)
+  fn drop_text_field(optional: Bool)
   // The routine that does so, which jumps to `free` at the last.
   fn release_routine(free: Key)
   // The slots that should have a register, the most used first.
@@ -956,6 +958,7 @@ layer X64(
     let b = home_at(homes, from)
     if a < 0 || b < 0 { false } else { become code = x_regs(code, 51, 1, a, b); true }
   }
+  fn choose() { trap("x64 branches between alternatives") }
   fn truth(condition: Int) {
     // setcc al; movzx eax, al
     become code = code.push_bytes(15, 1).push_bytes(144 + condition, 1).push_bytes(192, 1).push_bytes(12629519, 3)
@@ -1099,6 +1102,7 @@ layer X64(
     become code = code.push_bytes(232, 1).push_bytes(0, 4)
     become refs = refs.push(Ref { at: code.byte_count() - 4, to: ReleaseKey, add: 0, width: 0 })
   }
+  fn drop_text_field(_optional: Bool) { trap("x64 uses the ordinary release") }
   fn release_routine(free: Key) {
     // test rax, rax; je end; cmp qword [rax], 1; jl end; je free; dec qword [rax]; end: ret
     become code = code.push_bytes(12617032, 3).push_bytes(3956, 2).push_bytes(20480840, 4).push_bytes(2428, 2)
@@ -1371,14 +1375,36 @@ layer Arm64(
       // Pop globals[8 + ceil(bytes / 16)] and install the four header words.
       [4044357759,1409286568,2432711780,3544513668,2332299140,4181729413,3019899141,4181721254,
         4177535110,3531604007,2835349671,2835417249,2852455392,3596551104]
+    } else if name == "rt_slice" {
+      // Check from <= to <= length unsigned, then reject continuation
+      // bytes at either boundary. Unique sources use rt_push_slice.
+      [922748544,4181723139,2839549957,3942776895,4198731842,1409287656,2432729092,945907849,
+        945973386,1392934185,1392934218,1895827775,2051152196,4198570148,1409287360,
+        // x3 = size. For 8..16 bytes, pop a block and copy both ends.
+        3405840451,4043317375,1409286787,4043325567,1409287208,3544513639,2332495751,4181732584,
+        3019899816,4181721353,4177538281,3531604009,2835355913,2835418371,2432720905,4167133322,
+        4167199019,2332229897,4177531146,4177530155,956334399,335544330,
+        // Pack 0..7 bytes from the word ending at to. Release the shared
+        // source unless immortal, and return x8.
+        3531604008,3019899139,2432720905,4167199016,3405975529,2596873480,2990539753,2332230953,
+        2332565800,4043310271,1409286251,3506439333,4177526789,2852652000,3596551104]
     } else if name == "rt_free" {
       // Only text or bytes with room + 33 <= 1024. Push onto the same list.
       [4181722113,4181721121,2457729057,4043312191,1409286465,4181724161,4044323903,1409286376,
-        3544513569,2332102529,4181732386,4177526786,4177538080,3596551104]
+        3544513569,2332102529,4181732386,4177526786,4177538080,3596551104,
+        // Recycle a one-field variant unless the child needs the reaper.
+        4181722113,4181721122,4043314271,1409286913,4181723138,2332169249,4181725218,4043310175,
+        1409286753,4181727266,4181721154,4181721154,4043312223,1409286475,4181724161,922747137,
+        3019899105,4181721122,4043310175,1409286400,1409286251,3506439234,4177526818,4181732225,
+        4177526785,4177537920,3596551104]
     } else {
       // A private buffer with eight bytes free can take a full word store.
-      [4043317343,1409286568,4181721091,4043310207,1409286465,2839613443,2432704613,3942908095,
-        1409286344,2332229636,4177531009,2332164195,4177528835,3596551104]
+      [4043317343,1409287240,4181721091,4043310207,1409286465,2839613443,2432704613,3942908095,
+        1409287016,2332229636,4177531009,2332164195,4177528835,3596551104,
+        // First append to the immortal empty buffer: pop 64 or 48 bytes.
+        2839547907,4043309183,1409286764,4181723141,3036676645,3531604967,2432795528,4181721349,
+        3036676261,3531604455,3506446600,4181721349,3019899173,4181721254,4177527046,3531604006,
+        2835353766,2835422370,4177531041,2852455392,3596551104]
     }
     become code = for op in path with out = code { a_word(out, op) }
   }
@@ -1750,7 +1776,16 @@ layer Arm64(
       1289712162,1863058499,1310792770,1308819460,1308753925,1285521476,4043325968,1426063137,
     ] with out = code { a_word(out, op) }
   }
-  fn scan_table(_outside: Int) { trap("ARM64 uses the ordinary ASCII scan") }
+  fn scan_table(outside: Int) {
+    // Unsigned start <= length. Keep the original arguments on a miss.
+    become code = a_regs(a_mem(code, true, 16, 0, 16), 3942645760, 31, 1, 16)
+    become fixes = fixes.push(code.byte_count()).push(outside)
+    // Look up two bytes at once while x1 < length - 1, then check the tail.
+    become code = for op in [1409286152,1409286816,2432729088,3506439696,3943694399,
+      1409286560,2019649553,301997603,1393065521,946038851,946956369,889192803,2432697377,
+      889192753,2432697377,3943694399,1426063043,1409286312,945907729,946956369,1895825983,
+      2592150561,2852193248] with out = code { a_word(out, op) }
+  }
   fn skip_printable() {
     become code = for word in [
       // movi v2.16b,32; sub x1,x1,32; cmp x0,x1; b.hi done
@@ -1778,6 +1813,10 @@ layer Arm64(
   }
   fn truth(condition: Int) {
     become code = a_word(code, 2594113504 + bit_xor(a_condition(condition), 1) * 4096)
+  }
+  fn choose() {
+    // cmp x0,0; csel x0,x1,x2,ne
+    become code = a_word(a_word(code, 4043309087), 2592215072)
   }
   fn jump(label: Int) {
     if last != Left(code.byte_count()) {
@@ -1898,9 +1937,24 @@ layer Arm64(
     // Leave inline text, empty slots and constants alone. Decrement shared
     // owners here and call the release routine only for the final owner.
     if text {
-      become code = for op in [922747168,3019899136,4181721104,4043310608,1409286315,1409286240,4177526800,335544322] with out = code { a_word(out, op) }
+      become code = for op in [3019899168,922747136,4181721104,4043310608,1409286315,1409286240,4177526800,335544322] with out = code { a_word(out, op) }
     }
-    become refs = refs.push(Ref { at: code.byte_count(), to: ReleaseKey, add: 0, width: -1 })
+    become refs = refs.push(Ref { at: code.byte_count(), to: if text { raw("rt_free") } else { ReleaseKey }, add: 0, width: -1 })
+    become code = a_word(code, 2483027968)
+  }
+  fn drop_text_field(optional: Bool) {
+    become calls = true
+    // Cleared fields and constants need no work. Decrement shared owners;
+    // recycle a unique small text or Some(inline text) directly.
+    let path = if optional {
+      [3019899392,4181721104,4043310608,1409286571,1409286433,4181723153,3019899185,4181724177,
+        905969905,4181732240,4177526800,4177537920,335544324,4177526800,335544322]
+    } else {
+      [922747456,3019899424,4181721104,4043310608,1409286603,1409286465,4181724177,4044324415,
+        1409286440,3544514097,2333151121,4181732912,4177526800,4177538592,335544324,4177526800,335544322]
+    }
+    become code = for op in path with out = code { a_word(out, op) }
+    become refs = refs.push(Ref { at: code.byte_count(), to: raw("rt_free"), add: 0, width: -1 })
     become code = a_word(code, 2483027968)
   }
   fn release_routine(free: Key) {
