@@ -1,0 +1,172 @@
+// A tail loop can consume a guarded variant without building the box.
+// Only that arm can take the back edge, so a pure reset whose inputs
+// didn't change has already succeeded and its value is still in the slot.
+struct Repeat { at: Int, label: Int }
+struct DirectStep {
+  f: TFunc, slots: List<Int>, local: Option<TExpr>, prefix: List<TExpr>, fields: List<TField>,
+  check: TArm, bindings: List<Bit>, call: TExpr,
+}
+
+// Only scalar temporaries may be live on an edge back to the ordinary call.
+fn step_scalar(w: Whole, f: TFunc, e: TExpr) -> Bool {
+  let t = resolve(f.vars, e.ty)
+  let scalar = t == TyInt || t == TyBool
+  match e.kind {
+    KVar(_, _) => true
+    KInt(_) => true
+    KBool(_) => true
+    KField(x, _) => is_variable(x)
+    KBin(op, x, y) => scalar && [TyInt, TyBool].contains(resolve(f.vars, x.ty)) &&
+      ["+", "-", "==", "!=", "<", ">", "<=", ">=", "&&", "||"].contains(op) && step_scalar(w, f, x) && step_scalar(w, f, y)
+    KIf(c, a, Some(b)) => scalar && step_scalar(w, f, c) && step_scalar(w, f, only(a)) && step_scalar(w, f, only(b))
+    KCall(name, types, args) => if types != [] { false } else if name == "byte_count" || name == "byte_at" {
+      for a in args with ok = true { ok && step_scalar(w, f, a) }
+    } else {
+      let sig = must(w.names.sigs.lookup(name))
+      scalar && sig.has_body && sig.pre == [] && sig.uses == [] && sig.failure == None && args.len() <= 8 &&
+        (for a in args with ok = true { ok && is_variable(a) })
+    }
+    _ => false
+  }
+}
+
+struct SuccessPath { prefix: List<TExpr>, tag: Int, fields: List<TField> }
+fn success_path(w: Whole, f: TFunc, e: TExpr, prefix: List<TExpr>) -> SuccessPath fails Unit {
+  match e.kind {
+    KBlock(all) => {
+      if all == [] { fail () }
+      let steps = for i in 0..all.len() - 1 with out = prefix {
+        match all[i].kind {
+          KLet(_, x) => if resolve(f.vars, x.ty) == TyInt && step_scalar(w, f, x) { out.push(all[i]) } else { fail () }
+          _ => fail ()
+        }
+      }
+      success_path(w, f, all[all.len() - 1], steps)?
+    }
+    KIf(c, yes, _) => if step_scalar(w, f, c) { success_path(w, f, yes, prefix.push(c))? } else { fail () }
+    KMake(tag, fields, None) => {
+      if fields.len() != 2 || fields[0].index != 0 || fields[1].index != 1 || resolve(f.vars, fields[1].value.ty) != TyInt || !step_scalar(w, f, fields[1].value) { fail () }
+      match fields[0].value.kind {
+        KCall("copy_bytes", _, args) => if !(for a in args with ok = true { ok && is_variable(a) }) { fail () }
+        _ => fail ()
+      }
+      SuccessPath { prefix, tag, fields }
+    }
+    _ => fail ()
+  }
+}
+
+fn direct_bindings(p: TPat, tag: Int) -> List<Bit> fails Unit {
+  match p {
+    PVariant(_, n, args) => if n == tag && args.len() == 2 && (for a in args with ok = true { ok && match a { PBind(_, _) => true, _ => false } }) {
+      parts_of(p, [], [])
+    } else { fail () }
+    _ => fail ()
+  }
+}
+
+fn find_step(w: Whole, name: Str, caller: TFunc) -> Option<DirectStep> fails Unit {
+  // A caller may save a scalar field before it gives the record away.
+  let items = match caller.body.kind { KBlock(xs) => xs, _ => [caller.body] }
+  if items == [] || items.len() > 2 { fail () }
+  let local = if items.len() == 2 {
+    match items[0].kind {
+      KLet(_, x) => match x.kind {
+        KField(base, _) => match base.kind {
+          KVar(id, _) => if resolve(caller.vars, x.ty) == TyInt && reads(items[1], map()).has(whole_of(id)) { Some(items[0]) } else { fail () }
+          _ => fail ()
+        }
+        _ => fail ()
+      }
+      _ => fail ()
+    }
+  } else { None }
+  let last = only(items[items.len() - 1])
+  let matched = match last.kind { KMatch(x, _) => x, _ => fail () }
+  let arm = match last.kind { KMatch(_, arms) => arms[0], _ => fail () }
+  let subject = match matched.kind { KTry(c) => c, _ => fail () }
+  let call = match only(arm.body).kind { KTry(c) => c, _ => fail () }
+  let tail = match call.kind { KCall(n, _, args) => if n == name { args } else { fail () }, _ => fail () }
+  match subject.kind {
+    KCall(step, _, args) => {
+      let item = match w.items.lookup(step) { Some(x) => x, None => fail () }
+      if !small_step(item) { fail () }
+      let slots = for a in args with out = [] {
+        let slot = for i in 0..caller.params.len() with found = -1 { if reads_id(a, caller.params[i]) { i } else { found } }
+        if slot < 0 { fail () }
+        out.push(slot)
+      }
+      // Otherwise keep the original argument, including any effects.
+      let reset = slots[0]
+      let stable = match tail[reset].kind {
+        KCall(n, _, xs) => must(w.names.sigs.lookup(n)).uses == [] && (for x in xs with ok = true {
+          ok && (constant(x) != None || (for i in 0..tail.len() with same = false {
+            same || reads_id(x, caller.params[i]) && reads_id(tail[i], caller.params[i])
+          }))
+        })
+        _ => false
+      }
+      let f = match check_alone(w.names, w.source, item) { TypedFunction(_, t) => t, _ => fail () }
+      if f.post.len() != 1 || !(for c in f.pre with ok = true { ok && step_scalar(w, f, c) }) { fail () }
+      let path = success_path(w, f, f.body, f.pre)?
+      let check = match only(f.post[0]).kind { KMatch(r, arms) => if reads_id(r, f.result) { arms[0] } else { fail () }, _ => fail () }
+      let _ = direct_bindings(check.pat, path.tag)?
+      if reads(check.body, map()).has(any_of(f.result)) || !step_scalar(w, f, only(check.body)) { fail () }
+      let bindings = direct_bindings(arm.pat, path.tag)?
+      let again = if stable && !reads(arm.body, map()).has(any_of(caller.params[reset])) {
+        TExpr { ..call, kind: KCall(name, [], tail.set(reset, args[0])) }
+      } else { call }
+      Some(DirectStep { f, slots, local, prefix: path.prefix, fields: path.fields, check, bindings, call: again })
+    }
+    _ => fail ()
+  }
+}
+
+fn emit_step(s: DirectStep, slow: Int) needs Gen, Machine {
+  let depth = Gen.depth()
+  let holds = Gen.held()
+  let w = Gen.whole()
+  match s.local { Some(e) => value(e, false), None => () }
+  let base = for i in 0..s.slots.len() with vars = map() { vars.put(s.f.params[i], s.slots[i]) }
+  let body = Gen.new_slot()
+  let next = Gen.new_slot()
+  let after = Gen.depth()
+  let retry = Machine.new_label()
+  let ready = Machine.new_label()
+  // A separate generator keeps local names, types and last uses independent.
+  let high = provide Generator(w, map(), None, false, Gen.origin(), false, s.f.vars, map(), after, after, 0, base, [], 0, 0, [], map(), None, [], None, AsValue, map(), map()) {
+    for e in s.prefix {
+      match e.kind { KLet(_, _) => value(e, false), _ => branch(e, false, slow) }
+    }
+    value(s.fields[0].value, false)
+    Machine.store_slot(body, 0)
+    let before = Gen.colds().len()
+    value(s.fields[1].value, false)
+    Machine.store_slot(next, 0)
+    let parts = parts_of(s.check.pat, [], [])
+    Gen.set_var(parts[0].id, body)
+    Gen.set_var(parts[1].id, next)
+    branch(only(s.check.body), false, retry)
+    Machine.jump(ready)
+    // Replay any trapping expression at its original site for diagnostics.
+    let cold = Gen.colds()
+    for i in 0..cold.len() {
+      match cold[i] { ColdTrap(l, _, _) => Machine.place_label(l), ColdBounds(l, _) => Machine.place_label(l), _ => trap("unexpected step exit") }
+      Machine.jump(if i < before { slow } else { retry })
+    }
+    Machine.place_label(retry)
+    Machine.load_slot(0, body)
+    Machine.drop_owner(false)
+    Machine.jump(slow)
+    Gen.deepest()
+  }
+  for _ in after..high { let _ = Gen.new_slot() }
+  Gen.set_depth(after)
+  Machine.place_label(ready)
+  Gen.set_var(s.bindings[0].id, body)
+  Gen.set_var(s.bindings[1].id, next)
+  Gen.hold(body, None)
+  let _ = call(s.call, true, AsValue)
+  Gen.set_held(holds)
+  Gen.set_depth(depth)
+}

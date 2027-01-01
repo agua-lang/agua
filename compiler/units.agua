@@ -135,6 +135,16 @@ fn small_guard(item: Item) -> Bool {
   }
 }
 
+// A loop matching a fallible step can inline its guarded success path.
+fn small_step(item: Item) -> Bool {
+  match item {
+    FuncItem(f) => f.params.len() == 3 && f.params[1].ty.name == "Bytes" && f.params[2].ty.name == "Int" &&
+      f.uses == [] && f.tparams == [] && f.failure != None && f.body != None &&
+      must(f.body).span.end - must(f.body).span.start <= 768
+    _ => false
+  }
+}
+
 fn text_marks(source: Source, item: Item) -> TextMarks {
   let at = extent(item)
   let start = empty_bytes().push_bytes(at.start - source.lines[line_at(source.lines, at.start)], 8)
@@ -143,7 +153,7 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
     Some(g) => start.put_text("${file.home} ${g.uses}")
     None => start.push_text(file.home)
   }
-  let end = if small_guard(item) || small_sender(item) { at.end } else { at.head }
+  let end = if small_guard(item) || small_sender(item) || small_step(item) { at.end } else { at.head }
   let head = mark_of(seen.push_text(source.text.slice(at.start, end)))
   TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(end, at.end))) }
 }
@@ -192,7 +202,7 @@ fn outline(source: Source, item: Item, marks: TextMarks, shared: Int, owners: Ma
   let home = file_at(source, at.start).home
   let heads = named_in(source.text, home, shared, at.start, at.head, owners, map())
   let all = named_in(source.text, home, shared, at.head, at.end, owners, heads)
-  Outline { head: marks.head, whole: marks.whole, heads: if small_guard(item) || small_sender(item) { all.keys() } else { heads.keys() }, all: all.keys() }
+  Outline { head: marks.head, whole: marks.whole, heads: if small_guard(item) || small_sender(item) || small_step(item) { all.keys() } else { heads.keys() }, all: all.keys() }
 }
 
 struct Reached { seen: Map<Int, Bool>, marks: Bytes }

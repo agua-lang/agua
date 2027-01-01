@@ -403,23 +403,28 @@ fn write_function(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_la
 fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_layer: Bool, form: ReturnForm) -> Int needs Machine {
   let by = zip_types(f.sig.tparams, targs)
   let inputs = inputs_of(f, by)
+  let top = Machine.new_label()
+  let step = if !in_layer && form == AsValue && f.sig.failure != None && f.post == [] && f.pre == [] &&
+      f.sig.tparams == [] && at < w.source.runtime && !w.live && w.cases == None && !w.layered.has("@") && w.target != "wasm" {
+    find_step(w, name, f) catch { _ => None }
+  } else { None }
+  let repeat = match step { Some(s) => Some(Repeat { at: s.call.span.start, label: Machine.new_label() }), None => None }
   let own = if f.post == [] && !in_layer {
-    Some(Own { name, targs, params: inputs, stream: if form == AsValue { stream_parameter(w, name, f, inputs) } else { -1 } })
+    Some(Own { name, targs, params: inputs, stream: if form == AsValue { stream_parameter(w, name, f, inputs) } else { -1 }, repeat })
   } else { None }
   let g = Fresh { ..generator(w, by, own, at, f.sig.failure != None, f.vars), last: last_uses(f) }
   let split = form != AsValue
   let body_form = if f.post == [] { form } else { AsValue }
   provide Generator(g.w, g.by, g.own, g.raw, g.line, g.fallible, g.vars, g.last, 0, 0, 0, map(), [], 0, 0, [], map(), None, [], None, body_form, map(), map()) {
-    let top = Machine.new_label()
     if g.raw && name == "rt_fp_short" { Machine.short_float() }
     if !g.raw && !g.fallible && !in_layer && !w.live && w.cases == None && !w.layered.has("@") &&
-        w.target.ends_with("x64") && inputs.len() == 3 && inputs[0].ty == TyNamed("Bytes", []) &&
+        w.target != "wasm" && inputs.len() == 3 && inputs[0].ty == TyNamed("Bytes", []) &&
         inputs[1].ty == TyInt && inputs[2].ty == TyInt && f.pre == [] && f.post == [] && targs == [] {
       let byte = searched_byte(f.body, name, inputs) catch { _ => -1 }
       if byte >= 0 && byte <= 255 { Machine.search_byte(byte) }
     }
-    if g.raw && (name == "rt_copy" || name == "rt_copy_bytes") && w.target.ends_with("x64") { Machine.small_block(name) }
-    if g.raw && (name == "rt_slice" || name == "rt_sized" || name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
+    if g.raw && (name == "rt_copy" || name == "rt_copy_bytes" || name == "rt_slice" || name == "rt_sized" ||
+        name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
     let body = if split || !g.raw && w.layered.has("@") { f.body } else { answer_early(f.body, inputs) }
@@ -465,6 +470,14 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
       for i in 0..w.roots - 2 { Machine.clear_slot(w.roots + i) }
       Machine.slot_address(0, w.roots - 1)
       Machine.store_global(17418, 0)
+    }
+    match step {
+      Some(s) => {
+        Machine.jump(top)
+        Machine.place_label(must(repeat).label)
+        emit_step(s, top)
+      }
+      None => ()
     }
     Machine.place_label(top)
     if w.roots != 0 { for i in 0..inputs.len() { if is_boxed(inputs[i].ty) { watch_slot(first + i) } } }

@@ -2187,7 +2187,7 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
             Machine.jump_if(if_at_least(), label)
           }
           if again {
-            start_again(args, slots)
+            start_again(args, slots, e.span.start)
           } else {
             for i in 0..args.len() {
               if i >= 8 {
@@ -2382,7 +2382,7 @@ fn stays(e: TExpr, i: Int) -> Bool needs Gen {
   }
 }
 
-fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
+fn start_again(args: List<TExpr>, slots: List<Int>, at: Int) needs Gen, Machine {
   let own = must(Gen.own())
   let holds = Gen.held()
   let n = own.params.len()
@@ -2410,7 +2410,8 @@ fn start_again(args: List<TExpr>, slots: List<Int>) needs Gen, Machine {
     for i in 0..n { Machine.load_slot(i, i) }
     Machine.leave_to(FuncKeyOf(own.name, own.targs))
   } else {
-    Machine.jump(0) // the first label of every function
+    let back = match own.repeat { Some(r) => if r.at == at { r.label } else { 0 }, None => 0 }
+    Machine.jump(back)
   }
 }
 

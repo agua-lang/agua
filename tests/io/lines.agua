@@ -66,3 +66,24 @@ test "arbitrary bytes give the same lines in one chunk or three" (a: Bytes, b: B
   let limit = all.byte_count()
   assert read([a, b, c], limit)? == read([all], limit)?
 }
+
+// Ordinary builds can pass a line straight to a loop. The first reader
+// can have a different limit from the one used for subsequent lines.
+fn collect(r: io::Lines, data: Bytes, at: Int, limit: Int, out: List<Bytes>) -> List<Bytes> fails io::Problem {
+  match io::next_line(r, data, at)? {
+    io::Line(body, next) => collect(io::lines(limit), data, next, limit, out.push(body))?
+    io::More(rest) => match io::finish(rest)? { Some(last) => out.push(last), None => out }
+  }
+}
+
+fn main() needs Console fails io::Problem {
+  let data = bytes("first\na${cr()}\n\nbb\nend${cr()}")
+  let want = [bytes("first"), bytes("a"), empty_bytes(), bytes("bb"), bytes("end${cr()}")]
+  assert collect(io::lines(5), data, 0, 64, [])? == want
+  let short = collect(io::lines(5), data, 0, 1, []) catch { e => { assert e == io::TooLong(1); [] } }
+  assert short == []
+  for i in 0..data.byte_count() {
+    assert read([data.copy_bytes(0, i), data.copy_bytes(i, data.byte_count())], 64)? == want
+  }
+  Console.print("lines ok")
+}

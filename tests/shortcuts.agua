@@ -36,6 +36,13 @@ fn main() needs Console {
   // Masked scans must neither see the zero just outside the range nor
   // treat inactive bytes as matches. Exercise both sides of the copy cutoff.
   let source = for i in 0..1025 with b = empty_bytes() { b.push_bytes(1 + i % 255, 1) }
+  // A later vector can match in a lower lane than the first one.
+  for i in 1..65 {
+    let hits = source.set_bytes(i, 0, 1).set_bytes(i + 9, 0, 1)
+    assert find_zero(hits, 1, 129) == i
+    assert find_zero(hits, i + 1, 129) == i + 9
+    assert hits.byte_count() == source.byte_count()
+  }
   for n in [0, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 255, 256, 257, 990, 991, 992, 1024] {
     let data = source.copy_bytes(0, n + 1).push_bytes(0, 1).push_text("tail")
     assert find_zero(data, 1, n + 1) == n + 1
