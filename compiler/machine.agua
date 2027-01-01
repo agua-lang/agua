@@ -200,6 +200,7 @@ service Machine {
   fn choose()
   fn jump(label: Int)
   fn jump_if(condition: Int, label: Int)
+  fn jump_table(keys: List<Int>, labels: List<Int>) -> Bool
   // Register 0 is a list or a text and 1 an index: jumps if it is outside, otherwise loads the item or byte.
   fn load_item(outside: Int, byte_wide: Bool)
   // Store register 2 in list 0 at index 1, or branch with all arguments intact if shared or outside.
@@ -1038,6 +1039,7 @@ layer X64(
     become code = code.push_bytes(15, 1).push_bytes(128 + condition, 1).push_bytes(0, 4)
     become fixes = fixes.push(code.byte_count() - 4).push(label)
   }
+  fn jump_table(keys: List<Int>, labels: List<Int>) -> Bool { false }
   fn load_item(outside: Int, byte_wide: Bool) {
     // cmp rcx, [rax + 16]; jae ..; then mov rax, [rax + rcx * 8 + 32] or movzx rax, byte [rax + rcx + 32]
     become code = x_mem(code, 59, 1, 1, 0, 16).push_bytes(33551, 2).push_bytes(0, 4)
@@ -1932,6 +1934,28 @@ layer Arm64(
   fn jump_if(condition: Int, label: Int) {
     become fixes = fixes.push(code.byte_count()).push(label)
     become code = a_word(code, 1409286144 + a_condition(condition))
+  }
+  fn jump_table(keys: List<Int>, labels: List<Int>) -> Bool {
+    let low = keys[0]
+    let high = keys[keys.len() - 1]
+    if low < 0 || high > 4095 || high - low >= 3 * keys.len() { false } else {
+      // sub x16,x0,low; cmp x16,span; b.ls +8; b fallback. The unsigned
+      // check rejects values below low as well as those above high.
+      let fallback = labels[keys.len()]
+      become code = a_word(a_word(a_word(code, 3506438160 + low * 1024), 4043309599 + (high - low) * 1024), 1409286217)
+      become fixes = fixes.push(code.byte_count()).push(fallback)
+      // adr x17,+12; add x17,x17,x16,lsl 2; br x17. Each entry is a
+      // plain branch so it uses the usual label fixup and branch range.
+      become code = a_word(a_word(a_word(a_word(code, 335544320), 268435569), 2333084209), 3592356384)
+      for i in 0..keys.len() {
+        let first = if i == 0 { low } else { keys[i - 1] + 1 }
+        for n in first..keys[i] + 1 {
+          become fixes = fixes.push(code.byte_count()).push(if n == keys[i] { labels[i] } else { fallback })
+          become code = a_word(code, 335544320)
+        }
+      }
+      true
+    }
   }
   fn load_item(outside: Int, byte_wide: Bool) {
     // ldr x16, [x0, 16]; cmp x1, x16; b.hs ..; then the item at x0 + x1 * 8 + 32, or the byte at x0 + x1 + 32

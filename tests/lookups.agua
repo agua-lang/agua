@@ -93,6 +93,13 @@ fn header(b: Bytes) -> Str ensures result.size() > 0 {
   else { "unknown ${b.byte_count()}" }
 }
 fn main() needs Console {
+  // A dense match must preserve the whole subject in gaps and outside the table.
+  for n in [-9223372036854775807, -1, 4084, 4085, 4086, 4087, 4088, 4089, 4090, 4091, 4092, 4093, 4094, 4095, 4096, 4294971381] {
+    let key = match n {
+      4085 => 1, 4086 => 2, 4088 => 3, 4089 => 4, 4090 => 5, 4091 => 6, 4094 => 7, 4095 => 8, other => other
+    }
+    Console.print("${key}")
+  }
   // Sorted integer arms with gaps, signed extremes and a binding fallback.
   for n in [-9223372036854775807, -99, -5, -4, -1, 0, 1, 2, 3, 7, 8, 9, 4096, 4294967297, 9223372036854775807] {
     let key = match n {

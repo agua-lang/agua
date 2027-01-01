@@ -3313,7 +3313,7 @@ fn integer_labels(cases: List<TArm>, slot: Int) -> List<Int> needs Gen, Machine 
   }
   let labels = for _ in cases with out = [] { out.push(Machine.new_label()) }
   Machine.load_slot(0, slot)
-  choose_integer(keys, labels, 0, keys.len())
+  if !Machine.jump_table(keys, labels) { choose_integer(keys, labels, 0, keys.len()) }
   labels
 }
 
