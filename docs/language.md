@@ -381,7 +381,8 @@ Pass a positive timeout in milliseconds and a maximum reply body size in bytes. 
 handshake and transfers. A blocking system lookup or certificate check can outlast it. The client connects directly,
 without proxy settings. Supply a percent-encoded ASCII URL and leave Host, Connection and framing headers to Agua.
 Headers are limited to 32 KiB. The reader accepts Content-Length and chunked bodies without extensions or trailers.
-It rejects conflicting lengths, informational responses and protocol upgrades. Each connection carries one request.
+It rejects conflicting lengths, informational responses and protocol upgrades. `send`, `stream` and `upload` each
+open a new connection. Use `net::session` to reuse one.
 
 Use `net::stream` to read a response without keeping the whole body. It waits internally and calls `head` once
 after validating the headers and any applicable length limit. Each `chunk` gets nonempty body bytes. A piece can
@@ -416,6 +417,49 @@ the consumer chose to stop after receiving `n` bytes, including the last piece. 
 Agua closes the connection on either result or a failure. A malformed or truncated response can fail **after** the
 consumer has acted on a prefix. Wait for `Finished` before committing a download. The timeout covers network operations
 and does not interrupt the consumer. `net::stream` takes the request body as a single `Bytes` value.
+
+For sequential HTTP(S) requests, supply the first `Call`, a `Consumer` for all replies and a `NextCall` layer.
+This example asks for a second page only if the first reply finishes and the server allows reuse.
+
+```agua
+layer PageTwo(second: net::Call) for net::NextCall {
+  fn next(received: Int) -> Option<net::Call> fails net::Problem { Some(second) }
+}
+
+layer Pages(count: Int) for net::Consumer {
+  fn head(status: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    become count = count + 1
+    if status == 200 { net::Continue } else { net::Stop }
+  }
+  fn chunk(data: Bytes) -> net::Flow fails net::Problem { net::Continue }
+}
+
+fn main() needs Async, Process, Console fails net::Problem {
+  let first = net::Call { method: "GET", url: Process.args()[0], headers: [], body: empty_bytes() }
+  let second = net::Call { ..first, url: Process.args()[1] }
+  provide net::SystemTcp {
+    provide net::SystemTls {
+      provide PageTwo(second) {
+        provide Pages(0) {
+          let end = net::session(first, 5000, 1048576, 2)?
+          Console.print("${Pages.count} replies, last: ${end}")
+        }
+      }
+    }
+  }
+}
+```
+
+Pass two URLs with the same scheme and exactly the same host and port spelling. Agua rejects a change before
+writing the next request. The five-second network deadline covers the entire connection. Each response gets
+its own 1 MiB limit. The positive request cap includes the first call. Request bodies are `Bytes`.
+
+`next` receives the completed body's byte count. Return `None` to finish. Agua skips `next` at the cap, on
+`Stop`, on HTTP/1.0 or close-delimited replies, or when any `Connection` option is not `keep-alive`.
+The result describes the **last** response, so count replies if you need to know how many arrived. Reset
+per-response state in `head`. Agua rejects excess bytes in the same read before reuse. It does not watch the
+socket while `next` runs. Use one session per trust context. A failed request may already have reached the
+server. Agua closes the connection on exit and never reconnects or retries a request.
 
 Use `net::upload` to produce the request body one piece at a time. Supply a `net::Producer` and the same
 `net::Consumer` as above. For example, this producer sends numbered lines without building a whole file:

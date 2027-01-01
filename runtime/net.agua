@@ -256,7 +256,7 @@ fn fields(b: Bytes, line: Int, end: Int, request: Bool, h: Head) -> Head fails P
     } else if key == "host" {
       if h.host || value == "" || !printable(value, false) { fail Invalid }
       Head { ..h, host: true }
-    } else if request && key == "connection" {
+    } else if key == "connection" {
       // Every field and every token must allow reuse.
       let keep = for option in value.split(",") with ok = h.keep { ok && lower(option.trim()) == "keep-alive" }
       Head { ..h, keep }
@@ -400,21 +400,21 @@ fn take_reply(ticket: Ticket, tls: Int) -> Option<Reply> fails Problem {
   }
 }
 
-fn request_head(call: Upload, a: Address, timeout_ms: Int, max_bytes: Int) -> Bytes fails Problem {
+fn request_head(call: Upload, a: Address, timeout_ms: Int, max_bytes: Int, close: Bool) -> Bytes fails Problem {
   if !token(call.method) || call.method == "CONNECT" || max_bytes < 0 || timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
   let line = empty_bytes().push_text("${call.method} ${a.target} HTTP/1.1").push_bytes(2573, 2).push_text("Host: ").push_text(a.authority)
-  encode_head(line, call.headers, Some(call.body), true)?
+  encode_head(line, call.headers, Some(call.body), close)?
 }
 
-fn prepare(call: Call, a: Address, timeout_ms: Int, max_bytes: Int) -> HttpRequest fails Problem {
+fn prepare(call: Call, a: Address, timeout_ms: Int, max_bytes: Int, close: Bool) -> HttpRequest fails Problem {
   let request = Upload { method: call.method, url: call.url, headers: call.headers, body: Length(call.body.byte_count()) }
-  let data = request_head(request, a, timeout_ms, max_bytes)?.push_all(call.body)
+  let data = request_head(request, a, timeout_ms, max_bytes, close)?.push_all(call.body)
   HttpRequest { host: a.host, port: a.port, timeout_ms, data, head: call.method == "HEAD", max_bytes }
 }
 
 pub fn send(call: Call, timeout_ms: Int, max_bytes: Int) -> Ticket needs Tcp, Tls fails Problem {
   let a = address(call.url)?
-  let r = prepare(call, a, timeout_ms, max_bytes)?
+  let r = prepare(call, a, timeout_ms, max_bytes, true)?
   if a.secure { Tls.request(r)? } else { Tcp.request(r)? }
 }
 
@@ -540,36 +540,43 @@ fn decode(limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> 
   }
 }
 
-fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
+struct Received { end: StreamEnd, keep: Bool }
+
+fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int, keep: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
   match decode(limit, body, count, total, b, at)? {
-    Done(_) => Finished(total)
+    Done(after) => {
+      // No pipelining: bytes beyond the response cannot belong to another call.
+      if keep && after != b.byte_count() { fail Invalid }
+      Received { end: Finished(total), keep }
+    }
     Refill(next, chunks, prefix) => {
       let data = receive(c)?
       if data.byte_count() == 0 {
         if next != UntilClose { fail Truncated }
-        Finished(total)
-      } else { stream_body(c, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0)? }
+        Received { end: Finished(total), keep: false }
+      } else { stream_body(c, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0, keep)? }
     }
     Deliver(data, next, chunks, after) => {
       let sent = total + data.byte_count()
-      if Consumer.chunk(data)? == Stop { Stopped(sent) } else { stream_body(c, limit, next, chunks, sent, b, after)? }
+      if Consumer.chunk(data)? == Stop { Received { end: Stopped(sent), keep: false } } else { stream_body(c, limit, next, chunks, sent, b, after, keep)? }
     }
   }
 }
 
-fn stream_head(c: Connection, head: Bool, limit: Int, prefix: Bytes, scan: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
+fn stream_head(c: Connection, head: Bool, limit: Int, prefix: Bytes, scan: Int, reuse: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
   let data = receive(c)?
   if data.byte_count() == 0 { fail Truncated }
   let b = prefix.push_all(data)
   let f = read_head(b, 0, scan, false)?
   match f.head {
-    None => stream_head(c, head, limit, b, f.scan)?
+    None => stream_head(c, head, limit, b, f.scan, reuse)?
     Some(h) => {
       let body = if head || f.status == 204 || f.status == 304 { Fixed(0) }
         else if h.chunked { SizeLine }
         else { match h.length { Some(n) => { if n > limit { fail TooLarge }; Fixed(n) }, None => UntilClose } }
-      if Consumer.head(f.status, h.headers)? == Stop { Stopped(0) } else {
-        stream_body(c, limit, body, 0, 0, b, f.at)?
+      if Consumer.head(f.status, h.headers)? == Stop { Received { end: Stopped(0), keep: false } } else {
+        let keep = reuse && h.keep && h.first.starts_with("HTTP/1.1 ") && body != UntilClose
+        stream_body(c, limit, body, 0, 0, b, f.at, keep)?
       }
     }
   }
@@ -593,18 +600,51 @@ fn begin_request(a: Address, timeout_ms: Int, data: Bytes) -> Connection needs A
 }
 
 fn response(c: Connection, head: Bool, limit: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
-  let end = stream_head(c, head, limit, empty_bytes(), 0) catch { e => { close_connection(c) catch { _ => () }; fail e } }
+  let reply = stream_head(c, head, limit, empty_bytes(), 0, false) catch { e => { close_connection(c) catch { _ => () }; fail e } }
   close_connection(c)?
-  end
+  reply.end
 }
 
 pub fn stream(call: Call, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem
   ensures match result { Finished(n) => n >= 0 && n <= max_bytes, Stopped(n) => n >= 0 && n <= max_bytes }
 {
   let a = address(call.url)?
-  let r = prepare(call, a, timeout_ms, max_bytes)?
+  let r = prepare(call, a, timeout_ms, max_bytes, true)?
   let c = begin_request(a, timeout_ms, r.data)?
   response(c, r.head, r.max_bytes)?
+}
+
+pub service NextCall { fn next(received: Int) -> Option<Call> fails Problem }
+
+fn replies(c: Connection, origin: Address, head: Bool, timeout_ms: Int, limit: Int, remaining: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer, NextCall fails Problem {
+  let reply = stream_head(c, head, limit, empty_bytes(), 0, remaining > 1)?
+  match reply.end {
+    Stopped(n) => Stopped(n)
+    Finished(n) => if !reply.keep { Finished(n) } else {
+      match NextCall.next(n)? {
+        None => Finished(n)
+        Some(call) => {
+          let a = address(call.url)?
+          if a.secure != origin.secure || a.authority != origin.authority { fail Invalid }
+          let r = prepare(call, a, timeout_ms, limit, remaining == 2)?
+          write_part(c, r.data)?
+          replies(c, origin, r.head, timeout_ms, limit, remaining - 1)?
+        }
+      }
+    }
+  }
+}
+
+pub fn session(first: Call, timeout_ms: Int, max_bytes: Int, max_requests: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer, NextCall fails Problem
+  ensures match result { Finished(n) => n >= 0 && n <= max_bytes, Stopped(n) => n >= 0 && n <= max_bytes }
+{
+  if max_requests <= 0 { fail Invalid }
+  let a = address(first.url)?
+  let r = prepare(first, a, timeout_ms, max_bytes, max_requests == 1)?
+  let c = begin_request(a, timeout_ms, r.data)?
+  let end = replies(c, a, r.head, timeout_ms, max_bytes, max_requests) catch { e => { close_connection(c) catch { _ => () }; fail e } }
+  close_connection(c)?
+  end
 }
 
 fn size_digits(n: Int) -> Bytes {
@@ -634,7 +674,7 @@ pub fn upload(call: Upload, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs 
   let limit = match call.body { Length(n) => n, Chunked(n) => n }
   if limit < 0 { fail Invalid }
   let a = address(call.url)?
-  let data = request_head(call, a, timeout_ms, max_bytes)?
+  let data = request_head(call, a, timeout_ms, max_bytes, true)?
   let c = begin_request(a, timeout_ms, data)?
   produce(c, call.body == Chunked(limit), limit, 0) catch { e => { close_connection(c) catch { _ => () }; fail e } }
   response(c, call.method == "HEAD", max_bytes)?

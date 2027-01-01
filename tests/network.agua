@@ -425,6 +425,106 @@ fn streamed(method: Str, limit: Int) -> net::StreamEnd needs net::Tls, net::Cons
   provide Ready { provide Offline { net::stream(call, 123, limit)? } }
 }
 
+layer MoreCalls(url: Str, sizes: List<Int>) for net::NextCall {
+  fn next(received: Int) -> Option<net::Call> fails net::Problem {
+    become sizes = sizes.push(received)
+    if url == "" { None } else {
+      Some(net::Call { method: "POST", url, headers: [], body: empty_bytes().push_text("go") })
+    }
+  }
+}
+
+layer Replies(codes: List<Int>, data: Bytes) for net::Consumer {
+  fn head(code: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    become codes = codes.push(code)
+    net::Continue
+  }
+  fn chunk(part: Bytes) -> net::Flow fails net::Problem {
+    become data = data.push_all(part)
+    net::Continue
+  }
+}
+
+fn calls(cap: Int) -> net::StreamEnd needs net::Tls, net::Consumer, net::NextCall fails net::Problem {
+  let first = net::Call { method: "GET", url: "https://test.example:8443/a", headers: [], body: empty_bytes() }
+  provide Ready { provide Offline { net::session(first, 123, 3, cap)? } }
+}
+
+// Adapted from Blood v0.0.30 pkg/http/stream_client_tests.blood (LICENSE-Blood).
+test "reuse TLS after complete chunked and fixed replies with separate limits" (cut: Int) {
+  let l = line()
+  let b = empty_bytes().push_text("HTTP/1.1 200 OK${l}Transfer-Encoding: chunked${l}${l}3${l}abc${l}0${l}${l}")
+  let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
+  let later = empty_bytes().push_text("HTTP/1.1 201 Created${l}Content-Length: 3${l}${l}xyz")
+  provide Records([b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count()), later], 0, 0, empty_bytes()) {
+    provide MoreCalls("https://test.example:8443/b", []) {
+      provide Replies([], empty_bytes()) {
+        assert (calls(2) catch { _ => net::Stopped(0) }) == net::Finished(3)
+        assert Replies.codes == [200, 201] && Replies.data == empty_bytes().push_text("abcxyz")
+        assert MoreCalls.sizes == [3] && Records.closes == 1 && Records.reads == 3
+        let first = "GET /a HTTP/1.1${l}Host: test.example:8443${l}Content-Length: 0${l}${l}"
+        let last = "POST /b HTTP/1.1${l}Host: test.example:8443${l}Content-Length: 2${l}Connection: close${l}${l}go"
+        assert Records.wire == empty_bytes().push_text(first ++ last)
+      }
+    }
+  }
+}
+
+// Blood pkg/http/outbound_pool_evict_tests.blood and Hyper 1.13.1 h1/conn.rs (LICENSE-Hyper).
+test "do not send a follow-up across origins or after unsolicited bytes" {
+  let l = line()
+  let reply = "HTTP/1.1 204 No Content${l}${l}"
+  for url in ["http://test.example:8443/", "https://test.example/", "https://other.example:8443/", "https://test.example:8443/"] {
+    let extra = url == "https://test.example:8443/"
+    let data = empty_bytes().push_text(if extra { reply ++ reply } else { reply })
+    provide Records([data], 0, 0, empty_bytes()) {
+      provide MoreCalls(url, []) {
+        provide Replies([], empty_bytes()) {
+          let result = calls(2) catch { e => if e == net::Invalid { net::Stopped(0) } else { trap("wrong failure") } }
+          assert result == net::Stopped(0) && Records.closes == 1
+          assert MoreCalls.sizes == (if extra { [] } else { [0] })
+          assert Records.wire == empty_bytes().push_text("GET /a HTTP/1.1${l}Host: test.example:8443${l}Content-Length: 0${l}${l}")
+        }
+      }
+    }
+  }
+}
+
+test "never replay a POST when the peer disappears before its reply" {
+  let l = line()
+  let reply = empty_bytes().push_text("HTTP/1.1 200 OK${l}Content-Length: 0${l}${l}")
+  provide Records([reply, empty_bytes()], 0, 0, empty_bytes()) {
+    provide MoreCalls("https://test.example:8443/pay", []) {
+      provide Replies([], empty_bytes()) {
+        let result = calls(3) catch { e => if e == net::Truncated { net::Stopped(0) } else { trap("wrong failure") } }
+        assert result == net::Stopped(0) && MoreCalls.sizes == [0] && Records.closes == 1
+        let first = "GET /a HTTP/1.1${l}Host: test.example:8443${l}Content-Length: 0${l}${l}"
+        let post = "POST /pay HTTP/1.1${l}Host: test.example:8443${l}Content-Length: 2${l}${l}go"
+        assert Records.wire == empty_bytes().push_text(first ++ post)
+      }
+    }
+  }
+}
+
+test "stop asking for calls at EOF, HTTP/1.0, close, Stop, or a failed read" {
+  let l = line()
+  for field in ["Connection: Keep-Alive${l}Connection: cLoSe", "Connection: custom", "old", "eof", "stop", "short", "done"] {
+    let version = if field == "old" { "1.0" } else { "1.1" }
+    let options = if field.starts_with("Connection") { field ++ l } else { "" }
+    let length = if field == "eof" { "" } else if field == "short" { "Content-Length: 2${l}" } else { "Content-Length: 1${l}" }
+    let data = empty_bytes().push_text("HTTP/${version} 200 OK${l}${options}${length}${l}a")
+    provide Records([data, empty_bytes()], 0, 0, empty_bytes()) {
+      provide MoreCalls("", []) {
+        provide Capture(0, empty_bytes(), if field == "stop" { 1 } else { 2 }) {
+          let end = calls(3) catch { e => if e == net::Truncated { net::Stopped(0) } else { trap("unexpected failure") } }
+          assert end == (if field == "stop" { net::Stopped(1) } else if field == "short" { net::Stopped(0) } else { net::Finished(1) })
+          assert MoreCalls.sizes == (if field == "done" { [1] } else { [] }) && Records.closes == 1
+        }
+      }
+    }
+  }
+}
+
 layer Pieces(parts: List<Bytes>, at: Int) for net::Producer {
   fn next() -> Bytes fails net::Problem {
     let part = match parts.get(at) { Some(b) => b, None => fail net::Aborted }
