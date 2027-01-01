@@ -463,6 +463,28 @@ threshold goes straight through, after any pending bytes. Zero passes every none
 `io::buffer` does no I/O. Wait for each write to succeed before starting the next. If a write fails without
 reporting progress, stop: replaying the batch might duplicate bytes.
 
+## Reading binary fields at byte offsets
+
+The [io gota](../packages/io) reads a complete field from `Bytes` at a zero-based offset. No call changes
+the offset. For example, a packet with a two-byte big-endian length followed by a payload can use:
+
+```agua
+fn payload(packet: Bytes) -> Bytes fails io::FieldError {
+  let length = io::u16_be(packet, 0)?
+  io::take(packet, 2, length)?
+}
+```
+
+Use `u8` or `i8` for one byte. For 16, 32 and 64 bits, choose `u` for unsigned or `i` for signed
+two's complement, then `_le` for little-endian or `_be` for big-endian, as in `io::i32_le(data, at)`.
+All return `Int` except `u64_le` and `u64_be`, which return `io::U64` with nonnegative `high` and `low`
+32-bit halves. `high` always holds the most significant half, even when it comes last in the input.
+
+`io::boolean(data, at)` accepts only 0 and 1. `io::take(data, at, width)` copies exactly `width` bytes.
+`io::skip(data, at, width)` returns the next offset after checking the same bounds. Both allow zero bytes
+at the end. `BadOffset(at)` and `BadLength(width)` report invalid arguments. `ShortField(at, width, available)`
+means the offset was valid but there were too few bytes. `BadBool(at, byte)` reports an invalid boolean.
+
 ## HTTP and HTTPS URLs
 
 The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,

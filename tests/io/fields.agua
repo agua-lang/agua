@@ -1,0 +1,56 @@
+// Adapted from Blood v0.0.30 std/bytes/cursor_tests.blood (LICENSE-Blood).
+test "read the wire layout at unaligned offsets in both byte orders" {
+  let data = for n in [170,2,1,3,4,8,7,6,5,9,10,11,12,20,19,18,17,16,15,14,13,21,22,23,24,25,26,27,28] with b = empty_bytes() { b.push_bytes(n, 1) }
+  assert io::u8(data, 0)? == 170 && io::i8(data, 0)? == -86
+  assert io::u16_le(data, 1)? == 258 && io::u16_be(data, 3)? == 772
+  assert io::u32_le(data, 5)? == 84281096 && io::u32_be(data, 9)? == 151653132
+  assert io::u64_le(data, 13)? == io::U64 { high: 219025168, low: 286397204 }
+  assert io::u64_be(data, 21)? == io::U64 { high: 353769240, low: 421141276 }
+}
+
+test "reject noncanonical booleans and report the whole missing field" {
+  let data = empty_bytes().push_bytes(0, 1).push_bytes(1, 1).push_bytes(2, 1).push_bytes(255, 1)
+  assert io::boolean(data, 0)? == false && io::boolean(data, 1)?
+  for i in [2, 3] {
+    let n = data.byte_at(i)
+    assert (io::boolean(data, i) catch { e => e == io::BadBool(i, n) })
+    assert !(io::boolean(data, i) catch { _ => false })
+    assert io::u8(data, i)? == n
+  }
+  let seven = empty_bytes().push_bytes(-1, 7)
+  for at in 0..8 {
+    let short = io::ShortField(at, 8, 7 - at)
+    assert (io::i64_be(seven, at) catch { e => { assert e == short; 0 } }) == 0
+    assert (io::u64_le(seven, at) catch { e => { assert e == short; io::U64 { high: 0, low: 0 } } }).high == 0
+    if at > 3 { assert (io::i32_le(seven, at) catch { e => { assert e == io::ShortField(at, 4, 7 - at); 0 } }) == 0 }
+    if at > 5 { assert (io::u16_be(seven, at) catch { e => { assert e == io::ShortField(at, 2, 7 - at); 0 } }) == 0 }
+  }
+  assert (io::u8(seven, 7) catch { e => { assert e == io::ShortField(7, 1, 0); -1 } }) == -1
+}
+
+// Rust 1.101.0 library/coretests/tests/slice.rs, slice_split_first_chunk_mut
+// (Rust contributors, LICENSE-Rust), plus Blood's overflow cases.
+test "zero length, exact end and overflowing offsets" {
+  let data = for n in 1..7 with b = empty_bytes() { b.push_bytes(n, 1) }
+  assert io::take(data, 0, 6)? == data && io::take(data, 6, 0)? == empty_bytes()
+  assert io::skip(data, 0, 0)? == 0 && io::skip(data, 2, 4)? == 6
+  let max = 9223372036854775807
+  for at in [-max - 1, -1, 7, max] {
+    assert (io::u32_be(data, at) catch { e => { assert e == io::BadOffset(at); -1 } }) == -1
+  }
+  assert (io::skip(data, 1, max) catch { e => { assert e == io::ShortField(1, max, 5); -1 } }) == -1
+  assert (io::skip(data, 1, -1) catch { e => { assert e == io::BadLength(-1); -1 } }) == -1
+}
+
+test "signed widths and both unsigned halves preserve all bits" (n: Int) {
+  let le = bytes("!").push_bytes(n, 8)
+  let be = for i in 0..8 with b = bytes("!") { b.push_bytes(le.byte_at(8 - i), 1) }
+  assert io::i64_le(le, 1)? == n && io::i64_be(be, 1)? == n
+  let both = io::U64 { high: shift_right(n, 32), low: bit_and(n, 4294967295) }
+  assert io::u64_le(le, 1)? == both && io::u64_be(be, 1)? == both
+  let short = bit_and(n, 65535)
+  let s16 = if short >= 32768 { short - 65536 } else { short }
+  let s32 = if both.low >= 2147483648 { both.low - 4294967296 } else { both.low }
+  assert io::i16_le(le, 1)? == s16 && io::i16_be(be, 7)? == s16
+  assert io::i32_le(le, 1)? == s32 && io::i32_be(be, 5)? == s32
+}

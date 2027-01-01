@@ -1,0 +1,111 @@
+// Offsets and lengths count bytes. Failed reads leave the caller's offset intact.
+pub enum FieldError { BadOffset(Int), BadLength(Int), ShortField(Int, Int, Int), BadBool(Int, Int) }
+pub struct U64 { high: Int, low: Int }
+
+fn missing(size: Int, at: Int, width: Int) -> FieldError {
+  if at < 0 || at > size { BadOffset(at) } else { ShortField(at, width, size - at) }
+}
+
+pub fn skip(data: Bytes, at: Int, width: Int) -> Int fails FieldError
+  ensures at >= 0 && width >= 0 && result >= at && result <= data.byte_count() && result - at == width
+{
+  let size = data.byte_count()
+  if at < 0 || at > size { fail BadOffset(at) }
+  if width < 0 { fail BadLength(width) }
+  if width > size - at { fail ShortField(at, width, size - at) }
+  at + width
+}
+
+pub fn take(data: Bytes, at: Int, width: Int) -> Bytes fails FieldError
+  ensures result.byte_count() == width
+{
+  let end = skip(data, at, width)?
+  data.copy_bytes(at, end)
+}
+
+pub fn u8(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 255 {
+  if at < 0 || at >= data.byte_count() { fail missing(data.byte_count(), at, 1) }
+  data.byte_at(at)
+}
+
+pub fn boolean(data: Bytes, at: Int) -> Bool fails FieldError
+  ensures data.byte_at(at) == (if result { 1 } else { 0 })
+{
+  let n = u8(data, at)?
+  if n > 1 { fail BadBool(at, n) }
+  n == 1
+}
+
+pub fn u16_le(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 65535 {
+  if at < 0 || at > data.byte_count() - 2 { fail missing(data.byte_count(), at, 2) }
+  data.byte_at(at) + data.byte_at(at + 1) * 256
+}
+
+pub fn u16_be(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 65535 {
+  if at < 0 || at > data.byte_count() - 2 { fail missing(data.byte_count(), at, 2) }
+  data.byte_at(at) * 256 + data.byte_at(at + 1)
+}
+
+pub fn u32_le(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 4294967295 {
+  if at < 0 || at > data.byte_count() - 4 { fail missing(data.byte_count(), at, 4) }
+  let low = data.byte_at(at) + data.byte_at(at + 1) * 256
+  let high = data.byte_at(at + 2) + data.byte_at(at + 3) * 256
+  combine(high, low)
+}
+
+pub fn u32_be(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 4294967295 {
+  if at < 0 || at > data.byte_count() - 4 { fail missing(data.byte_count(), at, 4) }
+  let high = data.byte_at(at) * 256 + data.byte_at(at + 1)
+  let low = data.byte_at(at + 2) * 256 + data.byte_at(at + 3)
+  combine(high, low)
+}
+
+fn combine(high: Int, low: Int) -> Int
+  requires high >= 0 && high <= 65535 && low >= 0 && low <= 65535
+  ensures result >= 0 && result <= 4294967295
+{ high * 65536 + low }
+
+// Int is signed. Keep both halves nonnegative even when the top bit is set.
+pub fn u64_le(data: Bytes, at: Int) -> U64 fails FieldError
+  ensures result.high >= 0 && result.high <= 4294967295 && result.low >= 0 && result.low <= 4294967295
+{
+  let _ = skip(data, at, 8)?
+  U64 { high: u32_le(data, at + 4)?, low: u32_le(data, at)? }
+}
+
+pub fn u64_be(data: Bytes, at: Int) -> U64 fails FieldError
+  ensures result.high >= 0 && result.high <= 4294967295 && result.low >= 0 && result.low <= 4294967295
+{
+  let _ = skip(data, at, 8)?
+  U64 { high: u32_be(data, at)?, low: u32_be(data, at + 4)? }
+}
+
+fn signed(n: Int, sign: Int) -> Int { if n < sign { n } else { n - 2 * sign } }
+
+pub fn i8(data: Bytes, at: Int) -> Int fails FieldError ensures result >= -128 && result <= 127 {
+  signed(u8(data, at)?, 128)
+}
+pub fn i16_le(data: Bytes, at: Int) -> Int fails FieldError ensures result >= -32768 && result <= 32767 {
+  signed(u16_le(data, at)?, 32768)
+}
+pub fn i16_be(data: Bytes, at: Int) -> Int fails FieldError ensures result >= -32768 && result <= 32767 {
+  signed(u16_be(data, at)?, 32768)
+}
+pub fn i32_le(data: Bytes, at: Int) -> Int fails FieldError ensures result >= -2147483648 && result <= 2147483647 {
+  signed(u32_le(data, at)?, 2147483648)
+}
+pub fn i32_be(data: Bytes, at: Int) -> Int fails FieldError ensures result >= -2147483648 && result <= 2147483647 {
+  signed(u32_be(data, at)?, 2147483648)
+}
+pub fn i64_le(data: Bytes, at: Int) -> Int fails FieldError
+  ensures at >= 0 && at <= data.byte_count() - 8
+{
+  let _ = skip(data, at, 8)?
+  bit_or(shift_left(u32_le(data, at + 4)?, 32), u32_le(data, at)?)
+}
+pub fn i64_be(data: Bytes, at: Int) -> Int fails FieldError
+  ensures at >= 0 && at <= data.byte_count() - 8
+{
+  let _ = skip(data, at, 8)?
+  bit_or(shift_left(u32_be(data, at)?, 32), u32_be(data, at + 4)?)
+}

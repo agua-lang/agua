@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "binary-fields", title: "Read binary fields at byte offsets", date: "2027-01-01", version: "0.27.0",
+      summary: "Read integers in either byte order, check booleans and find out how many bytes remain when a field is cut short.",
+      body: embed "changelog/binary-fields.html",
+    },
+    Update {
       slug: "bounded-lines", title: "Read lines and buffer output", date: "2027-01-01", version: "0.26.0",
       summary: "Read LF or CRLF across chunks with a byte limit per line. Group small writes and pass large chunks through in order.",
       body: embed "changelog/bounded-lines.html",
