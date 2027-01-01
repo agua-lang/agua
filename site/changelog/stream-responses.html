@@ -1,0 +1,2 @@
+<p>Use <code>net::stream</code> with a <code>net::Consumer</code> layer to read an HTTP or HTTPS response without keeping the whole body in memory. Check the status and headers in <code>head</code>. Process each piece in <code>chunk</code>. Either can return <code>net::Stop</code> to close the connection early.</p>
+<p>Only <code>net::Finished(n)</code> means the download completed. A connection can fail after you receive some bytes, so wait for that result before saving a download as complete. Uploads and server replies still use a single buffer.</p>

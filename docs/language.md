@@ -383,6 +383,40 @@ without proxy settings. Supply a percent-encoded ASCII URL and leave Host, Conne
 Headers are limited to 32 KiB. The reader accepts Content-Length and chunked bodies without extensions or trailers.
 It rejects conflicting lengths, informational responses and protocol upgrades. Each connection carries one request.
 
+Use `net::stream` to read a response without keeping the whole body. It waits internally and calls `head` once
+after validating the headers and any applicable length limit. Each `chunk` gets nonempty body bytes. A piece can
+split a character, line or HTTP chunk. Agua waits for the consumer before reading again.
+
+```agua
+layer FirstPiece(first: Bytes) for net::Consumer {
+  fn head(status: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    if status == 200 { net::Continue } else { net::Stop }
+  }
+  fn chunk(data: Bytes) -> net::Flow fails net::Problem {
+    become first = data
+    net::Stop
+  }
+}
+
+fn main() needs Async, Process, Console fails net::Problem {
+  let call = net::Call { method: "GET", url: Process.args()[0], headers: [], body: empty_bytes() }
+  provide net::SystemTcp {
+    provide net::SystemTls {
+      provide FirstPiece(empty_bytes()) {
+        let end = net::stream(call, 5000, 1048576)?
+        Console.print("${end}: ${FirstPiece.first.byte_count()} bytes")
+      }
+    }
+  }
+}
+```
+
+Pass a URL as the first argument. `net::Finished(n)` means the response ended correctly. `net::Stopped(n)` means
+the consumer chose to stop after receiving `n` bytes, including the last piece. Stopping in `head` delivers zero bytes.
+Agua closes the connection on either result or a failure. A malformed or truncated response can fail **after** the
+consumer has acted on a prefix. Wait for `Finished` before committing a download. The timeout covers network operations
+and does not interrupt the consumer. The request body is still a single `Bytes` value.
+
 To serve HTTP, provide a handler and call `net::serve_one` once for each connection:
 
 ```rust

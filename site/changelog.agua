@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "stream-responses", title: "Read HTTP responses as they arrive", date: "2027-01-01", version: "0.30.0",
+      summary: "Inspect the headers, process the body in pieces and stop without downloading the rest.",
+      body: embed "changelog/stream-responses.html",
+    },
+    Update {
       slug: "browser-builds", title: "Build Agua in your browser", date: "2027-01-01", version: "0.29.0",
       summary: "Supply a build graph and files to compile projects locally for any of Agua’s ten targets.",
       body: embed "changelog/browser-builds.html",

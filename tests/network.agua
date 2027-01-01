@@ -139,6 +139,139 @@ layer Peer(parts: List<Bytes>, limit: Int, closed: Bool) for net::Tls {
   fn close(stream: Int) fails net::Problem { fail net::Io }
 }
 
+layer Ready for Async {
+  fn ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError { tickets.get(0) }
+}
+
+// An unscripted read times out. This catches reading ahead after Stop or
+// waiting for EOF when the message is already complete.
+layer Records(parts: List<Bytes>, reads: Int, closes: Int) for net::Tls {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem {
+    if host != "test.example" || port != 8443 || timeout_ms != 123 { fail net::Io }
+    Ticket { id: 1 }
+  }
+  fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem {
+    if stream != 42 { fail net::Io }
+    Ticket { id: 2 }
+  }
+  fn read(stream: Int) -> Ticket fails net::Problem {
+    if stream != 42 || closes != 0 { fail net::Io }
+    become reads = reads + 1
+    Ticket { id: 3 }
+  }
+  fn collect(ticket: Ticket) -> Option<net::Result> fails net::Problem {
+    match ticket.id {
+      1 => Some(net::Opened(42))
+      2 => Some(net::Written)
+      3 => match parts.get(reads - 1) { Some(b) => Some(net::Read(b)), None => fail net::Timeout }
+      _ => fail net::WrongTicket
+    }
+  }
+  fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
+  fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
+  fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn close(stream: Int) fails net::Problem {
+    if stream != 42 { fail net::Io }
+    become closes = closes + 1
+  }
+}
+
+layer Capture(status: Int, data: Bytes, stop: Int) for net::Consumer {
+  fn head(code: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    if status != 0 { fail net::Io }
+    become status = code
+    if stop == 0 { net::Stop } else { net::Continue }
+  }
+  fn chunk(part: Bytes) -> net::Flow fails net::Problem {
+    if status == 0 || part.byte_count() == 0 { fail net::Io }
+    if stop < 0 { fail net::Aborted }
+    become data = data.push_all(part)
+    if data.byte_count() >= stop { net::Stop } else { net::Continue }
+  }
+}
+
+fn streamed(method: Str, limit: Int) -> net::StreamEnd needs net::Tls, net::Consumer fails net::Problem {
+  let call = net::Call { method, url: "https://test.example:8443/a", headers: [], body: empty_bytes() }
+  provide Ready { provide Offline { net::stream(call, 123, limit)? } }
+}
+
+// Adapted from Blood v0.0.30 pkg/http/stream_client_tests.blood (tests/LICENSE-Blood).
+test "stream binary replies across any split, including chunk boundaries" (cut: Int) {
+  let binary = empty_bytes().push_bytes(65280, 2).push_text("z")
+  for field in ["Content-Length: 3", "Transfer-Encoding: chunked", "X-Req: 1"] {
+    let start = empty_bytes().push_text(["HTTP/1.1 404 Missing", field, "", ""].join(line()))
+    let b = if field.starts_with("Transfer") {
+      start.push_text("2${line()}").push_bytes(65280, 2).push_text(["", "1", "z", "0", "", ""].join(line()))
+    } else { start.push_all(binary) }
+    let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
+    let parts = [b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count()), empty_bytes()]
+    provide Records(parts, 0, 0) {
+      provide Capture(0, empty_bytes(), 4) {
+        let end = streamed("GET", 3) catch { _ => trap("valid stream refused") }
+        assert end == net::Finished(3) && Capture.status == 404 && Capture.data == binary
+        assert Records.closes == 1 && Records.reads == (if field == "X-Req: 1" { 3 } else { 2 })
+      }
+    }
+  }
+}
+
+test "stop or fail before reading the rest of a large chunk" {
+  let b = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", "100000", "he"].join(line()))
+  for stop in [-1, 0, 2] {
+    provide Records([b], 0, 0) {
+      provide Capture(0, empty_bytes(), stop) {
+        let end = streamed("GET", 1048576) catch { e => { assert stop == -1 && e == net::Aborted; net::Stopped(-1) } }
+        assert end == net::Stopped(stop) && Records.reads == 1 && Records.closes == 1
+      }
+    }
+  }
+}
+
+test "bodyless replies never wait for a body or charge the advertised length" {
+  for code in [200, 204, 304] {
+    let field = if code == 204 { "X: empty" } else { "Content-Length: 20" }
+    let b = empty_bytes().push_text(["HTTP/1.1 ${code} OK", field, "", ""].join(line()))
+    provide Records([b], 0, 0) {
+      provide Capture(0, empty_bytes(), 1) {
+        let end = streamed(if code == 200 { "HEAD" } else { "GET" }, 0) catch { _ => trap("expected no body") }
+        assert end == net::Finished(0) && Capture.status == code && Records.reads == 1 && Records.closes == 1
+      }
+    }
+  }
+}
+
+test "reject conflicting framing, malformed delimiters and cumulative oversize" {
+  let chunk = "Transfer-Encoding: chunked${line()}"
+  let length = "Content-Length: 3${line()}"
+  let invalid = ["${chunk}${length}${line()}", "${chunk}${line()}ZZ${line()}", "${chunk}${line()}1${line()}axy", "${chunk}${line()}0${line()}X: trailer${line()}"]
+  let large = ["${length}${line()}", "${line()}abc", "${chunk}${line()}2${line()}ab${line()}1${line()}c"]
+  for tail in invalid ++ large {
+    let b = empty_bytes().push_text("HTTP/1.1 200 OK${line()}${tail}")
+    let expected = if large.contains(tail) { net::TooLarge } else { net::Invalid }
+    provide Records([b], 0, 0) {
+      provide Capture(0, empty_bytes(), 4) {
+        let end = streamed("GET", 2) catch { e => { assert e == expected; net::Stopped(-1) } }
+        assert end == net::Stopped(-1) && Records.closes == 1 && Capture.data.byte_count() <= 2
+        if tail.starts_with(length) || tail.starts_with(chunk ++ length) { assert Capture.status == 0 }
+      }
+    }
+  }
+}
+
+test "a delivered prefix does not imply successful completion" {
+  for tail in ["Content-Length: 10${line()}${line()}abc", "Transfer-Encoding: chunked${line()}${line()}5${line()}abc"] {
+    let b = empty_bytes().push_text("HTTP/1.1 200 OK${line()}${tail}")
+    for eof in [true, false] {
+      provide Records(if eof { [b, empty_bytes()] } else { [b] }, 0, 0) {
+        provide Capture(0, empty_bytes(), 11) {
+          let end = streamed("GET", 10) catch { e => { assert e == (if eof { net::Truncated } else { net::Timeout }); net::Stopped(-1) } }
+          assert end == net::Stopped(-1) && Capture.data == empty_bytes().push_text("abc") && Records.closes == 1
+        }
+      }
+    }
+  }
+}
+
 fn get_reply(headers: List<Header>, limit: Int) -> net::Reply needs net::Tcp, net::Tls fails net::Problem {
   let ticket = net::send(net::Call { method: "GET", url: "https://test.example:8443?a", headers, body: empty_bytes() }, 123, limit)?
   match net::collect(ticket)? { Some(r) => r, None => fail net::Io }
