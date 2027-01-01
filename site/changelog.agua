@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "media-types", title: "Look up media types by name or content", date: "2027-01-01", version: "0.28.0",
+      summary: "Look up a filename or extension, or inspect the first 512 bytes without opening a file.",
+      body: embed "changelog/media-types.html",
+    },
+    Update {
       slug: "binary-fields", title: "Read binary fields at byte offsets", date: "2027-01-01", version: "0.27.0",
       summary: "Read integers in either byte order, check booleans and find out how many bytes remain when a field is cut short.",
       body: embed "changelog/binary-fields.html",

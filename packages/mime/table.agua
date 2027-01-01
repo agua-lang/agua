@@ -1,0 +1,168 @@
+// Adapted from Blood v0.0.30 std/mime/lib.blood (LICENSE-Blood).
+fn registered(key: Str) -> Option<Str> {
+  match key.byte(0) {
+    55 => match key {
+      "7z" => Some("application/x-7z-compressed")
+      _ => None
+    }
+    97 => match key {
+      "aac" => Some("audio/aac")
+      "agua" => Some("text/plain")
+      "apng" => Some("image/apng")
+      "atom" => Some("application/atom+xml")
+      "avi" => Some("video/x-msvideo")
+      "avif" => Some("image/avif")
+      _ => None
+    }
+    98 => match key {
+      "bin" => Some("application/octet-stream")
+      "blood" => Some("text/plain")
+      "bmp" => Some("image/bmp")
+      "bz2" => Some("application/x-bzip2")
+      _ => None
+    }
+    99 => match key {
+      "cbor" => Some("application/cbor")
+      "cjs" => Some("text/javascript")
+      "css" => Some("text/css")
+      "csv" => Some("text/csv")
+      "cur" => Some("image/x-icon")
+      _ => None
+    }
+    101 => match key {
+      "eot" => Some("application/vnd.ms-fontobject")
+      _ => None
+    }
+    102 => match key {
+      "flac" => Some("audio/flac")
+      _ => None
+    }
+    103 => match key {
+      "geojson" => Some("application/geo+json")
+      "gif" => Some("image/gif")
+      "glb" => Some("model/gltf-binary")
+      "gltf" => Some("model/gltf+json")
+      "gz" => Some("application/gzip")
+      _ => None
+    }
+    104 => match key {
+      "heic" => Some("image/heic")
+      "heif" => Some("image/heif")
+      "htm" => Some("text/html")
+      "html" => Some("text/html")
+      _ => None
+    }
+    105 => match key {
+      "ico" => Some("image/x-icon")
+      "ics" => Some("text/calendar")
+      _ => None
+    }
+    106 => match key {
+      "jar" => Some("application/java-archive")
+      "jpeg" => Some("image/jpeg")
+      "jpg" => Some("image/jpeg")
+      "js" => Some("text/javascript")
+      "json" => Some("application/json")
+      "jsonld" => Some("application/ld+json")
+      "jxl" => Some("image/jxl")
+      _ => None
+    }
+    109 => match key {
+      "m4a" => Some("audio/mp4")
+      "m4v" => Some("video/mp4")
+      "map" => Some("application/json")
+      "markdown" => Some("text/markdown")
+      "md" => Some("text/markdown")
+      "mid" => Some("audio/midi")
+      "midi" => Some("audio/midi")
+      "mjs" => Some("text/javascript")
+      "mkv" => Some("video/x-matroska")
+      "mov" => Some("video/quicktime")
+      "mp3" => Some("audio/mpeg")
+      "mp4" => Some("video/mp4")
+      "mpeg" => Some("video/mpeg")
+      "mpg" => Some("video/mpeg")
+      _ => None
+    }
+    110 => match key {
+      "ndjson" => Some("application/x-ndjson")
+      _ => None
+    }
+    111 => match key {
+      "oga" => Some("audio/ogg")
+      "ogg" => Some("audio/ogg")
+      "ogv" => Some("video/ogg")
+      "opus" => Some("audio/ogg")
+      "otf" => Some("font/otf")
+      _ => None
+    }
+    112 => match key {
+      "pdf" => Some("application/pdf")
+      "png" => Some("image/png")
+      "ppm" => Some("image/x-portable-pixmap")
+      "ps" => Some("application/postscript")
+      _ => None
+    }
+    113 => match key {
+      "qoi" => Some("image/qoi")
+      _ => None
+    }
+    114 => match key {
+      "rar" => Some("application/vnd.rar")
+      "rss" => Some("application/rss+xml")
+      "rtf" => Some("application/rtf")
+      _ => None
+    }
+    115 => match key {
+      "sh" => Some("application/x-sh")
+      "sql" => Some("application/sql")
+      "sqlite" => Some("application/vnd.sqlite3")
+      "svg" => Some("image/svg+xml")
+      _ => None
+    }
+    116 => match key {
+      "tar" => Some("application/x-tar")
+      "tga" => Some("image/x-tga")
+      "tif" => Some("image/tiff")
+      "tiff" => Some("image/tiff")
+      "toml" => Some("application/toml")
+      "tsv" => Some("text/tab-separated-values")
+      "ttf" => Some("font/ttf")
+      "txt" => Some("text/plain")
+      _ => None
+    }
+    118 => match key {
+      "vcf" => Some("text/vcard")
+      "vtt" => Some("text/vtt")
+      _ => None
+    }
+    119 => match key {
+      "wasm" => Some("application/wasm")
+      "wav" => Some("audio/wav")
+      "weba" => Some("audio/webm")
+      "webm" => Some("video/webm")
+      "webmanifest" => Some("application/manifest+json")
+      "webp" => Some("image/webp")
+      "woff" => Some("font/woff")
+      "woff2" => Some("font/woff2")
+      _ => None
+    }
+    120 => match key {
+      "xhtml" => Some("application/xhtml+xml")
+      "xml" => Some("application/xml")
+      "xz" => Some("application/x-xz")
+      _ => None
+    }
+    121 => match key {
+      "yaml" => Some("application/yaml")
+      "yml" => Some("application/yaml")
+      _ => None
+    }
+    122 => match key {
+      "zip" => Some("application/zip")
+      "zst" => Some("application/zstd")
+      _ => None
+    }
+    _ => None
+  }
+}

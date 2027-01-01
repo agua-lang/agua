@@ -1,0 +1,149 @@
+// Signature rules adapted from Blood v0.0.30 std/mime/lib.blood (LICENSE-Blood).
+// Keep the public policy independent of additions to the signature table.
+pub fn sniff(data: Bytes) -> Str
+  ensures result.size() > 0
+  ensures result != "text/html" && result != "text/xml" && result != "image/svg+xml" && result != "application/postscript"
+{
+  let kind = detect(data)
+  if kind == "text/html" || kind == "text/xml" || kind == "image/svg+xml" || kind == "application/postscript" {
+    "text/plain"
+  } else { kind }
+}
+
+// Check fixed signatures in place. Only copy the bounded prefix for scans.
+fn detect(data: Bytes) -> Str ensures result.size() > 0 {
+  let n = data.byte_count()
+  let kind = if n == 0 { "text/plain" } else { signature(data) }
+  if kind.size() > 0 { kind } else {
+    let s = prefix(data)
+    let container = if s.size() >= 16 && s.has_at(4, "ftyp") {
+      brands(s, ((s.byte(0) * 256 + s.byte(1)) * 256 + s.byte(2)) * 256 + s.byte(3))
+    } else { "" }
+    if container.size() > 0 { container }
+    else if mp3(s) { "audio/mpeg" }
+    else if plain(s, 0, n > 512) { "text/plain" }
+    else if s.has_at(34, "LP") { "application/vnd.ms-fontobject" }
+    else { "application/octet-stream" }
+  }
+}
+
+// Opt in only for trusted data. A signature is not a safety check.
+pub fn sniff_trusted(data: Bytes) -> Str ensures result.size() > 0 {
+  let kind = markup(prefix(data))
+  if kind.size() > 0 { kind } else { detect(data) }
+}
+
+fn prefix(data: Bytes) -> Str ensures result.size() <= 512 {
+  let n = data.byte_count()
+  data.copy_text(0, if n > 512 { 512 } else { n })
+}
+
+fn signature(s: Bytes) -> Str requires s.byte_count() > 0 {
+  let n = s.byte_count()
+  let a = s.byte_at(0)
+  let b = if n > 1 { s.byte_at(1) } else { -1 }
+  let c = if n > 2 { s.byte_at(2) } else { -1 }
+  let d = if n > 3 { s.byte_at(3) } else { -1 }
+  if a == 37 && n >= 5 && s.copy_text(0, 5) == "%PDF-" { "application/pdf" }
+  else if a == 254 && b == 255 || a == 255 && b == 254 || a == 239 && b == 187 && c == 191 { "text/plain" }
+  else if a == 137 && b == 80 && c == 78 && d == 71 && n >= 8 && s.byte_at(4) == 13 && s.byte_at(5) == 10 && s.byte_at(6) == 26 && s.byte_at(7) == 10 { "image/png" }
+  else if a == 255 && b == 216 && c == 255 { "image/jpeg" }
+  else if a == 71 && n >= 6 && s.copy_text(0, 4) == "GIF8" && (s.byte_at(4) == 55 || s.byte_at(4) == 57) && s.byte_at(5) == 97 { "image/gif" }
+  else if a == 82 && n >= 12 && s.copy_text(0, 4) == "RIFF" {
+    match s.copy_text(8, 12) { "WEBP" => "image/webp", "WAVE" => "audio/wav", "AVI " => "video/x-msvideo", _ => "" }
+  }
+  else if a == 66 && b == 77 { "image/bmp" }
+  else if a == 0 && b == 0 && (c == 1 || c == 2) && d == 0 { "image/x-icon" }
+  else if a == 79 && n >= 5 && s.copy_text(0, 4) == "OggS" && s.byte_at(4) == 0 { "audio/ogg" }
+  else if a == 77 && n >= 8 && s.copy_text(0, 4) == "MThd" && s.byte_at(4) == 0 && s.byte_at(5) == 0 && s.byte_at(6) == 0 && s.byte_at(7) == 6 { "audio/midi" }
+  else if a == 102 && n >= 4 && s.copy_text(0, 4) == "fLaC" { "audio/flac" }
+  else if a == 73 && b == 68 && c == 51 { "audio/mpeg" }
+  else if a == 80 && b == 75 && c == 3 && d == 4 { "application/zip" }
+  else if a == 26 && b == 69 && c == 223 && d == 163 && prefix(s).find_text("webm", 4) != None { "video/webm" }
+  else if a == 31 && b == 139 { "application/gzip" }
+  else if a == 40 && b == 181 && c == 47 && d == 253 { "application/zstd" }
+  else if a == 0 && b == 97 && c == 115 && d == 109 { "application/wasm" }
+  else if a == 119 && b == 79 && c == 70 && d == 70 { "font/woff" }
+  else if a == 119 && b == 79 && c == 70 && d == 50 { "font/woff2" }
+  else if a == 79 && b == 84 && c == 84 && d == 79 { "font/otf" }
+  else if a == 0 && b == 1 && c == 0 && d == 0 { "font/ttf" }
+  else { "" }
+}
+
+// Ignore the minor version at 12. AVIF takes precedence over compatible MP4 brands.
+fn brands(s: Str, size: Int) -> Str {
+  if size < 16 || size % 4 != 0 { "" } else {
+    let limit = if size < s.size() { size } else { s.size() }
+    for i in 2..limit / 4 with kind = "" {
+      let p = i * 4
+      if i == 3 || kind == "image/avif" { kind }
+      else if s.has_at(p, "avif") || s.has_at(p, "avis") { "image/avif" }
+      else if s.has_at(p, "mp4") || s.has_at(p, "isom") || s.has_at(p, "iso2") || s.has_at(p, "avc1") ||
+          s.has_at(p, "M4V ") || s.has_at(p, "M4A ") { "video/mp4" }
+      else { kind }
+    }
+  }
+}
+
+fn frame(s: Str, at: Int) -> Bool {
+  if at > s.size() - 4 || s.byte(at) != 255 { false } else {
+    let flags = s.byte(at + 1)
+    let rate = s.byte(at + 2)
+    flags >= 224 && bit_and(flags, 24) != 8 && bit_and(flags, 6) == 2 && rate >= 16 && rate < 240 &&
+      bit_and(rate, 12) != 12 && bit_and(s.byte(at + 3), 3) != 2
+  }
+}
+
+fn mp3(s: Str) -> Bool {
+  if !frame(s, 0) { false } else {
+    let version = bit_and(s.byte(1), 24)
+    let rate = s.byte(2)
+    let rates = if version == 24 { [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320] }
+      else { [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160] }
+    let hz = [44100,48000,32000][bit_and(rate, 12) / 4]
+    // MPEG-2 halves both the samples per frame and sample rate. MPEG-2.5
+    // halves the sample rate again. Bitrates above are in kilobits per second.
+    let next = (if version == 0 { 288000 } else { 144000 }) * rates[rate / 16] / hz + bit_and(rate, 2) / 2
+    next > s.size() - 4 || frame(s, next) && bit_and(s.byte(next + 1), 24) == version
+  }
+}
+
+// A cut through a valid character at the inspection limit is not malformed
+// text. Still reject overlong sequences, surrogates and values above U+10FFFF.
+fn plain(s: Str, start: Int, cut: Bool) -> Bool {
+  let i = s.scan_ascii("", start)
+  if i == s.size() { true } else {
+    let a = s.byte(i)
+    if a < 128 {
+      (a == 9 || a == 10 || a == 12 || a == 13 || a == 27) && plain(s, i + 1, cut)
+    } else if a < 194 || a > 244 { false } else {
+      let end = i + (if a < 224 { 2 } else if a < 240 { 3 } else { 4 })
+      let valid = for j in i + 1..end with ok = true {
+        if j >= s.size() { ok && cut } else {
+          let b = s.byte(j)
+          ok && b >= 128 && b <= 191 && (j != i + 1 ||
+            (a != 224 || b >= 160) && (a != 237 || b < 160) && (a != 240 || b >= 144) && (a != 244 || b < 144))
+        }
+      }
+      valid && (end >= s.size() || plain(s, end, cut))
+    }
+  }
+}
+
+fn markup(s: Str) -> Str {
+  let start = for i in 0..s.size() with at = 0 {
+    let c = s.byte(i)
+    if i == at && (c == 9 || c == 10 || c == 12 || c == 13 || c == 32) { i + 1 } else { at }
+  }
+  if s.starts_with("%!PS-Adobe-") { "application/postscript" }
+  else if s.has_at(start, "<?xml") { "text/xml" }
+  else if !s.has_at(start, "<") { "" } else {
+    for tag in ["<!doctype html","<html","<head","<script","<iframe","<h1","<div","<font","<table","<a","<style","<title","<b","<body","<br","<p","<!--","<svg"] with kind = "" {
+      let end = start + tag.size()
+      if end < s.size() && (s.byte(end) == 32 || s.byte(end) == 62) &&
+          (for j in 0..tag.size() with same = true { same && lower(s.byte(start + j)) == tag.byte(j) }) {
+        if tag == "<svg" { "image/svg+xml" } else { "text/html" }
+      } else { kind }
+    }
+  }
+}

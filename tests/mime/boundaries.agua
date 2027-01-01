@@ -1,0 +1,64 @@
+// Adapted from Blood v0.0.30 std/mime_tests.blood (LICENSE-Blood).
+fn raw(values: List<Int>) -> Bytes { for n in values with b = empty_bytes() { b.push_bytes(n, 1) } }
+fn pad(n: Int) -> Bytes { for i in 0..n with b = empty_bytes() { b.push_bytes(97, 1) } }
+
+test "the last inspected byte is 511, even inside UTF-8" {
+  assert mime::sniff(pad(512).push_bytes(0, 1)) == "text/plain"
+  assert mime::sniff(pad(511).push_bytes(0, 2)) == "application/octet-stream"
+  for i in 1..4 {
+    let split = pad(512 - i).push_text("😀tail")
+    assert mime::sniff(split) == "text/plain"
+    assert mime::sniff(split.copy_bytes(0, 512)) == "application/octet-stream"
+  }
+  for pair in [[237,160], [240,128], [244,144]] {
+    assert mime::sniff(pad(510).push_bytes(pair[0], 1).push_bytes(pair[1], 1).push_bytes(32896, 2)) == "application/octet-stream"
+  }
+  for i in 0..128 {
+    let text = i >= 32 && i <= 126 || [9,10,12,13,27].contains(i)
+    assert mime::sniff(raw([i])) == (if text { "text/plain" } else { "application/octet-stream" })
+  }
+  let webm = for i in 4..512 with b = raw([26,69,223,163]) { b.push_bytes(0, 1) }
+  assert mime::sniff(webm.push_text("webm")) == "application/octet-stream"
+  assert mime::sniff(webm.copy_bytes(0,508).push_text("webm")) == "video/webm"
+  assert mime::sniff(pad(34).set_bytes(0, 0, 1).push_text("LP")) == "application/vnd.ms-fontobject"
+}
+
+test "only trusted detection recognizes scriptable markup" {
+  for tag in ["<!DOCTYPE HTML","<HTML","<HEAD","<SCRIPT","<IFRAME","<H1","<DIV","<FONT","<TABLE","<A","<STYLE","<TITLE","<B","<BODY","<BR","<P","<!--"] {
+    let b = raw([32,9,10,13,12]).push_text(tag)
+    assert mime::sniff(b.push_text(">")) == "text/plain"
+    assert mime::sniff_trusted(b.push_text(">")) == "text/html"
+    assert mime::sniff_trusted(b.push_text(" attr>")) == "text/html"
+    assert mime::sniff_trusted(b.push_text("x>")) == "text/plain"
+    assert mime::sniff_trusted(b) == "text/plain"
+  }
+  assert mime::sniff_trusted(empty_bytes().push_text(" <SvG width='2'>")) == "image/svg+xml"
+  assert mime::sniff_trusted(empty_bytes().push_text("<?xml")) == "text/xml"
+  assert mime::sniff_trusted(empty_bytes().push_text("<?XML")) == "text/plain"
+  assert mime::sniff_trusted(empty_bytes().push_text("%!PS-Adobe-3.0")) == "application/postscript"
+  assert mime::sniff_trusted(empty_bytes().push_text(" %!PS-Adobe-3.0")) == "text/plain"
+}
+
+test "container boundaries and a second MPEG frame" {
+  let box = raw([0,0,0,24]).push_text("ftypisom0000avifmp41")
+  assert mime::sniff(box) == "image/avif"
+  assert mime::sniff(box.set_bytes(3,16,1)) == "video/mp4"
+  assert mime::sniff(box.set_bytes(3,17,1)) == "application/octet-stream"
+  assert mime::sniff(box.set_bytes(0,-1,4)) == "application/octet-stream"
+  for brand in ["mp41","mp42","isom","iso2","avc1","M4V ","M4A "] {
+    assert mime::sniff(raw([0,0,0,16]).push_text("ftyp" ++ brand ++ "avif")) == "video/mp4"
+  }
+  let header = raw([255,251,144,0])
+  let first = for i in 4..417 with b = header { b.push_bytes(0, 1) }
+  assert mime::sniff(first.push_bytes(header.number_at(0, 4), 4)) == "audio/mpeg"
+  assert mime::sniff(first.push_bytes(0, 4)) == "application/octet-stream"
+}
+
+test "bytes past the window never influence a classification" (tail: Int) {
+  let a = pad(512).push_bytes(tail, 8)
+  assert mime::sniff(a) == "text/plain" && mime::sniff_trusted(a) == "text/plain"
+}
+
+test "an optional dot does not change a bare key" (key: Str) {
+  if !key.starts_with(".") { assert mime::from_extension(key) == mime::from_extension("." ++ key) }
+}

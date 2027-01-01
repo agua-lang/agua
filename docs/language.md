@@ -485,6 +485,32 @@ All return `Int` except `u64_le` and `u64_be`, which return `io::U64` with nonne
 at the end. `BadOffset(at)` and `BadLength(width)` report invalid arguments. `ShortField(at, width, available)`
 means the offset was valid but there were too few bytes. `BadBool(at, byte)` reports an invalid boolean.
 
+## Media types from names and bytes
+
+The [mime gota](../packages/mime) returns a bare media type without a charset. In a folder next to
+`packages`, put `mime ../packages/mime` in `gotas.txt` and run `agua lock` with the folder name.
+No lookup reads a file or uses the host's media type database.
+
+```agua
+let by_name = mime::from_path("icons/logo.PNG") // Some("image/png")
+let by_ext = mime::from_extension(".js") // Some("text/javascript")
+let data = empty_bytes().push_text("<svg>")
+let guess = mime::sniff(data) // "text/plain"
+let trusted = mime::sniff_trusted(data) // "image/svg+xml"
+```
+
+`from_extension` ignores ASCII case and accepts one optional leading dot. `from_path` uses
+`paths::Windows` on every host, so it understands both slash styles, drive letters and network shares.
+Pass a file path, not a URL. Only the final extension counts: `archive.tar.gz` gives `application/gzip`.
+A directory ending in a separator, `.html` on its own and unknown extensions give `None`.
+
+`sniff` checks at most the first 512 bytes for image, audio, video, archive, font, PDF and WebAssembly
+signatures. It falls back to `text/plain` for empty or text-like data and `application/octet-stream`
+for other binary data. Only `sniff_trusted` recognizes HTML, XML, SVG and PostScript from bytes.
+Filename lookup can return those types regardless of the contents. Neither a filename nor a signature
+validates an upload. For untrusted downloads, use `Content-Disposition: attachment`,
+`Content-Type: application/octet-stream` and `X-Content-Type-Options: nosniff`.
+
 ## HTTP and HTTPS URLs
 
 The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,

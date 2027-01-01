@@ -1,0 +1,246 @@
+// Adapted from Blood v0.0.30 std/mime_tests.blood (LICENSE-Blood).
+test "registered extensions with and without a dot" {
+  for row in [
+    "7z application/x-7z-compressed",
+    "aac audio/aac",
+    "apng image/apng",
+    "atom application/atom+xml",
+    "avi video/x-msvideo",
+    "avif image/avif",
+    "bin application/octet-stream",
+    "blood text/plain",
+    "bmp image/bmp",
+    "bz2 application/x-bzip2",
+    "cbor application/cbor",
+    "cjs text/javascript",
+    "css text/css",
+    "csv text/csv",
+    "cur image/x-icon",
+    "eot application/vnd.ms-fontobject",
+    "flac audio/flac",
+    "geojson application/geo+json",
+    "gif image/gif",
+    "glb model/gltf-binary",
+    "gltf model/gltf+json",
+    "gz application/gzip",
+    "heic image/heic",
+    "heif image/heif",
+    "htm text/html",
+    "html text/html",
+    "ico image/x-icon",
+    "ics text/calendar",
+    "jar application/java-archive",
+    "jpeg image/jpeg",
+    "jpg image/jpeg",
+    "js text/javascript",
+    "json application/json",
+    "jsonld application/ld+json",
+    "jxl image/jxl",
+    "m4a audio/mp4",
+    "m4v video/mp4",
+    "map application/json",
+    "markdown text/markdown",
+    "md text/markdown",
+    "mid audio/midi",
+    "midi audio/midi",
+    "mjs text/javascript",
+    "mkv video/x-matroska",
+    "mov video/quicktime",
+    "mp3 audio/mpeg",
+    "mp4 video/mp4",
+    "mpeg video/mpeg",
+    "mpg video/mpeg",
+    "ndjson application/x-ndjson",
+    "oga audio/ogg",
+    "ogg audio/ogg",
+    "ogv video/ogg",
+    "opus audio/ogg",
+    "otf font/otf",
+    "pdf application/pdf",
+    "png image/png",
+    "ppm image/x-portable-pixmap",
+    "ps application/postscript",
+    "qoi image/qoi",
+    "rar application/vnd.rar",
+    "rss application/rss+xml",
+    "rtf application/rtf",
+    "sh application/x-sh",
+    "sql application/sql",
+    "sqlite application/vnd.sqlite3",
+    "svg image/svg+xml",
+    "tar application/x-tar",
+    "tga image/x-tga",
+    "tif image/tiff",
+    "tiff image/tiff",
+    "toml application/toml",
+    "tsv text/tab-separated-values",
+    "ttf font/ttf",
+    "txt text/plain",
+    "vcf text/vcard",
+    "vtt text/vtt",
+    "wasm application/wasm",
+    "wav audio/wav",
+    "weba audio/webm",
+    "webm video/webm",
+    "webmanifest application/manifest+json",
+    "webp image/webp",
+    "woff font/woff",
+    "woff2 font/woff2",
+    "xhtml application/xhtml+xml",
+    "xml application/xml",
+    "xz application/x-xz",
+    "yaml application/yaml",
+    "yml application/yaml",
+    "zip application/zip",
+    "zst application/zstd",
+    "agua text/plain",
+  ] {
+    let pair = row.split(" ")
+    assert mime::from_extension(pair[0]) == Some(pair[1])
+    assert mime::from_extension("." ++ pair[0]) == Some(pair[1])
+    assert mime::from_path("a." ++ pair[0]) == Some(pair[1])
+  }
+}
+
+test "extension and path boundaries" {
+  assert mime::from_extension("Html") == Some("text/html")
+  assert mime::from_extension(".HtM") == Some("text/html")
+  assert mime::from_extension("Json") == Some("application/json")
+  assert mime::from_extension("PNG") == Some("image/png")
+  assert mime::from_extension("SVG") == Some("image/svg+xml")
+  assert mime::from_extension("WOFF2") == Some("font/woff2")
+  assert mime::from_extension("WebManifest") == Some("application/manifest+json")
+  assert mime::from_extension(".TAR") == Some("application/x-tar")
+  assert mime::from_extension("7Z") == Some("application/x-7z-compressed")
+  assert mime::from_extension("BLOOD") == Some("text/plain")
+  assert mime::from_extension("pñg") == None
+  assert mime::from_extension("mKv") == None
+  assert mime::from_extension("gİf") == None
+  assert mime::from_extension("gıf") == None
+  assert mime::from_extension("ht㎖") == None
+  assert mime::from_extension("html") == Some("text/html")
+  assert mime::from_extension("css") == Some("text/css")
+  assert mime::from_extension("js") == Some("text/javascript")
+  assert mime::from_extension("mjs") == Some("text/javascript")
+  assert mime::from_extension("txt") == Some("text/plain")
+  assert mime::from_extension("") == None
+  assert mime::from_extension(".") == None
+  assert mime::from_extension("..") == None
+  assert mime::from_extension("..html") == None
+  assert mime::from_extension("...html") == None
+  assert mime::from_extension("html.") == None
+  assert mime::from_extension("a.b") == None
+  assert mime::from_extension("tar.gz") == None
+  assert mime::from_extension(" html") == None
+  assert mime::from_extension("html ") == None
+  assert mime::from_extension(". html") == None
+  assert mime::from_extension("/html") == None
+  assert mime::from_extension("xyz123") == None
+  assert mime::from_extension("br") == None
+  assert mime::from_extension("ts") == None
+  assert mime::from_extension("1234567890123456") == None
+  assert mime::from_extension(".1234567890123456") == None
+  assert mime::from_extension("abcdefghijklmnopq") == None
+  assert mime::from_extension(".abcdefghijklmnopq") == None
+  assert mime::from_path("index.html") == Some("text/html")
+  assert mime::from_path("/a/b/c.tar.gz") == Some("application/gzip")
+  assert mime::from_path("dir.html/noext") == None
+  assert mime::from_path("dir.html/sub.css/") == None
+  assert mime::from_path(".gitignore") == None
+  assert mime::from_path(".html") == None
+  assert mime::from_path("/a/.env") == None
+  assert mime::from_path("/a/.html") == None
+  assert mime::from_path("dir/.config.json") == Some("application/json")
+  assert mime::from_path("foo.html/") == None
+  assert mime::from_path("foo.html//") == None
+  assert mime::from_path("foo.html\\") == None
+  assert mime::from_path("dir.html\\foo") == None
+  assert mime::from_path("dir\\.html") == None
+  assert mime::from_path("C:\\dir\\photo.JPG") == Some("image/jpeg")
+  assert mime::from_path("C:\\dir\\.config.json") == Some("application/json")
+  assert mime::from_path("C:\\dir\\.html") == None
+  assert mime::from_path("C:photo.png") == Some("image/png")
+  assert mime::from_path("C:.html") == None
+  assert mime::from_path("\\\\server\\share\\index.html") == Some("text/html")
+  assert mime::from_path("\\\\server\\share.html") == None
+  assert mime::from_path("\\\\?\\C:\\dir\\photo.png") == Some("image/png")
+  assert mime::from_path("\\\\?\\C:\\dir.html\\foo") == None
+  assert mime::from_path("file..txt") == Some("text/plain")
+  assert mime::from_path("..html") == Some("text/html")
+  assert mime::from_path("file.") == None
+  assert mime::from_path(".") == None
+  assert mime::from_path("..") == None
+  assert mime::from_path("a/..") == None
+  assert mime::from_path("/") == None
+  assert mime::from_path("\\") == None
+  assert mime::from_path("") == None
+  assert mime::from_path("/very/long/directory/path/with/segments/index.html") == Some("text/html")
+  assert mime::from_path("/very/long/directory.html/path/with/segments/noext") == None
+  assert mime::from_path("aaaaaaaaaaaaaaaaaaaaaaaaaa/.html") == None
+  assert mime::from_path("aaaaaaaaaaaaaaaaaaaaaaaaaaaa/..") == None
+  assert mime::from_path("a\\b/c.jpg") == Some("image/jpeg")
+  assert mime::from_path("a/b\\c.html/") == None
+  assert mime::from_path("a/b/.hidden.TXT") == Some("text/plain")
+  assert mime::from_path("\\\\?\\C:\\dir.html/foo") == None
+  assert mime::from_path("/café/index.html") == Some("text/html")
+  assert mime::from_path("/dir/file.pñg") == None
+}
+
+test "signature, control and invalid UTF-8 vectors" {
+  assert mime::sniff(raw([137, 80, 78, 71, 13, 10, 26, 10, 0, 0])) == "image/png"
+  assert mime::sniff(raw([255, 216, 255, 224])) == "image/jpeg"
+  assert mime::sniff(raw([71, 73, 70, 56, 55, 97, 1, 0])) == "image/gif"
+  assert mime::sniff(raw([71, 73, 70, 56, 57, 97, 1, 0])) == "image/gif"
+  assert mime::sniff(raw([82, 73, 70, 70, 16, 0, 0, 0, 87, 69, 66, 80])) == "image/webp"
+  assert mime::sniff(raw([82, 73, 70, 70, 16, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32])) == "image/webp"
+  assert mime::sniff(raw([66, 77, 54, 0])) == "image/bmp"
+  assert mime::sniff(raw([0, 0, 1, 0])) == "image/x-icon"
+  assert mime::sniff(raw([0, 0, 2, 0])) == "image/x-icon"
+  assert mime::sniff(raw([79, 103, 103, 83, 0, 2])) == "audio/ogg"
+  assert mime::sniff(raw([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32])) == "audio/wav"
+  assert mime::sniff(raw([82, 73, 70, 70, 36, 0, 0, 0, 65, 86, 73, 32, 76, 73, 83, 84])) == "video/x-msvideo"
+  assert mime::sniff(raw([77, 84, 104, 100, 0, 0, 0, 6, 0, 1])) == "audio/midi"
+  assert mime::sniff(raw([102, 76, 97, 67, 0, 0, 0, 34])) == "audio/flac"
+  assert mime::sniff(raw([73, 68, 51, 3, 0])) == "audio/mpeg"
+  assert mime::sniff(raw([26, 69, 223, 163, 159, 66, 130, 132, 119, 101, 98, 109])) == "video/webm"
+  assert mime::sniff(raw([26, 69, 223, 163, 159, 66, 130, 136, 109, 97, 116, 114, 111, 115, 107, 97])) == "application/octet-stream"
+  assert mime::sniff(raw([37, 80, 68, 70, 45, 49, 46, 55, 10])) == "application/pdf"
+  assert mime::sniff(raw([80, 75, 3, 4, 20, 0])) == "application/zip"
+  assert mime::sniff(raw([31, 139])) == "application/gzip"
+  assert mime::sniff(raw([31, 139, 8, 0])) == "application/gzip"
+  assert mime::sniff(raw([40, 181, 47, 253, 0])) == "application/zstd"
+  assert mime::sniff(raw([0, 97, 115, 109, 1, 0, 0, 0])) == "application/wasm"
+  assert mime::sniff(raw([119, 79, 70, 70, 0, 1])) == "font/woff"
+  assert mime::sniff(raw([119, 79, 70, 50, 0, 1])) == "font/woff2"
+  assert mime::sniff(raw([79, 84, 84, 79, 0, 12])) == "font/otf"
+  assert mime::sniff(raw([0, 1, 0, 0, 0])) == "font/ttf"
+  assert mime::sniff(raw([48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 49, 50, 51, 76, 80, 32, 104, 101, 108, 108, 111])) == "text/plain"
+  assert mime::sniff(raw([255, 251, 144, 0])) == "audio/mpeg"
+  assert mime::sniff(raw([255, 243, 144, 0])) == "audio/mpeg"
+  assert mime::sniff(raw([255, 227, 144, 0])) == "audio/mpeg"
+  assert mime::sniff(raw([255, 255, 255, 255])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 251, 0, 0])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 251, 240, 0])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 251, 156, 0])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 235, 144, 0])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 253, 144, 0])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 251, 144, 2])) == "application/octet-stream"
+  assert mime::sniff(raw([255, 251, 144, 1])) == "audio/mpeg"
+  assert mime::sniff(raw([255, 251, 144, 3])) == "audio/mpeg"
+  assert mime::sniff(raw([254, 255, 0, 104, 0, 105])) == "text/plain"
+  assert mime::sniff(raw([255, 254, 104, 0, 105, 0])) == "text/plain"
+  assert mime::sniff(raw([239, 187, 191, 104, 101, 108, 108, 111])) == "text/plain"
+  assert mime::sniff(raw([60, 33, 68, 79, 67, 84, 89, 80, 69, 32, 104, 116, 109, 108, 62, 60, 104, 116, 109, 108, 62])) == "text/plain"
+  assert mime::sniff(raw([32, 32, 60, 115, 99, 114, 105, 112, 116, 62, 97, 108, 101, 114, 116, 40, 49, 41, 60, 47, 115, 99, 114, 105, 112, 116, 62])) == "text/plain"
+  assert mime::sniff(raw([60, 115, 118, 103, 32, 120, 109, 108, 110, 115, 61, 39, 120, 39, 62])) == "text/plain"
+  assert mime::sniff(raw([60, 63, 120, 109, 108, 32, 118, 101, 114, 115, 105, 111, 110, 61, 39, 49, 46, 48, 39, 63, 62])) == "text/plain"
+  assert mime::sniff(raw([37, 33, 80, 83, 45, 65, 100, 111, 98, 101, 45, 51, 46, 48, 10])) == "text/plain"
+  assert mime::sniff(raw([37, 80, 68, 70, 45, 50, 46, 48])) == "application/pdf"
+  assert mime::sniff(raw([])) == "text/plain"
+  assert mime::sniff(raw([128])) == "application/octet-stream"
+  assert mime::sniff(raw([192, 175])) == "application/octet-stream"
+  assert mime::sniff(raw([194])) == "application/octet-stream"
+  assert mime::sniff(raw([224, 128, 175])) == "application/octet-stream"
+  assert mime::sniff(raw([237, 160, 128])) == "application/octet-stream"
+  assert mime::sniff(raw([255])) == "application/octet-stream"
+}

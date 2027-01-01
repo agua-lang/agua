@@ -1,0 +1,27 @@
+fn lower(c: Int) -> Int requires c >= 0 && c <= 255 ensures result >= 0 && result <= 255 {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+// The longest registered key is webmanifest. Reject longer inputs before copying.
+fn extension_key(s: Str, start: Int) -> Option<Str> requires start >= 0 && start <= s.size() {
+  let n = s.size() - start
+  if n < 2 || n > 11 { None } else {
+    let fold = for i in start..s.size() with found = start != 0 { found || s.byte(i) >= 65 && s.byte(i) <= 90 }
+    if !fold { registered(s) } else {
+      let folded = for i in start..s.size() with b = empty_bytes() { b.push_bytes(lower(s.byte(i)), 1) }
+      registered(folded.copy_text(0, folded.byte_count()))
+    }
+  }
+}
+
+pub fn from_extension(ext: Str) -> Option<Str> ensures result == None || ext.size() >= 2 && ext.size() <= 12 {
+  if ext.size() < 2 || ext.size() > 12 { None } else { extension_key(ext, if ext.byte(0) == 46 { 1 } else { 0 }) }
+}
+
+// Use the same path rules on every host. Unlike paths::extension, a directory
+// ending in a separator is never a candidate for serving a file.
+pub fn from_path(path: Str) -> Option<Str> ensures path.size() >= 4 || result == None {
+  if path.size() < 4 || path.ends_with("/") || path.ends_with("\\") { None } else {
+    match paths::extension(paths::Windows, path) { Some(ext) => extension_key(ext, 0), None => None }
+  }
+}
