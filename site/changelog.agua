@@ -227,15 +227,15 @@ fn changelog(number: Int) -> Page requires number >= 1 {
   let older = if number < page_count() { "<a rel=\"next\" href=\"${page_link(number + 1)}\">Older updates</a>" } else { "" }
   let around = if page_count() == 1 { "" } else { "<nav class=\"pages\" aria-label=\"Pages\">${newer}<span>Page ${number} of ${page_count()}</span>${older}</nav>" }
   let about = "What is new in Agua, the programming language for coding agents."
-  let title = if number == 1 { "Changelog" } else { "Changelog, page ${number}" }
-  Page { title, about, head: preview("website", "Changelog", about, page_link(number), "changelog"), body: "${tiled_title("Changelog")}<div class=\"deck\"><ol class=\"updates\">\n${rows}</ol>\n${around}</div>" }
+  let card = contents_card(number)
+  Page { title: card.title, about, head: preview(card, about), body: "${tiled_title("Changelog")}<div class=\"deck\"><ol class=\"updates\">\n${rows}</ol>\n${around}</div>" }
 }
 
 fn page_link(number: Int) -> Str { if number == 1 { "/changelog" } else { "/changelog?page=${number}" } }
 
 fn update_page(u: Update) -> Page {
   let article = "<article class=\"deck update\">${dated(u)}<div>${u.body}<p><a href=\"/changelog\">All updates</a></p></div></article>"
-  Page { title: u.title, about: u.summary, head: preview("article", u.title, u.summary, "/changelog/${u.slug}", u.slug), body: "${tiled_title(u.title)}${article}" }
+  Page { title: u.title, about: u.summary, head: preview(update_card(u), u.summary), body: "${tiled_title(u.title)}${article}" }
 }
 
 fn dated(u: Update) -> Str {
@@ -243,18 +243,6 @@ fn dated(u: Update) -> Str {
 }
 
 fn tiled_title(title: Str) -> Str { "<div class=\"tiled title\"><div class=\"deck\"><h1>${escaped(title)}</h1></div></div>\n" }
-
-// What other sites show next to a link to this page. The registry draws the picture, in registry/card.agua. Its address
-// changes with the title, since others keep the picture they saw first.
-fn preview(kind: Str, title: Str, about: Str, path: Str, picture: Str) -> Str {
-  let image = "https://agua-lang.org/gotas/image/changelog/${picture}.png?${empty_bytes().push_text(title).digest(1)}"
-  let all = [
-    ["og:title", title], ["og:description", about], ["og:type", kind], ["og:site_name", "Agua"], ["og:url", "https://agua-lang.org${path}"],
-    ["og:image", image], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", title],
-  ]
-  let head = for one in all with head = "" { "${head}<meta property=\"${one[0]}\" content=\"${escaped(one[1])}\">\n" }
-  "${head}<meta name=\"twitter:card\" content=\"summary_large_image\">\n"
-}
 
 test "updates can be listed, linked and shared" {
   let all = updates()

@@ -27,7 +27,10 @@ fn glyph(all: Map<Str, Str>, name: Str) -> Glyph {
   Glyph { width: parts[0].parse_int().or(0), outlines }
 }
 
-fn write_width(all: Map<Str, Str>, text: Str) -> Int { for c in text.chars() with sum = 0 { sum + glyph(all, c).width } }
+// Tight tracking for the large type. Measuring a line needs only the advance, not the outlines.
+fn write_width(all: Map<Str, Str>, text: Str) -> Int {
+  for c in text.chars() with sum = 0 { sum + all.lookup(c).or("500 ").split(" ")[0].parse_int().or(0) - 36 }
+}
 
 // The text at that size in pixels, but smaller if it would be wider than `room`.
 fn written(all: Map<Str, Str>, text: Str, x: Int, y: Int, size: Int, room: Int, color: Int) -> Shape {
@@ -36,7 +39,7 @@ fn written(all: Map<Str, Str>, text: Str, x: Int, y: Int, size: Int, room: Int, 
   let end = for c in text.chars() with s = (Pen { edges: [], x: x * 256 }) {
     let g = glyph(all, c)
     let edges = for outline in g.outlines with edges = s.edges { with_outline(edges, for p in outline with ps = [] { ps.push(Point { x: s.x + p.x * right * 256 / 1000, y: y * 256 + p.y * right * 256 / 1000 }) }) }
-    Pen { edges, x: s.x + g.width * right * 256 / 1000 }
+    Pen { edges, x: s.x + (g.width - 36) * right * 256 / 1000 }
   }
   shape(end.edges, color)
 }
@@ -124,20 +127,21 @@ fn mix(a: Int, b: Int, part: Int, whole: Int) -> Int
 
 // ---- The picture ----
 
-// A picture that begins with the pool of the site: tiles of 8 pixels, the lightest first, with the word in the dark ones.
-fn tiles() -> png::Image {
-  let light = [9428962, 8639452, 10216166, 7982039]
-  let dark = [1325240, 928670, 1259445, 664202]
-  let word = site::mosaic().split("\n")
-  let joint = 14677235
-  for y in 0..32 with image = png::start(1200, 630) {
-    let line = for x in 0..150 with line = empty_bytes() {
-      let inside = y >= 2 && y < 30 && x >= 9 && x < 97 && word[y - 2].slice(x - 9, x - 8) == "#"
-      let look = (x * x * 31 + y * y * 17 + x * y * 7 + x * 13) % 101 % 4
-      line.push_all(repeated(joint, 1)).push_all(repeated(if inside { dark[look] } else { light[look] }, 7))
-    }
-    let first = png::row(png::plain_row(image, joint / 65536, joint / 256 % 256, joint % 256), line)
-    for _ in 0..6 with image = first { png::same_row(image) }
+// The first row of water in each column of 20-pixel tiles. The top two rows catch the light.
+fn wave_row(y: Int) -> Bytes requires y >= 22 && y <= 31 ensures result.byte_count() == 3600 {
+  let surface = [
+    26,26,26,26,26,26,27,27,27,27,27,27,26,26,26,26,26,26,26,25,
+    25,25,25,24,24,24,24,24,23,23,23,23,23,23,23,22,22,22,22,22,
+    23,23,23,23,23,23,23,24,24,24,24,24,25,25,25,25,26,26,26,26,
+  ]
+  let light = [12383731, 10021357, 13761279, 10546672]
+  let middle = [5621214, 4569819, 7854052, 4833502]
+  let deep = [2260703, 2460639, 1668828, 1471185]
+  for x in 0..60 with line = empty_bytes() {
+    let depth = y - surface[x]
+    let look = (x * x * 31 + y * y * 17 + x * y * 7 + x * 13) % 101 % 4
+    let color = if depth < 0 { 1060789 } else if depth < 2 { light[look] } else if depth < 5 { middle[look] } else { deep[look] }
+    line.push_all(repeated(color, 19)).push_all(repeated(1060789, 1))
   }
 }
 
@@ -148,23 +152,24 @@ fn repeated(color: Int, count: Int) -> Bytes requires count >= 0 {
 
 fn card(org: Str, name: Str, version: Str) -> Bytes {
   let all = glyphs()
-  drawn([
-    written(all, "${org}/", 72, 344, 52, 1056, 4675728),
-    written(all, name, 72, 474, 150, 1056, 860003),
-    written(all, version, 72, 574, 52, 1056, 1325240),
+  drawn(all, version, [
+    written(all, "${org}/", 72, 244, 60, 1056, 10021357),
+    written(all, name, 72, 381, 138, 1056, 16777215),
   ])
 }
 
-// The title as large as it fits, in up to three lines, with `below` under it.
-fn titled_card(title: Str, below: Str) -> Bytes {
+// Prefer two balanced lines. Narrow the column until another word would spill onto a new line.
+fn titled_card(title: Str, label: Str) -> Bytes {
   let all = glyphs()
-  let size = if wrapped(all, title, 130).len() == 1 { 130 } else if wrapped(all, title, 96).len() == 2 { 96 } else { 72 }
-  let lines = wrapped(all, title, size)
-  let line = size * 21 / 20
-  // In the middle between the tiles and `below`.
-  let first = 393 - lines.len() * line / 2 + size * 4 / 5
-  drawn(for i in 0..lines.len() with shapes = [written(all, below, 72, 574, 44, 1056, 1325240)] {
-    shapes.push(written(all, lines[i], 72, first + i * line, size, 1056, 860003))
+  let size = if write_width(all, title) * 130 <= 1056000 { 130 } else if wrapped(all, title, 110).len() <= 2 { 110 } else if wrapped(all, title, 86).len() <= 2 { 86 } else { 76 }
+  let count = wrapped(all, title, size).len()
+  let fit = for step in [32, 16, 8, 4, 2, 1] with fit = size {
+    if wrapped(all, title, fit + step).len() == count { fit + step } else { fit }
+  }
+  let lines = wrapped(all, title, fit)
+  let first = 295 - lines.len() * size / 2 + size * 4 / 5
+  drawn(all, label, for i in 0..lines.len() with shapes = [] {
+    shapes.push(written(all, lines[i], 72, first + i * size, size, 1056, 16777215))
   })
 }
 
@@ -175,42 +180,35 @@ fn wrapped(all: Map<Str, Str>, text: Str, size: Int) -> List<Str> {
   }
 }
 
-// The shapes on white, under the tiles.
-fn drawn(shapes: List<Shape>) -> Bytes {
-  let image = for y in 256..630 with image = tiles() {
+// The site's mosaic at two pixels per tile, opposite the release number.
+fn drawn(all: Map<Str, Str>, label: Str, title: List<Shape>) -> Bytes {
+  let word = site::mosaic().split("\n")
+  let width = (write_width(all, label) * 40 + 999) / 1000
+  let shapes = title.push(written(all, label, 1128 - width, 103, 40, width, 16768087))
+  let image = for y in 0..440 with image = png::start(1200, 630) {
     let here = for s in shapes with here = [] { if s.top < y * 256 + 256 && s.bottom > y * 256 { here.push(s) } else { here } }
-    if here == [] { png::plain_row(image, 255, 255, 255) } else {
-      png::row(image, for s in here with pixels = repeated(16777215, 1200) { blended(pixels, s, covered(s, y, 1200), 1200) })
+    let logo = y >= 63 && y < 119
+    if here == [] && !logo { png::plain_row(image, 16, 47, 181) } else {
+      let row = if !logo { repeated(1060789, 1200) } else {
+        let mark = for c in word[(y - 63) / 2].chars() with row = repeated(1060789, 72) { row.push_all(repeated(if c == "#" { 16777215 } else { 1060789 }, 2)) }
+        mark.push_all(repeated(1060789, 952))
+      }
+      png::row(image, for s in here with pixels = row { blended(pixels, s, covered(s, y, 1200), 1200) })
     }
   }
-  png::finish(image)
-}
-
-fn image(w: Which, file: Str) -> Response needs worker::Database fails Refusal {
-  let version = if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }
-  let release = release_called(gota_called(w)?, version)?
-  if release.state == "offered" { fail Refused(404, "There is no picture at this address.") }
-  picture(card(w.org, w.name, version))
-}
-
-// For the changelog of the site, which cannot draw one itself. site/changelog.agua links to it.
-fn changelog_image(file: Str) -> Option<Response> {
-  if file == "changelog.png" { Some(picture(titled_card("Changelog", "What is new in Agua"))) } else {
-    match site::update_called(if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }) {
-      Some(u) => Some(picture(titled_card(u.title, "Agua ${u.version}")))
-      None => None
-    }
+  let wave = for y in 22..32 with next = image {
+    // The last tile ends halfway down at 630 pixels.
+    let height = if y == 31 { 10 } else { 19 }
+    let rows = for _ in 1..height with rows = png::row(next, wave_row(y)) { png::same_row(rows) }
+    if y == 31 { rows } else { png::plain_row(rows, 16, 47, 181) }
   }
+  png::finish(wave)
 }
 
-fn picture(data: Bytes) -> Response {
-  Response { status: 200, body: data.copy_text(0, data.byte_count()), headers: [Header { name: "content-type", value: "image/png" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }] }
-}
-
-test "titles of updates can be drawn" {
+test "titles and captions fit the pictures" {
   let all = glyphs()
-  for u in site::updates() {
-    for c in u.title.chars() { assert all.has(c) }
-    assert wrapped(all, u.title, 72).len() <= 3
+  for u in site::cards() {
+    for c in (u.title ++ u.label).chars() { assert all.has(c) }
+    assert wrapped(all, u.title, 76).len() <= 3
   }
 }

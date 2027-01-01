@@ -48,7 +48,7 @@ pub fn mosaic() -> Str { embed "mosaic.txt" }
 
 fn page(path: Str, query: Str) -> Option<Page> {
   if path == "/" {
-    Some(Page { title: "Agua", about: about(), head: "", body: (embed "home.html").split("{mosaic}").join(mosaic()).split("{version}").join("${version()}") })
+    Some(Page { title: "Agua", about: about(), head: preview(front(), about()), body: (embed "home.html").split("{mosaic}").join(mosaic()).split("{version}").join("${version()}") })
   } else if path == "/changelog" {
     let number = page_asked(query)
     if number == 0 { None } else { Some(changelog(number)) }

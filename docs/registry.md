@@ -117,6 +117,7 @@ names. `agua lock` hashes exactly these bytes.
 | `/gotas/versions/ORGANIZATION/NAME` | One line for each version, the newest first: version, `sha256-` and hash, `public`, `withdrawn` or `blocked`, the time it became public, and why it no longer is |
 | `/gotas/files/ORGANIZATION/NAME/VERSION` | The package. Offered and blocked ones are not there |
 | `/gotas/image/ORGANIZATION/NAME/VERSION.png` | The picture that other sites show next to a link to the gota |
+| `/gotas/image/org/ORGANIZATION.png` | The picture for an organization |
 | `/gotas/image/changelog/SLUG.png` | The same for an update in the [changelog](../site/changelog.agua) of the site |
 | `/gotas/log?after=NUMBER` | Up to 1000 entries: number, hash and entry |
 
@@ -145,7 +146,10 @@ npx wrangler dev
 The site is a gota of the registry that may use no services, so nothing in it can reach accounts or releases. After a change to
 it, run `agua lock registry`.
 
-`sh tools/highlight.sh` uses `build/agua` and `jq` to add the browser lexer as a static Wasm asset. The site serves the loader.
+`sh tools/highlight.sh` uses `build/agua` and `jq` to build the Wasm lexer and the 1200×630 PNGs for shared links.
+Add each new public page to `cards` in `site/preview.agua` and use its card in the page head. Cloudflare serves the files
+before the Worker runs. Organizations and packages come from the database, so the Worker draws those on request.
+
 In changelog entries, wrap escaped Agua source in `<code class="language-agua">` inside a `<pre class="panel" tabindex="0">`
 or inline. The text stays readable without JavaScript. Leave shell commands and output unmarked.
 

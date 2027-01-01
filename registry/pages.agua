@@ -38,7 +38,8 @@ fn home(s: Option<Session>, q: Str) -> Response needs worker::Database fails Ref
   let help = "<p class=\"soft\"><a href=\"https://github.com/agua-lang/agua/blob/main/docs/registry.md\">How to publish one</a></p>"
   let intro = "<div class=\"lead\"><h1>Gotas</h1>\n<div><p>Packages of Agua. A pipeline can only offer a release, and a person makes it public with a passkey.</p>\n${search}\n${help}</div></div>"
   let title = if q == "" { "Latest releases" } else { "Found by name" }
-  page(200, "Gotas", s, "${intro}\n<h2>${title}</h2>\n${if found == [] { none } else { "<table class=\"rows gotas\">${drops}</table>" }}")
+  let head = site::preview(site::gotas_card(), "Find packages for Agua and browse the latest releases.")
+  page_with(200, "Gotas", head, s, "${intro}\n<h2>${title}</h2>\n${if found == [] { none } else { "<table class=\"rows gotas\">${drops}</table>" }}")
 }
 
 fn drop(org: Str, name: Str, version: Str, changed: Int) -> Str requires changed >= 0 && changed < 200000000000 {
@@ -46,13 +47,14 @@ fn drop(org: Str, name: Str, version: Str, changed: Int) -> Str requires changed
   "<tr><th scope=\"row\"><a href=\"${link}\"><span>${escaped(org)}/</span>${escaped(name)}</a></th><td>${escaped(version)}</td><td>${day(changed)}</td></tr>\n"
 }
 
-fn org_page(s: Option<Session>, org: Str) -> Response needs worker::Database fails Refusal {
+fn org_page(s: Option<Session>, org: Str) -> Response needs worker::Database, Process fails Refusal {
   let known = rows("SELECT id FROM organizations WHERE name = ?", [worker::Text(org)])?
   if known == [] { fail Refused(404, "There is no organization called ${org}.") }
   let sql = "SELECT g.name, (SELECT version FROM releases r WHERE r.gota = g.id AND r.state = 'public' ORDER BY r.changed DESC, r.rowid DESC LIMIT 1) AS version, (SELECT MAX(changed) FROM releases r WHERE r.gota = g.id AND r.state = 'public') FROM gotas g WHERE g.organization = ? AND version IS NOT NULL ORDER BY g.name"
   let drops = for r in rows(sql, [known[0][0]])? with drops = "" { drops ++ drop(org, as_text(r[0]), as_text(r[1]), as_int(r[2])) }
   let shown = "<h1>${escaped(org)}</h1>\n${if drops == "" { "<p class=\"none\">Nothing published yet.</p>" } else { "<table class=\"rows gotas\">${drops}</table>" }}"
-  page(200, org, s, if is_member(s, org)? { "${shown}\n${for_members(as_int(known[0][0]), org)?}" } else { shown })
+  let head = site::tags("website", org, "Agua packages published by ${org}.", "${origin()}/@${org}", "${address()}/image/org/${org}.png", org)
+  page_with(200, org, head, s, if is_member(s, org)? { "${shown}\n${for_members(as_int(known[0][0]), org)?}" } else { shown })
 }
 
 // What the members of an organization can do with it.
@@ -92,14 +94,8 @@ fn commit_link(g: Gota, r: Release) -> Str {
 
 // What other sites show next to a link to this page.
 fn preview(w: Which, version: Str) -> Str needs Process {
-  let title = escaped("${full(w)} ${version}")
-  let image = escaped("${address()}/image/${full(w)}/${version}.png")
-  let all = [
-    ["og:title", title], ["og:description", "A gota, a package of the programming language Agua."], ["og:type", "website"], ["og:site_name", "Gotas"],
-    ["og:url", escaped("${origin()}/@${full(w)}")], ["og:image", image], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", title],
-  ]
-  let head = for one in all with head = "" { "${head}\n<meta property=\"${one[0]}\" content=\"${one[1]}\">" }
-  "${head}\n<meta name=\"twitter:card\" content=\"summary_large_image\">"
+  let title = "${full(w)} ${version}"
+  site::tags("website", title, "A gota, a package of the programming language Agua.", "${origin()}/@${full(w)}", "${address()}/image/${full(w)}/${version}.png", title)
 }
 
 fn counted_downloads(n: Int) -> Str requires n >= 0 { if n == 1 { "1 download" } else { "${grouped(n)} downloads" } }

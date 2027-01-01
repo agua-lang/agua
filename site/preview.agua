@@ -1,0 +1,45 @@
+// The page and the build use the same picture, including its address.
+pub struct Card { path: Str, file: Str, title: Str, label: Str }
+
+fn front() -> Card {
+  Card { path: "/", file: "home.png", title: "A programming language for coding agents", label: "agua-lang.org" }
+}
+
+pub fn gotas_card() -> Card {
+  Card { path: "/gotas", file: "gotas.png", title: "Gotas", label: "agua-lang.org" }
+}
+
+fn contents_card(n: Int) -> Card {
+  let file = if n == 1 { "changelog/changelog.png" } else { "page-${n}.png" }
+  let title = if n == 1 { "Changelog" } else { "Changelog, page ${n}" }
+  Card { path: page_link(n), file, title, label: "agua-lang.org" }
+}
+
+fn update_card(u: Update) -> Card {
+  Card { path: "/changelog/${u.slug}", file: "changelog/${u.slug}.png", title: u.title, label: u.version }
+}
+
+pub fn cards() -> List<Card> {
+  let indexes = for n in 1..page_count() + 1 with all = [front(), gotas_card()] { all.push(contents_card(n)) }
+  for u in updates() with all = indexes { all.push(update_card(u)) }
+}
+
+pub fn preview(card: Card, about: Str) -> Str {
+  let key = empty_bytes().push_text(card.title).push_text(card.label).digest(1)
+  let title = if card.path == "/" { "Agua: ${card.title}" } else { card.title }
+  let kind = if card.path.starts_with("/changelog/") { "article" } else { "website" }
+  let alt = if kind == "article" { "${card.title}. Agua ${card.label}" } else { "Agua: ${card.title}" }
+  tags(kind, title, about, "https://agua-lang.org${card.path}", "https://agua-lang.org/gotas/image/${card.file}?${key}", alt)
+}
+
+pub fn tags(kind: Str, title: Str, about: Str, url: Str, image: Str, alt: Str) -> Str {
+  let all = [
+    ["og:title", title], ["og:description", about], ["og:type", kind], ["og:site_name", "Agua"], ["og:url", url],
+    ["og:image", image], ["og:image:type", "image/png"], ["og:image:width", "1200"], ["og:image:height", "630"], ["og:image:alt", alt],
+    ["twitter:card", "summary_large_image"], ["twitter:title", title], ["twitter:description", about], ["twitter:image", image], ["twitter:image:alt", alt],
+  ]
+  for one in all with head = "" {
+    let attr = if one[0].starts_with("og:") { "property" } else { "name" }
+    "${head}<meta ${attr}=\"${one[0]}\" content=\"${escaped(one[1])}\">\n"
+  }
+}

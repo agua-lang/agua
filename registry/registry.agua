@@ -130,10 +130,17 @@ fn route(r: Request, parts: List<Str>) -> Response
     download(r, Which { org: parts[2], name: parts[3] }, parts[4])?
   } else if first == "image" && parts.len() == 5 {
     image(Which { org: parts[2], name: parts[3] }, parts[4])?
-  } else if first == "image" && parts.len() == 4 && parts[2] == "changelog" {
-    match changelog_image(parts[3]) {
-      Some(found) => found
-      None => fail Refused(404, "There is no picture at this address.")
+  } else if first == "image" && parts.len() == 4 && parts[2] == "org" && parts[3].ends_with(".png") {
+    let org = parts[3].slice(0, parts[3].size() - 4)
+    if rows("SELECT id FROM organizations WHERE name = ?", [worker::Text(org)])? == [] { fail nothing_there() }
+    picture(titled_card(org, "Gotas"))
+  } else if first == "image" && r.path.starts_with("/image/") {
+    // A bare Worker has no static assets. Cloudflare serves the built files before reaching this fallback.
+    let file = r.path.slice(7, r.path.size())
+    let found = for c in site::cards() with found = None { if c.file == file { Some(c) } else { found } }
+    match found {
+      Some(c) => picture(titled_card(c.title, c.label))
+      None => fail nothing_there()
     }
   } else if r.path == "/log" {
     log_after(given(fields(r.query)?, "after").parse_int().or(0))?
@@ -160,6 +167,17 @@ fn nothing_there() -> Refusal { Refused(404, "There is nothing at this address."
 
 fn asset(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == None {
   Response { status: 200, headers: [Header { name: "content-type", value: "${kind}; charset=utf-8" }, Header { name: "cache-control", value: "public, max-age=300" }], body }
+}
+
+fn image(w: Which, file: Str) -> Response needs worker::Database fails Refusal {
+  let version = if file.ends_with(".png") { file.slice(0, file.size() - 4) } else { "" }
+  let release = release_called(gota_called(w)?, version)?
+  if release.state == "offered" { fail Refused(404, "There is no picture at this address.") }
+  picture(card(w.org, w.name, version))
+}
+
+fn picture(data: Bytes) -> Response {
+  Response { status: 200, body: data.copy_text(0, data.byte_count()), headers: [Header { name: "content-type", value: "image/png" }, Header { name: "cache-control", value: "public, max-age=31536000, immutable" }] }
 }
 
 // Someone asked for something: say what it is, and let them confirm it.

@@ -383,6 +383,7 @@ export async function play(serve, mails, sql, agua) {
   // The site is at the same address, and every link leads somewhere.
   const load = async path => serve(new Request(origin + path, { headers: { cookie: [...ada.cookies].map(c => c.join('=')).join('; ') } }))
   const [seen, links] = [new Set(), ['/']]
+  const pictures = new Set()
   while (links.length) {
     const path = links.pop()
     if (seen.has(path)) continue
@@ -392,8 +393,18 @@ export async function play(serve, mails, sql, agua) {
     if (!answer.headers.get('content-type')?.startsWith('text/html')) continue
     const html = await answer.text()
     for (const [, link] of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
-    // Whoever shares an update shows its picture, which the registry draws. The site only knows its real address.
-    if (path.startsWith('/changelog')) await picture(html.match(/property="og:image" content="([^"]*)"/)[1].replace('https://agua-lang.org', origin))
+    if (path === '/' || path === '/gotas' || path.startsWith('/changelog') || path.startsWith('/@')) {
+      const tags = Object.fromEntries([...html.matchAll(/<meta (?:property|name)="([^"]+)" content="([^"]+)"/g)].map(m => m.slice(1)))
+      assert.equal(tags['twitter:card'], 'summary_large_image', path)
+      for (const field of ['image', 'title', 'description']) {
+        assert.ok(tags[`og:${field}`], path)
+        assert.equal(tags[`twitter:${field}`], tags[`og:${field}`], path)
+      }
+      const image = new URL(tags['og:image'])
+      assert.ok(!pictures.has(image.pathname), path)
+      pictures.add(image.pathname)
+      await picture(origin + image.pathname)
+    }
   }
   assert.ok([...seen].some(link => link.startsWith('/changelog/')))
   is(await nobody.ask('/image/changelog/nothing.png'), 404)
