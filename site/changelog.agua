@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "http-keep-alive", title: "Serve several requests on one connection", date: "2027-01-01", version: "0.33.0",
+      summary: "Reuse an HTTP/1.1 connection with a request cap, a per-request body limit and one socket deadline.",
+      body: embed "changelog/http-keep-alive.html",
+    },
+    Update {
       slug: "stream-server", title: "Serve HTTP bodies in pieces", date: "2027-01-01", version: "0.32.0",
       summary: "Read an upload as it arrives and generate a reply without buffering either body in full.",
       body: embed "changelog/stream-server.html",

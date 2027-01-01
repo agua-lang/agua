@@ -496,7 +496,7 @@ layer Receipt(message: Bytes) for net::StreamHandler {
 }
 ```
 
-`serve_stream` handles one HTTP/1.1 connection and closes it, including on failure. The last argument caps
+`serve_stream` handles one HTTP/1.1 request and closes the connection, including on failure. The last argument caps
 request bytes. Agua rejects an excessive declared length before `head`. Without a length or chunked framing the
 request body is empty. `chunk` receives nonempty pieces and finishes before the next read. Treat those bytes as
 provisional until `respond` receives `Finished(n)`: a later framing error closes the connection without a reply.
@@ -507,6 +507,17 @@ The reply starts after consumption stops. `next` follows the same length, chunk 
 Agua skips `next` for HEAD, 204, 205 and 304. A failed write or handler failure can leave a partial reply.
 The socket deadline covers both directions but cannot interrupt handler code. There is no CONNECT tunnel,
 protocol upgrade or server-side TLS.
+
+For HTTP/1.1 keep-alive, use `net::serve_connection(listener, 30000, 134217728, 100)` in the same block.
+It accepts one connection and serves up to 100 requests in order. The 128 MiB limit applies to each request.
+The accepted socket has one 30-second deadline, including idle time, which does not reset between requests.
+The request cap must be positive. A cap of one gives the same behavior as `serve_stream`.
+
+The same `StreamHandler` receives every request. Reset per-request state in `head`, including any credentials
+or body bytes. Agua finishes writing each reply before it handles the next request, even when both arrived
+in one read. `Stop`, the cap, or any `Connection` option other than `keep-alive` makes this the last reply.
+Agua closes on failure. EOF between requests ends the scope normally. EOF during a request fails with `Truncated`.
+The caller still owns the listener.
 
 For raw streams collect tickets with `net::Tcp.collect` or `net::Tls.collect`, matching the service that started
 the work. `listen`, `connect` and `accept` yield `Opened(id)`. `connect` resolves the name and tries the returned

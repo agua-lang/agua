@@ -90,6 +90,15 @@ fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Probl
     let echoed = net::parse_reply([drain(sender, empty_bytes())?], false, 2)?
     if echoed.body != binary || echoed.status != 200 { fail net::Invalid }
     net::Tcp.close(sender)?
+    let pipeline = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
+    let l = line()
+    let pair = empty_bytes().push_text("HEAD / HTTP/1.1${l}Host: localhost${l}${l}${request}").push_all(binary)
+    let _ = finish(net::Tcp.write(pipeline, pair)?)?
+    provide Reflect(200, net::Length(2), 3, empty_bytes(), None, 0) { net::serve_connection(listener, 5000, 2, 2)? }
+    let header = "HTTP/1.1 200 ${l}Content-Length: 2${l}"
+    let replies = empty_bytes().push_text("${header}${l}${header}Connection: close${l}${l}").push_all(binary)
+    if drain(pipeline, empty_bytes())? != replies { fail net::Invalid }
+    net::Tcp.close(pipeline)?
     provide net::SystemTls {
       let call = net::Call { method: "POST", url: "http://127.0.0.1:${port}${target}", headers: [], body: binary }
       let http = net::send(call, 5000, expected.byte_count())?
@@ -251,6 +260,60 @@ layer Reflect(code: Int, framing: net::UploadBody, stop: Int, data: Bytes, ended
 fn served() -> Option<net::Problem> needs net::Tls, net::StreamHandler fails net::Problem {
   provide Ready { provide Accepted { net::serve_stream(7, 123, 3)? } }
   None
+}
+
+fn session(cap: Int) -> Option<net::Problem> needs net::Tls, net::StreamHandler fails net::Problem {
+  provide Ready { provide Accepted { net::serve_connection(7, 123, 3, cap)? } }
+  None
+}
+
+// Adapted from Blood v0.0.30 pkg/http/conn_tests.blood (LICENSE-Blood).
+test "a pipelined HEAD, chunked POST and fixed POST keep their boundaries at every split" (cut: Int) {
+  let l = line()
+  let head = "HEAD / HTTP/1.1${l}Host: x${l}${l}"
+  let chunked = "POST / HTTP/1.1${l}Host: x${l}Transfer-Encoding: chunked${l}${l}1${l}a${l}2${l}bc${l}0${l}${l}"
+  let fixed = "POST / HTTP/1.1${l}Host: x${l}Content-Length: 3${l}${l}xyz"
+  let b = empty_bytes().push_text("${head}${chunked}${fixed}")
+  let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
+  let reply = "HTTP/1.1 404 ${l}Content-Length: 0${l}"
+  provide Records([b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count())], 0, 0, empty_bytes()) {
+    provide Reflect(404, net::Length(0), 7, empty_bytes(), None, 0) {
+      assert (session(3) catch { e => Some(e) }) == None && Records.closes == 1 && Records.reads == 2
+      assert Reflect.data == empty_bytes().push_text("abcxyz") && Reflect.ended == Some(net::Finished(3))
+      assert Records.wire == empty_bytes().push_text("${reply}${l}${reply}${l}${reply}Connection: close${l}${l}")
+    }
+  }
+}
+
+// Blood conn_tests.blood and Hyper 1.13.1 proto/h1/role.rs (LICENSE-Hyper).
+test "close anywhere in Connection, a request cap or Stop ends a pipeline" {
+  let l = line()
+  let start = "GET / HTTP/1.1${l}Host: x${l}"
+  for field in ["Connection: foo, close, bar", "Connection: keep-alive${l}Connection: ClOsE", "Connection: close${l}Connection: keep-alive", "Connection: keep-alive", "X: stop"] {
+    let b = empty_bytes().push_text("${start}${field}${l}${l}${start}${l}")
+    let cap = if field == "Connection: keep-alive" { 1 } else { 2 }
+    provide Records([b], 0, 0, empty_bytes()) {
+      provide Reflect(204, net::Length(0), if field == "X: stop" { 0 } else { 1 }, empty_bytes(), None, 0) {
+        assert (session(cap) catch { e => Some(e) }) == None && Records.closes == 1
+        assert Records.wire == empty_bytes().push_text("HTTP/1.1 204 ${l}Connection: close${l}${l}")
+      }
+    }
+  }
+}
+
+test "EOF between requests is clean but a partial or ambiguous next request closes with failure" {
+  let l = line()
+  let start = "GET / HTTP/1.1${l}Host: x${l}Connection: Keep-Alive${l}"
+  for tail in ["", "GE", "${start}Content-Length: 2${l}${l}a", "${start}Content-Length: 1${l}Transfer-Encoding: chunked${l}${l}"] {
+    provide Records([empty_bytes().push_text("${start}${l}${tail}"), empty_bytes()], 0, 0, empty_bytes()) {
+      provide Reflect(204, net::Length(0), 4, empty_bytes(), None, 0) {
+        let expected = if tail == "" { None } else if tail.ends_with("${l}${l}") { Some(net::Invalid) } else { Some(net::Truncated) }
+        assert (session(0) catch { e => Some(e) }) == Some(net::Invalid) && Records.reads == 0 && Records.closes == 0
+        assert (session(2) catch { e => Some(e) }) == expected && Records.closes == 1
+        assert Records.wire == empty_bytes().push_text("HTTP/1.1 204 ${l}${l}")
+      }
+    }
+  }
 }
 
 test "stream a binary request across any split and pull only the promised reply" (cut: Int) {

@@ -1,0 +1,2 @@
+<p>Use <code>net::serve_connection</code> with a <code>StreamHandler</code> to handle several HTTP/1.1 requests in order. Set a request cap and a body limit per request. The socket deadline covers the whole connection, including idle time. Reset request-specific state in <code>head</code>.</p>
+<p>Agua finishes each reply before handling the next request. An early stop or <code>Connection: close</code> ends the session after that reply. <code>serve_stream</code> still handles one request. Clients still open a new connection for each request.</p>

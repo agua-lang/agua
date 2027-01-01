@@ -440,7 +440,9 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
             } else { -11 }
           } else { -11 }
         } else { -11 }
-        let defer_read = if rt_on("processes") { false } else { direct && op == 4 && !tls && got == -11 && rt_load(lane + 32) == 0 }
+        // A previous accept may already have started the worker. A single
+        // blocking read can still wait on its owner between requests.
+        let defer_read = if rt_on("processes") { false } else { direct && op == 4 && !tls && got == -11 }
         let pending = op == 0 && rt_load(opened + 32) != 0
         let retry = got == -11 || got == -4
         if defer_read {
