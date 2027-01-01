@@ -1,0 +1,2 @@
+<p>With <code>net::serve_stream</code>, a <code>net::StreamHandler</code> can check the headers before reading an upload, process each piece, then send a fixed-length or chunked reply. Agua waits for each write before asking for more bytes.</p>
+<p>Return <code>Stop</code> to reply early. Only <code>Finished</code> means the whole request passed the framing checks. Each connection carries one HTTP/1.1 request. The server does not read and write at the same time or terminate TLS.</p>

@@ -84,6 +84,12 @@ fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Probl
     let expected = empty_bytes().push_text(target).push_all(binary)
     if size < expected.byte_count() || reply.copy_bytes(size - expected.byte_count(), size) != expected { fail net::Invalid }
     net::Tcp.close(client)?
+    let sender = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
+    let _ = finish(net::Tcp.write(sender, empty_bytes().push_text(request).push_all(binary))?)?
+    provide Reflect(200, net::Chunked(2), 3, empty_bytes(), None, 0) { net::serve_stream(listener, 5000, 2)? }
+    let echoed = net::parse_reply([drain(sender, empty_bytes())?], false, 2)?
+    if echoed.body != binary || echoed.status != 200 { fail net::Invalid }
+    net::Tcp.close(sender)?
     provide net::SystemTls {
       let call = net::Call { method: "POST", url: "http://127.0.0.1:${port}${target}", headers: [], body: binary }
       let http = net::send(call, 5000, expected.byte_count())?
@@ -179,6 +185,114 @@ layer Records(parts: List<Bytes>, reads: Int, closes: Int, wire: Bytes) for net:
   fn close(stream: Int) fails net::Problem {
     if stream != 42 { fail net::Io }
     become closes = closes + 1
+  }
+}
+
+// Reuse the scripted reads and captured writes from Records for accepted sockets.
+layer Accepted for net::Tcp needs net::Tls {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn listen(host: Str, port: Int) -> Ticket fails net::Problem { fail net::Io }
+  fn port(listener: Int) -> Int fails net::Problem { fail net::Io }
+  fn accept(listener: Int, timeout_ms: Int) -> Ticket fails net::Problem { Ticket { id: 1 } }
+  fn read(stream: Int) -> Ticket fails net::Problem { net::Tls.read(stream)? }
+  fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem { net::Tls.write(stream, data)? }
+  fn collect(ticket: Ticket) -> Option<net::Result> fails net::Problem { net::Tls.collect(ticket)? }
+  fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
+  fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
+  fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn close(stream: Int) fails net::Problem { net::Tls.close(stream)? }
+}
+
+layer Reflect(code: Int, framing: net::UploadBody, stop: Int, data: Bytes, ended: Option<net::StreamEnd>, pulls: Int) for net::StreamHandler {
+  fn head(method: Str, target: Str, headers: List<Header>) -> net::Flow fails net::Problem {
+    if target == "" || headers[0].name != "Host" { fail net::Invalid }
+    if stop == 0 { net::Stop } else { net::Continue }
+  }
+  fn chunk(part: Bytes) -> net::Flow fails net::Problem {
+    become data = data.push_all(part)
+    if data.byte_count() >= stop { net::Stop } else { net::Continue }
+  }
+  fn respond(end: net::StreamEnd) -> net::StreamReply fails net::Problem {
+    become ended = Some(end)
+    net::StreamReply { status: code, headers: [], body: framing }
+  }
+  fn next() -> Bytes fails net::Problem {
+    become pulls = pulls + 1
+    if pulls == 1 { data } else { empty_bytes() }
+  }
+}
+
+fn served() -> Option<net::Problem> needs net::Tls, net::StreamHandler fails net::Problem {
+  provide Ready { provide Accepted { net::serve_stream(7, 123, 3)? } }
+  None
+}
+
+test "stream a binary request across any split and pull only the promised reply" (cut: Int) {
+  let payload = empty_bytes().push_bytes(65280, 2).push_text("z")
+  for chunked in [false, true] {
+    let field = if chunked { "Transfer-Encoding: chunked" } else { "Content-Length: 3" }
+    let start = empty_bytes().push_text(["POST / HTTP/1.1", "Host: x", field, "", ""].join(line()))
+    let b = if chunked { start.push_text("3${line()}").push_all(payload).push_text("${line()}0${line()}${line()}") } else { start.push_all(payload) }
+    let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
+    provide Records([b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count())], 0, 0, empty_bytes()) {
+      provide Reflect(200, if chunked { net::Chunked(3) } else { net::Length(3) }, 4, empty_bytes(), None, 0) {
+        assert (served() catch { e => Some(e) }) == None && Records.closes == 1 && Records.reads == 2
+        assert Reflect.ended == Some(net::Finished(3)) && Reflect.pulls == (if chunked { 2 } else { 1 })
+        let reply = net::parse_reply([Records.wire], false, 3) catch { _ => trap("bad reply") }
+        assert reply.body == payload
+      }
+    }
+  }
+}
+
+// Adapted from Blood v0.0.30 pkg/http/exchange_tests.blood, Exchange Outcome.Pull (LICENSE-Blood).
+test "HEAD and bodyless replies never pull or write a chunk terminator" {
+  for code in [200, 204, 205, 304] {
+    let method = if code == 200 { "HEAD" } else { "GET" }
+    let b = empty_bytes().push_text("${method} / HTTP/1.1${line()}Host: x${line()}${line()}")
+    provide Records([b], 0, 0, empty_bytes()) {
+      provide Reflect(code, net::Chunked(3), 4, empty_bytes(), None, 0) {
+        assert (served() catch { e => Some(e) }) == None && Reflect.ended == Some(net::Finished(0)) && Reflect.pulls == 0
+        let field = if code == 205 { "Content-Length: 0${line()}" } else { "" }
+        assert Records.wire == empty_bytes().push_text("HTTP/1.1 ${code} ${line()}${field}Connection: close${line()}${line()}")
+      }
+    }
+  }
+}
+
+// Blood's Pull overflow case closes the connection without a successful end marker.
+test "a failed response never writes excess bytes or a chunk terminator" {
+  let request = empty_bytes().push_text("POST / HTTP/1.1${line()}Host: x${line()}Content-Length: 2${line()}${line()}ab")
+  for body in [net::Chunked(1), net::Length(3)] {
+    provide Records([request], 0, 0, empty_bytes()) {
+      provide Reflect(200, body, 4, empty_bytes(), None, 0) {
+        let chunked = body == net::Chunked(1)
+        let failure = if chunked { net::TooLarge } else { net::Truncated }
+        assert (served() catch { e => Some(e) }) == Some(failure) && Records.closes == 1
+        let field = if chunked { "Transfer-Encoding: chunked" } else { "Content-Length: 3" }
+        let sent = if chunked { "" } else { "ab" }
+        assert Records.wire == empty_bytes().push_text(["HTTP/1.1 200 ", field, "Connection: close", "", sent].join(line()))
+      }
+    }
+  }
+}
+
+test "stop before another read or reject a truncated or malformed request before replying" {
+  let start = empty_bytes().push_text("POST / HTTP/1.1${line()}Host: x${line()}Transfer-Encoding: chunked${line()}${line()}3${line()}a")
+  for stop in [0, 1] {
+    provide Records([start], 0, 0, empty_bytes()) {
+      provide Reflect(403, net::Length(0), stop, empty_bytes(), None, 0) {
+        assert (served() catch { e => Some(e) }) == None && Reflect.ended == Some(net::Stopped(stop)) && Records.reads == 1 && Records.closes == 1
+      }
+    }
+  }
+  for rest in ["", "bc!!", "bc${line()}1${line()}"] {
+    provide Records([start, empty_bytes().push_text(rest)], 0, 0, empty_bytes()) {
+      provide Reflect(200, net::Length(3), 4, empty_bytes(), None, 0) {
+        let expected = if rest == "" { net::Truncated } else if rest == "bc!!" { net::Invalid } else { net::TooLarge }
+        assert (served() catch { e => Some(e) }) == Some(expected) && Reflect.ended == None && Records.closes == 1 && Records.wire == empty_bytes()
+      }
+    }
   }
 }
 

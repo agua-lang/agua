@@ -454,7 +454,8 @@ fn small_chunks(b: Bytes, at: Int, room: Int, count: Int, data: Bytes) -> Batch 
 
 // Only a partial size line or CRLF can carry over to the next read. A single
 // HTTP chunk can be much larger than the socket buffer.
-fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
+enum Part { Done, Refill(Body, Int, Bytes), Deliver(Bytes, Body, Int, Int) }
+fn decode(limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> Part fails Problem {
   let available = b.byte_count() - at
   let line = match body { SizeLine => boundary(b, at, 2), _ => -1 }
   let need_more = match body {
@@ -462,17 +463,10 @@ fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b:
     Delimiter(_) => available < 2
     _ => available == 0
   }
-  if match body { Fixed(n) => n == 0, _ => false } { Finished(total) }
+  if match body { Fixed(n) => n == 0, _ => false } { Done }
   else if need_more {
     if available > 9 { fail Invalid }
-    let data = receive(c)?
-    if data.byte_count() == 0 {
-      if body != UntilClose { fail Truncated }
-      Finished(total)
-    } else {
-      let next = if available == 0 { data } else { b.copy_bytes(at, b.byte_count()).push_all(data) }
-      stream_body(c, limit, body, count, total, next, 0)?
-    }
+    Refill(body, count, if available == 0 { empty_bytes() } else { b.copy_bytes(at, b.byte_count()) })
   } else {
     match body {
       SizeLine => {
@@ -480,43 +474,55 @@ fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b:
         if n > 0 && n <= 8 && line + n + 4 <= b.byte_count() && b.number_at(line + n + 2, 2) == 2573 {
           let first = empty_bytes().push_bytes(b.number_at(line + 2, n), n)
           let batch = small_chunks(b, line + n + 4, limit - total - n, count + 1, first)
-          let sent = total + batch.data.byte_count()
-          if Consumer.chunk(batch.data)? == Stop { Stopped(sent) }
-          else { stream_body(c, limit, SizeLine, batch.count, sent, b, batch.at)? }
+          Deliver(batch.data, SizeLine, batch.count, batch.at)
         } else if n > b.byte_count() - line - 2 && line + 2 < b.byte_count() {
           // Deliver the tail of this read without allocating an intermediate
           // payload state or carrying a consumed buffer into the next read.
           let used = b.byte_count() - line - 2
           let tail = b.copy_bytes(line + 2, b.byte_count())
-          if Consumer.chunk(tail)? == Stop { Stopped(total + used) }
-          else { stream_body(c, limit, Payload(n - used), count + 1, total + used, empty_bytes(), 0)? }
+          Deliver(tail, Payload(n - used), count + 1, b.byte_count())
         } else {
           let next = if n == 0 { Delimiter(true) } else { Payload(n) }
-          stream_body(c, limit, next, count + 1, total, b, line + 2)?
+          decode(limit, next, count + 1, total, b, line + 2)?
         }
       }
       Delimiter(last) => {
         if b.number_at(at, 2) != 2573 { fail Invalid }
-        if last { Finished(total) } else { stream_body(c, limit, SizeLine, count, total, b, at + 2)? }
+        if last { Done } else { decode(limit, SizeLine, count, total, b, at + 2)? }
       }
       _ => {
         let left = match body { Fixed(n) => n, Payload(n) => n, _ => available }
         let n = if left < available { left } else { available }
         if n > limit - total { fail TooLarge }
         let data = if at == 0 && n == available { b } else { b.copy_bytes(at, at + n) }
-        if Consumer.chunk(data)? == Stop { Stopped(total + n) }
-        else if n == left && available >= n + 2 && (match body { Payload(_) => true, _ => false }) {
-          if b.number_at(at + n, 2) != 2573 { fail Invalid }
-          stream_body(c, limit, SizeLine, count, total + n, b, at + n + 2)?
+        if n == left && available >= n + 2 && (match body { Payload(_) => true, _ => false }) && b.number_at(at + n, 2) == 2573 {
+          Deliver(data, SizeLine, count, at + n + 2)
         } else {
           let next = match body {
             Fixed(_) => Fixed(left - n)
             Payload(_) => if left == n { Delimiter(false) } else { Payload(left - n) }
             _ => UntilClose
           }
-          stream_body(c, limit, next, count, total + n, b, at + n)?
+          Deliver(data, next, count, at + n)
         }
       }
+    }
+  }
+}
+
+fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> StreamEnd needs Async, Tcp, Tls, Consumer fails Problem {
+  match decode(limit, body, count, total, b, at)? {
+    Done => Finished(total)
+    Refill(next, chunks, prefix) => {
+      let data = receive(c)?
+      if data.byte_count() == 0 {
+        if next != UntilClose { fail Truncated }
+        Finished(total)
+      } else { stream_body(c, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0)? }
+    }
+    Deliver(data, next, chunks, after) => {
+      let sent = total + data.byte_count()
+      if Consumer.chunk(data)? == Stop { Stopped(sent) } else { stream_body(c, limit, next, chunks, sent, b, after)? }
     }
   }
 }
@@ -576,19 +582,19 @@ fn size_digits(n: Int) -> Bytes {
   prefix.push_bytes("0123456789abcdef".byte(n % 16), 1)
 }
 
+fn encode_part(part: Bytes, chunked: Bool, room: Int, count: Int) -> Bytes fails Problem {
+  let n = part.byte_count()
+  if n == 0 && !chunked { fail Truncated }
+  if n > room || chunked && n > 0 && (count >= 65536 || n > 4294967295) { fail TooLarge }
+  if chunked { size_digits(n).push_bytes(2573, 2).push_all(part).push_bytes(2573, 2) } else { part }
+}
+
 fn produce(c: Connection, chunked: Bool, room: Int, count: Int) needs Async, Tcp, Tls, Producer fails Problem {
   if chunked || room > 0 {
     let part = Producer.next()?
     let n = part.byte_count()
-    if n == 0 {
-      if !chunked { fail Truncated }
-      write_part(c, empty_bytes().push_text("0${crlf()}${crlf()}"))?
-    } else {
-      if n > room || chunked && (count >= 65536 || n > 4294967295) { fail TooLarge }
-      let data = if chunked { size_digits(n).push_bytes(2573, 2).push_all(part).push_bytes(2573, 2) } else { part }
-      write_part(c, data)?
-      produce(c, chunked, room - n, count + 1)?
-    }
+    write_part(c, encode_part(part, chunked, room, count)?)?
+    if n > 0 { produce(c, chunked, room - n, count + 1)? }
   }
 }
 
@@ -604,18 +610,18 @@ pub fn upload(call: Upload, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs 
   response(c, call.method == "HEAD", max_bytes)?
 }
 
+fn incoming(h: Head, body: Bytes) -> Incoming fails Problem {
+  let parts = h.first.split(" ")
+  if parts.len() != 3 || !token(parts[0]) || parts[2] != "HTTP/1.1" { fail Invalid }
+  check_target(parts[1])?
+  Incoming { method: parts[0], target: parts[1], headers: h.headers, body }
+}
+
 fn read_request(id: Int, limit: Int, b: Bytes, f: Frame) -> Incoming needs Async, Tcp fails Problem {
-  let data = match finish(Tcp.read(id)?)? { Read(part) => part, _ => fail Io }
-  if data.byte_count() == 0 { fail Truncated }
-  let all = b.push_all(data)
+  let all = b.push_all(server_read(id)?)
   match frame(all, f, limit, true, false, false)? {
     More(next) => read_request(id, limit, all, next)?
-    Complete(h, _, body) => {
-      let parts = h.first.split(" ")
-      if parts.len() != 3 || !token(parts[0]) || parts[2] != "HTTP/1.1" { fail Invalid }
-      check_target(parts[1])?
-      Incoming { method: parts[0], target: parts[1], headers: h.headers, body }
-    }
+    Complete(h, _, body) => incoming(h, body)?
   }
 }
 
@@ -635,5 +641,77 @@ pub fn serve_one(listener: Int, timeout_ms: Int, max_bytes: Int) needs Async, Tc
   if max_bytes < 0 { fail Invalid }
   let id = match finish(Tcp.accept(listener, timeout_ms)?)? { Opened(s) => s, _ => fail Io }
   exchange(id, max_bytes) catch { e => { Tcp.close(id)?; fail e } }
+  Tcp.close(id)?
+}
+
+pub struct StreamReply { status: Int, headers: List<Header>, body: UploadBody }
+pub service StreamHandler {
+  fn head(method: Str, target: Str, headers: List<Header>) -> Flow fails Problem
+  fn chunk(data: Bytes) -> Flow fails Problem
+  fn respond(end: StreamEnd) -> StreamReply fails Problem
+  fn next() -> Bytes fails Problem
+}
+
+fn server_read(id: Int) -> Bytes needs Async, Tcp fails Problem {
+  let data = match finish(Tcp.read(id)?)? { Read(part) => part, _ => fail Io }
+  if data.byte_count() == 0 { fail Truncated }
+  data
+}
+
+fn request_body(id: Int, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> StreamEnd needs Async, Tcp, StreamHandler fails Problem {
+  match decode(limit, body, count, total, b, at)? {
+    Done => Finished(total)
+    Refill(next, chunks, prefix) => {
+      let data = server_read(id)?
+      request_body(id, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0)?
+    }
+    Deliver(data, next, chunks, after) => {
+      let sent = total + data.byte_count()
+      if StreamHandler.chunk(data)? == Stop { Stopped(sent) } else { request_body(id, limit, next, chunks, sent, b, after)? }
+    }
+  }
+}
+
+fn reply_body(id: Int, chunked: Bool, room: Int, count: Int) needs Async, Tcp, StreamHandler fails Problem {
+  if chunked || room > 0 {
+    let part = StreamHandler.next()?
+    let n = part.byte_count()
+    if finish(Tcp.write(id, encode_part(part, chunked, room, count)?)?)? != Written { fail Io }
+    if n > 0 { reply_body(id, chunked, room - n, count + 1)? }
+  }
+}
+
+fn stream_exchange(id: Int, limit: Int, prefix: Bytes, scan: Int) needs Async, Tcp, StreamHandler fails Problem {
+  let data = server_read(id)?
+  let b = prefix.push_all(data)
+  let f = read_head(b, scan, true)?
+  match f.head {
+    None => stream_exchange(id, limit, b, f.scan)?
+    Some(h) => {
+      let request = incoming(h, empty_bytes())?
+      if request.method == "CONNECT" { fail Invalid }
+      let length = h.length.or(0)
+      if length > limit { fail TooLarge }
+      let end = if StreamHandler.head(request.method, request.target, request.headers)? == Stop { Stopped(0) }
+        else { request_body(id, limit, if h.chunked { SizeLine } else { Fixed(length) }, 0, 0, b, f.at)? }
+      let r = StreamHandler.respond(end)?
+      let room = match r.body { Length(n) => n, Chunked(n) => n }
+      if room < 0 || r.status < 200 || r.status > 599 { fail Invalid }
+      let head = request.method == "HEAD"
+      let chunked = r.body == Chunked(room)
+      let framing = if r.status == 204 || r.status == 304 { None }
+        else if r.status == 205 { Some(Length(0)) }
+        else if head && chunked { None } else { Some(r.body) }
+      let bytes = encode_head("HTTP/1.1 ${r.status} ", r.headers, framing)?
+      if finish(Tcp.write(id, bytes)?)? != Written { fail Io }
+      if !head && framing != None && r.status != 205 { reply_body(id, chunked, room, 0)? }
+    }
+  }
+}
+
+pub fn serve_stream(listener: Int, timeout_ms: Int, max_bytes: Int) needs Async, Tcp, StreamHandler fails Problem {
+  if max_bytes < 0 { fail Invalid }
+  let id = match finish(Tcp.accept(listener, timeout_ms)?)? { Opened(s) => s, _ => fail Io }
+  stream_exchange(id, max_bytes, empty_bytes(), 0) catch { e => { Tcp.close(id) catch { _ => () }; fail e } }
   Tcp.close(id)?
 }

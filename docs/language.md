@@ -473,6 +473,41 @@ fn main() needs Async fails net::Problem {
 The server accepts one HTTP/1.1 request, writes the reply and closes the connection. It does not terminate TLS.
 Pass port zero to let the system choose, then read `net::Tcp.port(listener)?`. `serve_one` waits internally.
 
+For a large upload or a generated reply, replace the `provide Hello` block with
+`provide Receipt(empty_bytes()) { net::serve_stream(listener, 30000, 134217728)? }`, keeping the listener
+cleanup on failure. This handler replies with the byte count without storing the upload:
+
+```agua
+layer Receipt(message: Bytes) for net::StreamHandler {
+  fn head(method: Str, target: Str, headers: List<Header>) -> net::Flow fails net::Problem {
+    if method == "POST" { net::Continue } else { net::Stop }
+  }
+  fn chunk(data: Bytes) -> net::Flow fails net::Problem { net::Continue }
+  fn respond(end: net::StreamEnd) -> net::StreamReply fails net::Problem {
+    match end {
+      net::Stopped(_) => net::StreamReply { status: 403, headers: [], body: net::Length(0) }
+      net::Finished(n) => {
+        become message = empty_bytes().push_text("Received ${n} bytes")
+        net::StreamReply { status: 200, headers: [], body: net::Length(message.byte_count()) }
+      }
+    }
+  }
+  fn next() -> Bytes fails net::Problem { message }
+}
+```
+
+`serve_stream` handles one HTTP/1.1 connection and closes it, including on failure. The last argument caps
+request bytes. Agua rejects an excessive declared length before `head`. Without a length or chunked framing the
+request body is empty. `chunk` receives nonempty pieces and finishes before the next read. Treat those bytes as
+provisional until `respond` receives `Finished(n)`: a later framing error closes the connection without a reply.
+Returning `Stop` from `head` or `chunk` skips the remaining reads and calls `respond` with `Stopped(n)`, counting
+only delivered bytes. A client still uploading may miss that early reply.
+
+The reply starts after consumption stops. `next` follows the same length, chunk and write rules as `upload`.
+Agua skips `next` for HEAD, 204, 205 and 304. A failed write or handler failure can leave a partial reply.
+The socket deadline covers both directions but cannot interrupt handler code. There is no CONNECT tunnel,
+protocol upgrade or server-side TLS.
+
 For raw streams collect tickets with `net::Tcp.collect` or `net::Tls.collect`, matching the service that started
 the work. `listen`, `connect` and `accept` yield `Opened(id)`. `connect` resolves the name and tries the returned
 addresses. `accept` gives the new stream a fresh deadline. `read` yields `Read(bytes)` with up to 48 KiB for plain TCP

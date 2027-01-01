@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "stream-server", title: "Serve HTTP bodies in pieces", date: "2027-01-01", version: "0.32.0",
+      summary: "Read an upload as it arrives and generate a reply without buffering either body in full.",
+      body: embed "changelog/stream-server.html",
+    },
+    Update {
       slug: "stream-uploads", title: "Upload HTTP requests in pieces", date: "2027-01-01", version: "0.31.0",
       summary: "Send a file or generated data over HTTP or HTTPS without holding the whole request in memory.",
       body: embed "changelog/stream-uploads.html",
