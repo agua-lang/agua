@@ -50,8 +50,9 @@ layer Marks(found: Map<Int, Bool>) for Marking {
 }
 
 fn last_uses(f: TFunc) -> Map<Int, Bool> {
-  // Postconditions read the parameters after the body has run.
-  let after = if f.post == [] { map() } else { for id in f.params with after = map() { read_whole(after, id) } }
+  // Keep only what postconditions read. Checking a limit must not keep
+  // another owner of the buffer being extended in the body.
+  let after = for e in f.post with seen = map() { reads(e, seen) }
   last_uses_in(f.body, after)
 }
 
