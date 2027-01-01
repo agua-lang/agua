@@ -177,7 +177,10 @@ fn rt_net_accept(fd: Int, until: Int) -> Int {
 
 fn rt_net_plain(fd: Int, at: Int, n: Int, writing: Bool, until: Int) -> Int {
   let ready = rt_net_ready(fd, writing, until)
-  if ready != 0 { ready } else {
+  if ready != 0 { ready } else if rt_on("macos") {
+    let done = if writing { rt_syscall(1, fd, at, n, 0, 0, 0) } else { rt_syscall(0, fd, at, n, 0, 0, 0) }
+    if done < 0 { -1 } else { done }
+  } else {
     let flags = if rt_on("linux") { 16384 } else { 0 }
     let done = rt_win(rt_sock(if writing { rt_ptr("send") } else { rt_ptr("recv") }, fd, at, n, flags, 0))
     if done == 4294967295 { -1 } else { done }
@@ -396,9 +399,13 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         rt_store(slot + 96, if tls { 1 } else { 0 })
         rt_store(slot + 104, rt_load(rt_global(17415)))
         // +112 holds the new stream, the length of a partial write, or the
-        // dispatch address for a pending read. A zero deadline means no fd yet.
+        // dispatch address for a pending read.
         let opened = if op <= 3 { rt_net_space(64) } else { 0 }
         rt_store(slot + 112, opened)
+        // Count time waiting for the worker against the accept deadline.
+        if rt_on("macos") {
+          if op == 3 { rt_store(opened + 32, rt_now() / 1000000 + limit) }
+        } else {}
         // Plain Linux and macOS sockets are nonblocking. Complete ready operations here,
         // but keep the stream busy until its owner collects the ticket.
         let direct = if rt_on("linux") { true } else if rt_on("macos") { true } else { false }
@@ -495,6 +502,7 @@ fn rt_net_loop(lane: Int, ok: Bool) -> Int {
     if rt_load(rt_global(17415)) == 0 { rt_store(rt_global(17415), rt_load(slot + 104)) }
     let progress = rt_load(slot + 112)
     let pending = op == 0 && rt_load(progress + 32) != 0
+    let accepting = if rt_on("macos") { op == 3 } else { false }
     let result = if pending {
       let fd = rt_load(progress + 16)
       let ready = if ok { rt_net_ready(fd, true, rt_load(progress + 32)) } else { -5 }
@@ -502,7 +510,16 @@ fn rt_net_loop(lane: Int, ok: Bool) -> Int {
       if status == 0 { 1 } else { rt_net_close(fd); status }
     } else if op == 5 && progress > 0 {
       if ok { rt_net_move(stream, data + 32 + progress, rt_size(data) - progress, true) } else { -5 }
-    } else if rt_claim(slot + 32, 1) != 0 { -10 } else if !ok { -5 } else if op >= 8 {
+    } else if rt_claim(slot + 32, 1) != 0 { -10 } else if !ok { -5 } else if accepting {
+      // Fill the owner's reserved stream directly. The accepted socket gets
+      // its own deadline, starting when accept succeeds.
+      let fd = rt_net_accept(rt_load(stream + 16), rt_load(progress + 32))
+      if fd < 0 { fd } else {
+        rt_store(progress + 16, fd)
+        rt_store(progress + 32, rt_now() / 1000000 + limit)
+        1
+      }
+    } else if op >= 8 {
       let tls = op - 8
       let id = rt_net_op(tls, rt_load(slot + 48), limit, rt_at(rt_load(slot + 64)), data, out)
       if id < 0 { id } else {
@@ -516,7 +533,7 @@ fn rt_net_loop(lane: Int, ok: Bool) -> Int {
         answer
       }
     } else { rt_net_op(op, rt_load(slot + 48), limit, rt_at(rt_load(slot + 64)), data, out + 32) }
-    if op <= 3 && result > 0 && !pending {
+    if op <= 3 && result > 0 && !pending && !accepting {
       let opened = rt_load(rt_global(17413))
       rt_copy(rt_load(slot + 112), opened, 64)
       rt_give_back(opened, 64)

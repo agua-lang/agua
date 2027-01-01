@@ -108,11 +108,37 @@ fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Probl
     }
     let waited = opened(net::Tcp.accept(listener, 5)?) catch { e => if e == net::Timeout { -1 } else { fail e } }
     if waited != -1 { fail net::Invalid }
+    // A queued accept may be cancelled, or a worker may have claimed it.
+    // Either way the listener stays busy until collection and can then be reused.
+    let queued = net::Tcp.accept(listener, 50)?
+    let cancelled = cancel_tcp(queued) catch { net::AlreadyStarted => false, e => fail e }
+    let busy = net::Tcp.accept(listener, 50) catch { net::Busy => queued, e => fail e }
+    if busy != queued { fail net::Invalid }
+    let ended = opened(queued) catch {
+      net::Aborted => -1
+      net::Timeout => -2
+      e => fail e
+    }
+    if ended != (if cancelled { -1 } else { -2 }) { fail net::Invalid }
+    let again = net::Tcp.accept(listener, 5000)?
+    let peer = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
+    let accepted = opened(again)?
+    let reading = net::Tcp.read(accepted)?
+    let stopped = cancel_tcp(reading) catch { net::AlreadyStarted => false, e => fail e }
+    net::Tcp.close(peer)?
+    let received = finish(reading) catch { net::Aborted => net::Written, e => fail e }
+    if received != (if stopped { net::Written } else { net::Read(empty_bytes()) }) { fail net::Invalid }
+    net::Tcp.close(accepted)?
     net::Tcp.close(listener)?
     let stale = read(client) catch { e => if e == net::Closed { binary } else { fail e } }
     if stale != binary { fail net::Invalid }
   }
   Console.print("loopback")
+}
+
+fn cancel_tcp(ticket: Ticket) -> Bool needs net::Tcp fails net::Problem {
+  net::Tcp.cancel(ticket)?
+  true
 }
 
 // A test can replace TLS without opening a connection. Any fallback to plain TCP fails.
