@@ -21,7 +21,21 @@ pub fn next_line(reader: Lines, chunk: Bytes, from: Int) -> Step fails Problem
   }
 {
   let limit = reader.limit
-  let pending = reader.pending
+  let size = chunk.byte_count()
+  // With no prefix, a line wholly within the remaining budget needs
+  // neither a join nor a second length check.
+  if size - from <= limit && reader.pending.byte_count() == 0 {
+    let lf = newline(chunk, from, size)
+    if lf < size {
+      let end = if lf > from && chunk.byte_at(lf - 1) == 13 { lf - 1 } else { lf }
+      Line(chunk.copy_bytes(from, end), lf + 1)
+    } else {
+      More(Lines { limit, pending: if from == 0 { chunk } else { chunk.copy_bytes(from, size) } })
+    }
+  } else { join_line(limit, reader.pending, chunk, from)? }
+}
+
+fn join_line(limit: Int, pending: Bytes, chunk: Bytes, from: Int) -> Step fails Problem {
   let n = pending.byte_count()
   let size = chunk.byte_count()
   // One extra CR can still turn out to be part of CRLF, even across chunks.
