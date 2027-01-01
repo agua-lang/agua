@@ -3193,24 +3193,26 @@ fn size_of(e: TExpr) -> Bool needs Gen, Machine {
   true
 }
 
-// Loads the size of the text in register 0, or the byte with the index in 1, which may be outside. The code for a short text
-// is apart, except in WebAssembly, which has no way back from there.
+// Load the size of text in register 0, or the byte with the index in 1.
+// WebAssembly cannot jump back from a cold block, so keep both paths together.
 fn read_text(outside: Option<Int>) needs Gen, Machine {
-  let short = Machine.new_label()
-  let end = Machine.new_label()
-  Machine.jump_if_short(short)
-  match outside {
-    Some(label) => Machine.load_item(label, true)
-    None => Machine.load_at(0, 0, 16)
+  if outside != None || !Machine.inline_size() {
+    let short = Machine.new_label()
+    let end = Machine.new_label()
+    Machine.jump_if_short(short)
+    match outside {
+      Some(label) => Machine.load_item(label, true)
+      None => Machine.load_at(0, 0, 16)
+    }
+    if Gen.whole().target == "wasm" {
+      Machine.jump(end)
+      Machine.place_label(short)
+      read_short(outside)
+    } else {
+      Gen.add_cold(ColdShort(short, end, outside))
+    }
+    Machine.place_label(end)
   }
-  if Gen.whole().target == "wasm" {
-    Machine.jump(end)
-    Machine.place_label(short)
-    read_short(outside)
-  } else {
-    Gen.add_cold(ColdShort(short, end, outside))
-  }
-  Machine.place_label(end)
 }
 fn read_short(outside: Option<Int>) needs Machine {
   match outside {

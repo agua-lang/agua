@@ -414,6 +414,7 @@ layer Wasm(
     become code = w_op(w_is_short(code), 13)
     become fixes = fixes.push(code.byte_count()).push(label)
   }
+  fn inline_size() -> Bool { false }
   fn load_short_byte(outside: Int) {
     become code = w_op(w_op(w_op(w_number(w_op(w_number(w_get(w_get(code, 1), 0), 254), 131), 1), 136), 90), 13)
     become fixes = fixes.push(code.byte_count()).push(outside)

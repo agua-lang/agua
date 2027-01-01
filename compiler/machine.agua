@@ -206,6 +206,8 @@ service Machine {
   fn store_item(slow: Int)
   // Jumps if the text in register 0 is a short one, as `short_text` makes them.
   fn jump_if_short(label: Int)
+  // Return true if the machine read either representation's length in place.
+  fn inline_size() -> Bool
   // As `load_item`, for a byte of a short text.
   fn load_short_byte(outside: Int)
   // Sum a validated text range (owner, offset, length in 0, 1, 2).
@@ -1141,6 +1143,7 @@ layer X64(
     become code = code.push_bytes(424, 2).push_bytes(34063, 2).push_bytes(0, 4)
     become fixes = fixes.push(code.byte_count() - 4).push(label)
   }
+  fn inline_size() -> Bool { false }
   fn load_short_byte(outside: Int) {
     // movzx r11d, al; shr r11d, 1; cmp rcx, r11; jae ..
     become code = x_regs(code.push_bytes(3635810116, 4).push_bytes(15454529, 3), 57, 1, 11, 1).push_bytes(33551, 2).push_bytes(0, 4)
@@ -2017,6 +2020,11 @@ layer Arm64(
     become code = a_word(code, 4064280607)
     become fixes = fixes.push(code.byte_count()).push(label)
     become code = a_word(code, 1409286145)
+  }
+  fn inline_size() -> Bool {
+    // tbnz x0, 0, +12; ldr x0, [x0, 16]; b +8; ubfx x0, x0, 1, 7
+    become code = a_word(a_word(a_mem(a_word(code, 922746976), true, 0, 0, 16), 335544322), 3544259584)
+    true
   }
   fn load_short_byte(outside: Int) {
     // ubfx x16, x0, 1, 7; cmp x1, x16; b.hs ..
