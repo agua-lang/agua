@@ -211,6 +211,8 @@ service Machine {
   // Sum a validated text range (owner, offset, length in 0, 1, 2).
   // Work backwards: the header makes a partial first word safe to load.
   fn sum_text()
+  // Bytes in 0, a positive multiple of 32 words in 1. Return -1 if unsupported.
+  fn sum_words(big: Bool)
   // Advance pointer 0 over whole printable ASCII blocks before end pointer 1.
   fn skip_printable()
   // Scan heap text 0 from index 1 using a 256-byte stop table in 2.
@@ -760,6 +762,28 @@ layer X64(
     become code = code.push_bytes(147655821, 7).push_bytes(15258440, 3).push_bytes(53641, 2).push_bytes(55799, 2).push_bytes(254401, 3).push_bytes(14734152, 3)
     // movq xmm2,rax; psadbw xmm2,xmm0; paddq xmm1,xmm2; done: movq rax,xmm1
     become code = code.push_bytes(895199692902, 5).push_bytes(3505786726, 4).push_bytes(3402895206, 4).push_bytes(861108389990, 5)
+  }
+  fn sum_words(big: Bool) {
+    // The cached VBMI bit implies AVX-512F and BW with OS support.
+    become code = for b in [65,246,195,2,117,12,72,199,192,255,255,255,255,233,if big { 197 } else { 145 },0,0,0,
+      72,131,192,32,98,241,125,72,239,192,98,241,117,72,239,201,98,241,109,72,239,210,98,241,101,72,239,219]
+      with out = x_features(code) { out.push_bytes(b, 1) }
+    if big { become code = for b in [98,242,125,72,90,37,143,0,0,0] with out = code { out.push_bytes(b, 1) } }
+    // vpmovzxdq from four 32-byte ranges; optionally reverse each low dword.
+    become code = for b in [98,242,125,72,53,40,98,226,125,72,53,64,1,98,226,125,72,53,72,2,98,226,125,72,53,80,3]
+      with out = code { out.push_bytes(b, 1) }
+    if big {
+      become code = for b in [98,242,85,72,0,236,98,226,125,64,0,196,98,226,117,64,0,204,98,226,109,64,0,212]
+        with out = code { out.push_bytes(b, 1) }
+    }
+    // vpaddq into four independent sums, then fold to one lane.
+    become code = for b in [98,241,253,72,212,197,98,177,245,72,212,200,98,177,237,72,212,209,98,177,229,72,212,218,
+      72,131,232,128,72,131,233,32,117,if big { 171 } else { 195 },98,241,253,72,212,193,98,241,237,72,212,211,
+      98,241,253,72,212,194,98,243,253,72,59,193,1,197,253,212,193,196,227,125,57,193,1,197,249,212,193,
+      197,241,115,216,8,197,249,212,193,196,225,249,126,192,197,248,119] with out = code { out.push_bytes(b, 1) }
+    if big {
+      become code = for b in [235,16,3,2,1,0,128,128,128,128,11,10,9,8,128,128,128,128] with out = code { out.push_bytes(b, 1) }
+    }
   }
   fn count_utf8() {
     // Keiser and Lemire's UTF-8 lookup algorithm. Keep the current-byte lookup's
@@ -1727,6 +1751,16 @@ layer Arm64(
       // sum: fmov d0,x0; uaddlv h0,v0.8b; umov w1,v0.h[0]; add x16,x16,x1; done: mov x0,x16
       2657550336, 774912000, 235027457, 2332099088, 2853176288,
     ] with out = code { a_word(out, word) }
+  }
+  fn sum_words(big: Bool) {
+    // Skip the header, clear v0..3, load 16 words into v4..7, optionally rev32.
+    become code = for word in [2432729088,1862329344,1862329345,1862329346,1862329347,2906657796,2906725382]
+      with out = code { a_word(out, word) }
+    if big { become code = for word in [1847593092,1847593125,1847593158,1847593191] with out = code { a_word(out, word) } }
+    // uadalp widens before adding pairs. Fold the four accumulators with add/addp.
+    become code = for word in [1856006272,1856006305,1856006338,1856006371,2432761856,4043325473,
+      if big { 1426062977 } else { 1426063105 },1323402240,1323533378,1323467776,1592899584,2657484800]
+      with out = code { a_word(out, word) }
   }
   fn floating(name: Str) {
     // fmov d0,x0; fmov d1,x1; operation; fmov x0,d0

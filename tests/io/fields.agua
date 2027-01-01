@@ -54,3 +54,16 @@ test "signed widths and both unsigned halves preserve all bits" (n: Int) {
   assert io::i16_le(le, 1)? == s16 && io::i16_be(be, 7)? == s16
   assert io::i32_le(le, 1)? == s32 && io::i32_be(be, 5)? == s32
 }
+
+fn word_checks() -> Int fails io::FieldError {
+  let data = for i in 0..67 with b = empty_bytes() { b.push_bytes(2147483648 + i, 4) }
+  for count in [0, 31, 32, 33, 64, 67] {
+    let le = for i in 0..count with n = -7 { n + io::u32_le(data, i * 4)? }
+    let be = for i in 0..count with n = 9 { n + io::u32_be(data, i * 4)? }
+    let indices = count * (count - 1) / 2
+    assert le == -7 + count * 2147483648 + indices
+    assert be == 9 + count * 128 + indices * 16777216
+  }
+  let short = data.copy_bytes(0, 130)
+  for i in 0..64 with n = 0 { n + io::u32_le(short, i * 4)? }
+}

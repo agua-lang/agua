@@ -175,6 +175,109 @@ fn counts_bytes(e: TExpr, id: Int) -> Bool {
   match e.kind { KCall("byte_count", _, args) => reads_id(args[0], id), _ => false }
 }
 
+fn binary_parts(e: TExpr, op: Str) -> List<TExpr> fails Unit {
+  match e.kind { KBin(s, x, y) => if s == op { [x, y] } else { fail () }, _ => fail () }
+}
+
+fn field_byte(e: TExpr, data: Int, at: Int, offset: Int) -> Bool {
+  match e.kind {
+    KCall("byte_at", _, args) => reads_id(args[0], data) && (if offset == 0 { reads_id(args[1], at) } else {
+      match args[1].kind { KBin("+", a, b) => reads_id(a, at) && constant(b) == Some(offset), _ => false }
+    })
+    _ => false
+  }
+}
+
+// Recover the byte order from both halves, including the weights of all four bytes.
+fn half_order(e: TExpr, data: Int, at: Int, offset: Int) -> Bool fails Unit {
+  let pair = binary_parts(e, "+")?
+  let big = match pair[0].kind { KBin("*", _, _) => true, _ => false }
+  let scaled = binary_parts(if big { pair[0] } else { pair[1] }, "*")?
+  if constant(scaled[1]) != Some(256) || !field_byte(if big { scaled[0] } else { pair[0] }, data, at, offset) ||
+      !field_byte(if big { pair[1] } else { scaled[0] }, data, at, offset + 1) { fail () }
+  big
+}
+
+fn word_order(f: TFunc) -> Bool fails Unit {
+  let data = f.params[0]
+  let at = f.params[1]
+  let body = match f.body.kind { KBlock(xs) => xs, _ => fail () }
+  if body.len() != 4 || f.post.len() != 1 { fail () }
+  let range = binary_parts(f.post[0], "&&")?
+  let min = binary_parts(range[0], ">=")?
+  let max = binary_parts(range[1], "<=")?
+  if !reads_id(min[0], f.result) || constant(min[1]) != Some(0) || !reads_id(max[0], f.result) || constant(max[1]) != Some(4294967295) { fail () }
+  let guard = match body[0].kind { KIf(c, _, None) => binary_parts(c, "||")?, _ => fail () }
+  let before = binary_parts(guard[0], "<")?
+  let after = binary_parts(guard[1], ">")?
+  let last = binary_parts(after[1], "-")?
+  if !reads_id(before[0], at) || constant(before[1]) != Some(0) || !reads_id(after[0], at) ||
+      !counts_bytes(last[0], data) || constant(last[1]) != Some(4) { fail () }
+  let sum = binary_parts(body[3], "+")?
+  let high = binary_parts(sum[0], "*")?
+  if constant(high[1]) != Some(65536) { fail () }
+  let big = match body[1].kind {
+    KLet(id, x) => {
+      let be = half_order(x, data, at, 0)?
+      if !reads_id(if be { high[0] } else { sum[1] }, id) { fail () }
+      be
+    }
+    _ => fail ()
+  }
+  match body[2].kind {
+    KLet(id, x) => if half_order(x, data, at, 2)? != big || !reads_id(if big { sum[1] } else { high[0] }, id) { fail () }
+    _ => fail ()
+  }
+  big
+}
+
+// Sum a prefix of complete blocks. At most 2^31-1 unsigned words fit in Int
+// even at their maximum. Their partial sums are monotone, so one checked add
+// suffices. On overflow replay the original loop to trap at the right input.
+fn sum_word_prefix(l: TLoop, k: Int, end: Operand) needs Gen, Machine fails Unit {
+  if constant(l.iter) != Some(0) { fail () }
+  let a = must(l.acc)
+  let sum = binary_parts(only(l.body), "+")?
+  if !reads_id(sum[0], a.id) { fail () }
+  let call = match sum[1].kind { KTry(x) => x, _ => fail () }
+  let w = Gen.whole()
+  match call.kind {
+    KCall(name, _, args) => {
+      let item = match w.items.lookup(name) { Some(x) => x, _ => fail () }
+      if !small_reader(item) { fail () }
+      let data = match args[0].kind { KVar(id, _) => id, _ => fail () }
+      let index = binary_parts(args[1], "*")?
+      if !reads_id(index[0], l.id) || constant(index[1]) != Some(4) { fail () }
+      let f = match check_alone(w.names, w.source, item) { TypedFunction(_, t) => t, _ => fail () }
+      let big = word_order(f)?
+      let slow = Machine.new_label()
+      match end { Num(n) => Machine.number(0, n), InSlot(s) => Machine.load_slot(0, s), Second => fail () }
+      Machine.apply(OpCompare, Num(32), None)
+      Machine.jump_if(if_less(), slow)
+      Machine.apply(OpCompare, Num(2147483647), None)
+      Machine.jump_if(if_more(), slow)
+      Machine.apply(OpAnd, Num(-32), None)
+      let words = stash(TyInt)
+      Machine.apply(OpMul, Num(4), None)
+      Machine.load_slot(1, Gen.var_slot(data))
+      Machine.load_at(1, 1, 16)
+      Machine.apply(OpCompare, Second, None)
+      Machine.jump_if(if_more(), slow)
+      Machine.load_slot(0, Gen.var_slot(data))
+      Machine.load_slot(1, words)
+      Machine.sum_words(big)
+      Machine.apply(OpCompare, Num(0), None)
+      Machine.jump_if(if_less(), slow)
+      Machine.apply(OpAdd, InSlot(Gen.var_slot(a.id)), Some(slow))
+      Machine.store_slot(Gen.var_slot(a.id), 0)
+      Machine.load_slot(0, words)
+      Machine.store_slot(k, 0)
+      Machine.place_label(slow)
+    }
+    _ => fail ()
+  }
+}
+
 fn single_binding(p: TPat, tag: Int) -> Int fails Unit {
   match p {
     PVariant(_, n, args) => if n == tag && args.len() == 1 {

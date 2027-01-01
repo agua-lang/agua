@@ -1773,6 +1773,7 @@ fn loop_over(ty: Ty, l: TLoop) needs Gen, Machine {
   let k = if over_list { Gen.new_slot() } else { from }
   if over_list { Machine.clear_slot(k) }
   let native = !over_list && can_batch(l)
+  if native && ty == TyInt { let _ = sum_word_prefix(l, k, end) catch { _ => () } }
   let split = if native && ty == TyInt && Gen.whole().target.ends_with("x64") { feedback(l, must(l.acc).id) } else { None }
   match split {
     Some(f) => feedback_loop(f, k, end)

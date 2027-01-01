@@ -50,20 +50,15 @@ pub fn u32_le(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 
   if at < 0 || at > data.byte_count() - 4 { fail missing(data.byte_count(), at, 4) }
   let low = data.byte_at(at) + data.byte_at(at + 1) * 256
   let high = data.byte_at(at + 2) + data.byte_at(at + 3) * 256
-  combine(high, low)
+  high * 65536 + low
 }
 
 pub fn u32_be(data: Bytes, at: Int) -> Int fails FieldError ensures result >= 0 && result <= 4294967295 {
   if at < 0 || at > data.byte_count() - 4 { fail missing(data.byte_count(), at, 4) }
   let high = data.byte_at(at) * 256 + data.byte_at(at + 1)
   let low = data.byte_at(at + 2) * 256 + data.byte_at(at + 3)
-  combine(high, low)
+  high * 65536 + low
 }
-
-fn combine(high: Int, low: Int) -> Int
-  requires high >= 0 && high <= 65535 && low >= 0 && low <= 65535
-  ensures result >= 0 && result <= 4294967295
-{ high * 65536 + low }
 
 // Int is signed. Keep both halves nonnegative even when the top bit is set.
 pub fn u64_le(data: Bytes, at: Int) -> U64 fails FieldError

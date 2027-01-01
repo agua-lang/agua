@@ -86,5 +86,6 @@ fn main() needs Console fails io::Problem {
     assert read([data.copy_bytes(0, i), data.copy_bytes(i, data.byte_count())], 64)? == want
   }
   output_checks() catch { _ => { assert false } }
+  assert (word_checks() catch { e => { assert e == io::ShortField(128, 4, 2); -1 } }) == -1
   Console.print("lines ok")
 }
