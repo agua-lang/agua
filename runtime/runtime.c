@@ -1650,6 +1650,10 @@ static R host_Subprocess_collect(P ticket, Type *t, Type *e) {
   D(result)->f[0] = (I)statuses;
   D(result)->f[1] = (I)keep(j->data[1]);
   D(result)->f[2] = (I)keep(j->data[2]);
+#ifdef F_SETNOSIGPIPE
+    // Darwin sends SIGPIPE to the process, where the thread that blocks it cannot stop it.
+    if (ok && !i && fcntl(j->streams[i].fd, F_SETNOSIGPIPE, 1)) ok = false;
+#endif
   free_job(j);
   return (R){0, (I)some(t, (I)result)};
 }
