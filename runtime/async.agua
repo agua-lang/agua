@@ -249,36 +249,37 @@ fn rt_queue_file(slot: Int, request: Int) -> Int {
   let page = rt_load(slot + 24)
   let op = rt_load(request + 16)
   let arg = rt_load(request + 24)
-  let opening = op == 4 || op == 5
-  let id = if op >= 6 { rt_load(arg + 24) } else { 0 }
+  let opening = op == 5 || op == 6
+  let id = if op >= 7 { rt_load(arg + 24) } else { 0 }
   let handles = page + 9216
   let index = if opening { rt_free_index(handles, 32, 0) } else { bit_and(id, 63) }
   let stream = handles + index * 32
-  let cap = if op == 6 { rt_load(request + 32) } else if op == 3 { 1048576 } else if op == 0 { 256 } else { 0 }
+  let cap = if op == 7 { rt_load(request + 32) } else if op == 3 || op == 4 { 131072 } else if op == 0 { 256 } else { 0 }
   if index < 0 { 0 }
-  else if op < 6 && (!rt_good_path(arg) || op == 2 && !rt_good_path(rt_load(request + 32))) { 4 }
-  else if op >= 6 && (id <= 0 || rt_load(stream) != id) { 4 }
-  else if op >= 6 && rt_load(stream + 8) != 0 { 5 }
-  else if op == 6 && (cap <= 0 || cap > 1048576 || rt_load(rt_load(stream + 24) + 16) != 4) { 4 }
-  else if op == 7 && (rt_load(rt_load(request + 32) + 16) > 1048576 || rt_load(rt_load(stream + 24) + 16) != 5) { 4 }
+  else if op < 7 && (!rt_good_path(arg) || op == 2 && !rt_good_path(rt_load(request + 32))) { 4 }
+  else if op >= 7 && (id <= 0 || rt_load(stream) != id) { 4 }
+  else if op >= 7 && rt_load(stream + 8) != 0 { 5 }
+  else if op == 7 && (cap <= 0 || cap > 1048576 || rt_load(rt_load(stream + 24) + 16) != 5) { 4 }
+  else if op == 8 && (rt_load(rt_load(request + 32) + 16) > 1048576 || rt_load(rt_load(stream + 24) + 16) != 6) { 4 }
   else {
     let lane = rt_file_lane(page)
     if lane <= 0 { if lane == 0 { 0 } else { 6 } } else {
       if opening { rt_store(stream, rt_load(page + 16) + index) }
-      if op >= 4 { rt_store(stream + 8, 1) }
+      if op >= 5 { rt_store(stream + 8, 1) }
       rt_store(slot + 32, 0)
       rt_store(slot + 40, request)
       rt_store(slot + 48, stream)
       // Read directly into the eventual Bytes. Keep the 64 KiB chunk class in the owner's
       // free list rather than mapping and unmapping pages for every read.
-      let size = if op == 6 { cap + 33 } else { cap }
-      let buffer = if size == 0 { 0 } else if op == 6 && size > 65536 && size <= 131072 {
+      let size = if op == 7 { cap + 33 } else { cap }
+      let buffer = if size == 0 { 0 } else if op != 0 && size > 65536 && size <= 131072 {
         rt_alloc_large(size, rt_big_class(size, 1), true)
       } else { rt_alloc(size) }
-      if op == 6 { rt_store(buffer + 24, cap) }
+      if op == 7 { rt_store(buffer + 24, cap) }
       rt_store(slot + 64, buffer)
       rt_store(slot + 72, cap)
       rt_store(slot + 80, lane)
+      rt_store(slot + 96, 0)
       rt_store(lane + 16, rt_load(lane + 16) + 1)
       let tail = rt_claim(lane + 32, 0)
       rt_store(lane + 64 + bit_and(tail, 3) * 8, slot)
@@ -302,12 +303,13 @@ fn rt_file_run(slot: Int, request: Int) -> Int {
   if op == 0 { rt_syscall(332, -100, rt_at(arg), 256, 579, buffer, 0) }
   else if op == 1 { rt_syscall(258, -100, rt_at(arg), 511, 0, 0, 0) }
   else if op == 2 { rt_syscall(264, -100, rt_at(arg), -100, rt_at_too(rt_load(request + 32)), 0, 0) }
-  else if op == 3 { rt_walk(-100, rt_at(arg), buffer, 0, 0, 0) }
-  else if op == 4 || op == 5 { rt_open(arg, if op == 4 { 524288 } else { 524865 }, 438) }
+  else if op == 3 { rt_read_folder(slot, arg) }
+  else if op == 4 { rt_resolve(rt_at(arg), buffer) }
+  else if op == 5 || op == 6 { rt_open(arg, if op == 5 { 524288 } else { 524865 }, 438) }
   else {
     let f = rt_load(rt_load(slot + 48) + 16)
-    if op == 6 { rt_chunk(f, buffer + 32, rt_load(slot + 72)) }
-    else if op == 7 {
+    if op == 7 { rt_chunk(f, buffer + 32, rt_load(slot + 72)) }
+    else if op == 8 {
       let bytes = rt_load(request + 32)
       rt_write(f, bytes + 32, rt_load(bytes + 16))
     } else { rt_syscall(3, f, 0, 0, 0, 0, 0) }
@@ -329,17 +331,18 @@ fn host_FileSystem_collect(ticket: Int, t: Int, e: Int) -> Int fails Int {
     let buffer = rt_load(slot + 64)
     let lane = rt_load(slot + 80)
     let result = if code == -1000000 { rt_case(e, 2) } else if code < 0 {
-      let path = rt_load((if op >= 6 { rt_load(stream + 24) } else { request }) + 24)
+      let path = rt_load((if op >= 7 { rt_load(stream + 24) } else { request }) + 24)
       rt_wrapped(e, 7, rt_file_error(rt_keep(path), code, rt_field_type(e, 7)))
-    } else { rt_some(t, rt_file_result(rt_field_type(t, 1), op, stream, code, buffer)) }
-    if op >= 4 { rt_store(stream + 8, 0) }
-    if op == 4 || op == 5 {
+    } else { rt_some(t, rt_file_result(rt_field_type(t, 1), op, slot, code)) }
+    if op >= 5 { rt_store(stream + 8, 0) }
+    if op == 5 || op == 6 {
       if code < 0 { rt_store(stream, 0) } else { rt_store(stream + 16, code); rt_store(stream + 24, rt_keep(request)) }
     }
-    if op == 8 && code != -1000000 { rt_rel(rt_load(stream + 24)); rt_store(stream, 0) }
-    if op == 6 {
+    if op == 9 && code != -1000000 { rt_rel(rt_load(stream + 24)); rt_store(stream, 0) }
+    if op == 7 {
       if code <= 0 { rt_give_back(buffer, rt_load(slot + 72) + 33) }
     } else if buffer != 0 { rt_give_back(buffer, rt_load(slot + 72)) }
+    if rt_load(slot + 96) != 0 { let _ = rt_syscall(11, rt_load(slot + 96), rt_load(slot + 104), 0, 0, 0, 0) }
     rt_rel(request)
     rt_store(lane + 16, rt_load(lane + 16) - 1)
     rt_async_release(slot)
@@ -347,7 +350,8 @@ fn host_FileSystem_collect(ticket: Int, t: Int, e: Int) -> Int fails Int {
     result
   }
 }
-fn rt_file_result(t: Int, op: Int, stream: Int, code: Int, b: Int) -> Int {
+fn rt_file_result(t: Int, op: Int, slot: Int, code: Int) -> Int {
+  let b = rt_load(slot + 64)
   if op == 0 {
     let info = rt_data(4, rt_field_type(t, 1), 0)
     let mode = bit_and(rt_load(b + 28), 61440)
@@ -357,82 +361,145 @@ fn rt_file_result(t: Int, op: Int, stream: Int, code: Int, b: Int) -> Int {
     rt_store(info + 48, rt_load(b + 112) * 1000 + rt_low_result(rt_load(b + 120)) / 1000000)
     rt_wrapped(t, 1, info)
   } else if op == 3 {
-    let names = rt_walk_names(b, b + code, rt_list(rt_field_type(t, 2), 0, 8))
-    rt_sort(names, rt_load(names + 16) / 2)
-    rt_wrapped(t, 2, names)
-  } else if op == 4 || op == 5 { rt_wrapped(t, 3, rt_wrapped(rt_field_type(t, 3), 0, rt_load(stream))) }
-  else if op == 6 && code == 0 { rt_case(t, 5) }
-  else if op == 6 {
+    let list = rt_field_type(t, 2)
+    let n = rt_load(slot + 112)
+    let out = rt_list(list, n, n)
+    rt_folder_entries(rt_load(slot + 88), out + 32, rt_load(list + 8))
+    rt_wrapped(t, 2, out)
+  } else if op == 4 { rt_wrapped(t, 3, rt_text(b, code))
+  } else if op == 5 || op == 6 { rt_wrapped(t, 4, rt_wrapped(rt_field_type(t, 4), 0, rt_load(rt_load(slot + 48)))) }
+  else if op == 7 && code == 0 { rt_case(t, 6) }
+  else if op == 7 {
     rt_store(b, 1)
-    rt_store(b + 8, rt_field_type(t, 4))
+    rt_store(b + 8, rt_field_type(t, 5))
     rt_store(b + 16, code)
     rt_store_byte(b + 32 + code, 0)
-    rt_wrapped(t, 4, b)
+    rt_wrapped(t, 5, b)
   }
   else { rt_case(t, 0) }
 }
-fn rt_walk_names(at: Int, end: Int, names: Int) -> Int {
-  if at >= end { names } else {
-    let n = rt_c_size(at, 0)
-    rt_walk_names(at + n + 1, end, rt_push(names, rt_text(at, n)))
+// `at` is an entry of the sorted chain, and `to` the place for it in the list.
+fn rt_folder_entries(at: Int, to: Int, t: Int) {
+  if at != 0 {
+    let kinds = rt_load(rt_case(t, 0) + 8)
+    let type = rt_load_byte(at + 18)
+    let entry = rt_data(2, t, 0)
+    rt_store(entry + 24, rt_text(at + 19, rt_load_byte(at + 16) + rt_load_byte(at + 17) * 256))
+    rt_store(entry + 32, rt_case(kinds, if type == 8 { 0 } else if type == 4 { 1 } else if type == 10 { 2 } else { 3 }))
+    rt_store(to, entry)
+    rt_folder_entries(rt_load(at), to + 8, t)
   }
 }
 
-// Pack NUL-terminated paths in the owner's buffer. Reopen children relative to the directory we
-// examined, never through a symlink. Windows pins the ancestors and opens reparse points themselves.
-fn rt_walk(folder: Int, path: Int, out: Int, used: Int, offset: Int, depth: Int) -> Int {
-  if depth >= 64 { -40 } else {
-    let name = if rt_on("windows") { path } else { path + offset }
-    // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. Linux ARM64 uses different bits for the latter two.
-    let flags = if rt_on("linux-arm64") { 573440 } else if rt_on("android-arm64") { 573440 } else { 720896 }
-    let f = rt_syscall(257, folder, name, flags, 0, 0, 0)
-    if f < 0 { f } else {
-      let entries = rt_alloc(32768)
-      let end = rt_walk_blocks(f, path, out, used, depth, entries)
-      rt_give_back(entries, 32768)
-      rt_close(f)
-      end
+// The worker reads what getdents64 returns: 8 bytes each for the file's number and its place, 2 for the size of
+// the entry, 1 for its type, and the name with a zero. Afterwards an entry holds the next one in order of names, the
+// first bytes of its name as a number, and the size of its name. A large folder gets pages of its own.
+fn rt_read_folder(slot: Int, path: Int) -> Int {
+  // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. Linux ARM64 uses different bits for the latter two.
+  let flags = if rt_on("linux-arm64") { 573440 } else if rt_on("android-arm64") { 573440 } else { 720896 }
+  let f = rt_open(path, flags, 0)
+  if f < 0 { f } else {
+    rt_store(slot + 88, 0)
+    rt_store(slot + 112, 0)
+    let used = rt_folder_blocks(slot, f, rt_load(slot + 64), 131072, 0)
+    let n = if used > 0 { rt_folder_chain(slot, f, if rt_load(slot + 96) != 0 { rt_load(slot + 96) } else { rt_load(slot + 64) }, used, 0) } else { used }
+    rt_close(f)
+    if n > 1 { rt_store(slot + 88, rt_names_sorted(rt_load(slot + 88), n)) }
+    rt_store(slot + 112, n)
+    n
+  }
+}
+fn rt_folder_blocks(slot: Int, f: Int, b: Int, room: Int, used: Int) -> Int {
+  // Windows needs up to this much for the names that it returns at once.
+  if room - used < 32768 {
+    let larger = if room >= 67108864 { -7 } else { rt_syscall(9, 0, room * 2, 3, 34, -1, 0) }
+    if larger < 0 { larger } else {
+      rt_copy(larger, b, used)
+      if rt_load(slot + 96) != 0 { let _ = rt_syscall(11, b, room, 0, 0, 0, 0) }
+      rt_store(slot + 96, larger)
+      rt_store(slot + 104, room * 2)
+      rt_folder_blocks(slot, f, larger, room * 2, used)
     }
+  } else {
+    let n = rt_syscall(217, f, b + used, room - used, 0, 0, 0)
+    if n < 0 { n } else if n == 0 { used } else { rt_folder_blocks(slot, f, b, room, used + n) }
   }
 }
-fn rt_walk_blocks(f: Int, path: Int, out: Int, used: Int, depth: Int, entries: Int) -> Int {
-  let n = rt_syscall(217, f, entries, 32768, 0, 0, 0)
-  if n < 0 { n } else if n == 0 { used } else {
-    let next = rt_walk_entries(f, path, out, used, depth, entries, entries + n)
-    if next < 0 { next } else { rt_walk_blocks(f, path, out, next, depth, entries) }
-  }
-}
-fn rt_walk_entries(f: Int, path: Int, out: Int, used: Int, depth: Int, at: Int, end: Int) -> Int {
-  if at >= end { used } else {
+// Links the entries, last one first, and returns how many there are.
+fn rt_folder_chain(slot: Int, f: Int, at: Int, left: Int, count: Int) -> Int {
+  if left <= 0 { count } else {
     let name = at + 19
+    let size = rt_load_byte(at + 16) + rt_load_byte(at + 17) * 256
     let n = rt_c_size(name, 0)
-    let next = at + rt_load_byte(at + 16) + rt_load_byte(at + 17) * 256
     let skip = rt_load_byte(name) == 46 && (n == 1 || n == 2 && rt_load_byte(name + 1) == 46)
-    let after = if skip { used } else { rt_walk_child(f, path, out, used, depth, name, n) }
-    if after < 0 { after } else { rt_walk_entries(f, path, out, after, depth, next, end) }
+    // Some file systems do not say what an entry is.
+    let code = if !skip && rt_load_byte(at + 18) == 0 { rt_entry_type(f, name) } else { 0 }
+    if code < 0 { code } else {
+      if !skip {
+        rt_store(at, rt_load(slot + 88))
+        rt_store(at + 8, rt_name_key(name, 0, n, 0))
+        rt_store_byte(at + 16, n)
+        rt_store_byte(at + 17, rt_shr(n, 8))
+        if code > 0 { rt_store_byte(at + 18, code) }
+        rt_store(slot + 88, at)
+      }
+      rt_folder_chain(slot, f, at + size, left - size, if skip { count } else { count + 1 })
+    }
   }
 }
-fn rt_walk_child(f: Int, path: Int, out: Int, used: Int, depth: Int, name: Int, n: Int) -> Int {
-  let len = rt_c_size(path, 0)
-  let last = rt_load_byte(path + len - 1)
-  // C: means the current folder on that drive, whereas C:/ means its root.
-  let slash = if rt_on("windows") { last != 47 && last != 92 && !(len == 2 && last == 58) } else { last != 47 }
-  let offset = if slash { len + 1 } else { len }
-  let after = used + offset + n + 1
-  if after > 1048576 { -7 } else {
-    let child = out + used
-    rt_copy(child, path, len)
-    if slash {
-      // Extended Windows paths do not translate forward slashes.
-      let sep = if rt_on("windows") { if len >= 4 && rt_load_byte(path) == 92 && rt_load_byte(path + 1) == 92 { 92 } else { 47 } } else { 47 }
-      rt_store_byte(child + len, sep)
-    }
-    rt_copy(child + offset, name, n + 1)
-    let info = rt_alloc(256)
-    let part = if rt_on("windows") { child } else { name }
-    let code = rt_syscall(332, f, part, 256, 579, info, 0)
-    let directory = code == 0 && bit_and(rt_load(info + 28), 61440) == 16384
-    rt_give_back(info, 256)
-    if code < 0 { code } else if directory { rt_walk(f, child, out, after, offset, depth + 1) } else { after }
+fn rt_entry_type(f: Int, name: Int) -> Int {
+  let info = rt_alloc(256)
+  let done = rt_syscall(332, f, name, 256, 1, info, 0)
+  let type = rt_shr(bit_and(rt_load(info + 28), 61440), 12)
+  rt_give_back(info, 256)
+  // An entry that is gone by now is no mistake. It counts as neither a file nor a folder.
+  if done == -2 { 1 } else if done < 0 { done } else if type == 0 { 1 } else { type }
+}
+// The first eight bytes, so that comparing two numbers compares most names. Signed comparison needs the flipped bit.
+fn rt_name_key(name: Int, i: Int, n: Int, key: Int) -> Int {
+  if i == 8 { bit_xor(key, -9223372036854775807 - 1) }
+  else { rt_name_key(name, i + 1, n, rt_shl(key, 8) + (if i < n { rt_load_byte(name + i) } else { 0 })) }
+}
+fn rt_names_sorted(first: Int, n: Int) -> Int {
+  if n == 1 { rt_store(first, 0); first } else {
+    let half = n / 2
+    let middle = rt_names_skip(first, half)
+    let a = rt_names_sorted(first, half)
+    let b = rt_names_sorted(middle, n - half)
+    rt_names_merge(rt_global(123), a, b)
+    rt_load(rt_global(123))
+  }
+}
+fn rt_names_skip(at: Int, n: Int) -> Int { if n == 0 { at } else { rt_names_skip(rt_load(at), n - 1) } }
+fn rt_names_merge(to: Int, a: Int, b: Int) {
+  if a == 0 { rt_store(to, b) } else if b == 0 { rt_store(to, a) } else {
+    let x = rt_load(a + 8)
+    let y = rt_load(b + 8)
+    if x < y || x == y && rt_name_before(a + 19, b + 19) { rt_store(to, a); rt_names_merge(a, rt_load(a), b) }
+    else { rt_store(to, b); rt_names_merge(b, a, rt_load(b)) }
+  }
+}
+fn rt_name_before(a: Int, b: Int) -> Bool {
+  let x = rt_load_byte(a)
+  let y = rt_load_byte(b)
+  if x == y && x != 0 { rt_name_before(a + 1, b + 1) } else { x < y }
+}
+
+// Where a path really leads: absolute, without links, `.` and `..`.
+fn rt_resolve(path: Int, out: Int) -> Int {
+  if rt_on("windows") { rt_windows_resolve(path, out) }
+  else if rt_on("linux") { rt_linux_resolve(path, out) }
+  else if rt_on("android") { rt_linux_resolve(path, out) }
+  else if rt_library("realpath", path, out, 0, 0, 0, 0) == 0 { rt_mistake() } else { rt_c_size(out, 0) }
+}
+fn rt_linux_resolve(path: Int, out: Int) -> Int {
+  // O_PATH | O_CLOEXEC asks for no right to read.
+  let f = rt_syscall(257, -100, path, 2621440, 0, 0, 0)
+  if f < 0 { f } else {
+    let own = rt_show_int(rt_ptr("/proc/self/fd/"), f)
+    let n = rt_syscall(267, -100, rt_at(own), out, 131072, 0, 0)
+    rt_rel(own)
+    rt_close(f)
+    n
   }
 }
