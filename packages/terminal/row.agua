@@ -1,0 +1,149 @@
+// A row keeps its text and its styles apart. While it holds only printable ASCII, the text has one byte to a cell, so most output is
+// copied as it came. Otherwise (`form` is odd) each cell has 4 bytes: a scalar, or `marked` and the number of a text with
+// several scalars. A wide character has `lead` in its first cell and `tail` in its second. `form` has 2 added when the
+// text goes on in the next row, and 4 when its last cell is blank because a wide character did not fit there. Styles have 8 bytes to a cell. Cells past the end of either are blank or plain.
+fn marked() -> Int { 8388608 }
+fn lead() -> Int { 16777216 }
+fn tail() -> Int { 33554432 }
+fn is_wide(form: Int) -> Bool { bit_and(form, 1) == 1 }
+fn unit(form: Int) -> Int { if is_wide(form) { 4 } else { 1 } }
+
+fn least(a: Int, b: Int) -> Int ensures result <= a && result <= b { if a < b { a } else { b } }
+fn most(a: Int, b: Int) -> Int ensures result >= a && result >= b { if a > b { a } else { b } }
+
+// Appends `n` cells. A blank in text is a space.
+fn fill(b: Bytes, width: Int, n: Int, value: Int) -> Bytes {
+  if n <= 0 { b }
+  else if width == 1 && n >= 8 { fill(b.push_bytes(value * 72340172838076673, 8), width, n - 8, value) }
+  else { fill(b.push_bytes(value, width), width, n - 1, value) }
+}
+fn reach(b: Bytes, width: Int, x: Int, value: Int) -> Bytes { fill(b, width, x - b.byte_count() / width, value) }
+
+// Takes `cut` cells out at `x` and puts `put` others there, and keeps at most `limit`.
+fn splice(b: Bytes, width: Int, x: Int, cut: Int, put: Int, value: Int, limit: Int) -> Bytes {
+  let size = b.byte_count() / width
+  if x + cut >= size {
+    let start = if x < size { b.copy_bytes(0, x * width) } else { b }
+    if put == 0 { start } else { reach(start, width, x, if width == 8 { 0 } else { 32 }).fill(width, least(put, limit - x), value) }
+  } else {
+    let end = least(size, limit - put + cut)
+    let start = b.copy_bytes(0, x * width).fill(width, least(put, limit - x), value)
+    if end <= x + cut { start } else { start.push_all(b.copy_bytes((x + cut) * width, end * width)) }
+  }
+}
+
+// Gives `n` cells from `x` on a style.
+fn paint(styles: Bytes, x: Int, n: Int, pen: Int) -> Bytes {
+  let size = styles.byte_count() / 8
+  if x >= size {
+    if pen == 0 { styles } else { reach(styles, 8, x, 0).fill(8, n, pen) }
+  } else {
+    let inside = least(n, size - x)
+    let over = for i in x..x + inside with s = styles { s.set_bytes(i * 8, pen, 8) }
+    if pen == 0 { over } else { over.fill(8, n - inside, pen) }
+  }
+}
+
+// Writes printable ASCII from `data` over a row that has only that.
+fn type_over(line: Bytes, x: Int, data: Bytes, from: Int, to: Int) -> Bytes {
+  if from >= to { line }
+  else if x >= line.byte_count() { append(line, data, from, to) }
+  else if to - from >= 8 && x + 8 <= line.byte_count() {
+    type_over(line.set_bytes(x, data.number_at(from, 8), 8), x + 8, data, from + 8, to)
+  }
+  else { type_over(line.set_bytes(x, data.byte_at(from), 1), x + 1, data, from + 1, to) }
+}
+fn append(line: Bytes, data: Bytes, from: Int, to: Int) -> Bytes {
+  if to - from >= 8 { append(line.push_bytes(data.number_at(from, 8), 8), data, from + 8, to) }
+  else if from < to { append(line.push_bytes(data.byte_at(from), 1), data, from + 1, to) }
+  else { line }
+}
+
+fn widened(line: Bytes) -> Bytes {
+  for i in 0..line.byte_count() with b = empty_bytes() { b.push_bytes(line.byte_at(i), 4) }
+}
+fn cell_at(line: Bytes, form: Int, x: Int) -> Int {
+  let n = unit(form)
+  if (x + 1) * n > line.byte_count() { 32 } else { line.number_at(x * n, n) }
+}
+fn set_cell(line: Bytes, x: Int, cell: Int) -> Bytes {
+  if x * 4 == line.byte_count() { line.push_bytes(cell, 4) }
+  else if x * 4 > line.byte_count() { reach(line, 4, x, 32).push_bytes(cell, 4) }
+  else { line.set_bytes(x * 4, cell, 4) }
+}
+// Before cells from `x` to `end` change, blanks the other half of a wide character at either edge.
+fn parted(line: Bytes, x: Int, end: Int) -> Bytes {
+  let first = if x > 0 && bit_and(cell_at(line, 1, x), tail()) != 0 { line.set_bytes(x * 4 - 4, 32, 4) } else { line }
+  if bit_and(cell_at(first, 1, end), tail()) != 0 { first.set_bytes(end * 4, 32, 4) } else { first }
+}
+
+// One row, for the functions here. Its form can change.
+pub struct Row { line: Bytes, styles: Bytes, form: Int, marks: List<Str> }
+fn empty_row() -> Row { Row { line: empty_bytes(), styles: empty_bytes(), form: 0, marks: [] } }
+
+// `size` cells of one row and then `n` cells of another.
+fn followed(a: Row, size: Int, b: Row, n: Int) -> Row {
+  if size == 0 { Row { line: part(b.line, 0, n * unit(b.form)), styles: part(b.styles, 0, n * 8), form: bit_and(b.form, 1), marks: b.marks } } else {
+    let wide = is_wide(a.form) || is_wide(b.form)
+    let line = if wide && !is_wide(a.form) { widened(a.line) } else { a.line }
+    let more = if wide && !is_wide(b.form) { widened(b.line) } else { b.line }
+    let width = if wide { 4 } else { 1 }
+    let marks = a.marks.len()
+    let moved = if marks == 0 || b.marks == [] { more } else {
+      for i in 0..more.byte_count() / 4 with c = more {
+        let cell = c.number_at(i * 4, 4)
+        if has_bit(cell, marked()) { c.set_bytes(i * 4, cell + marks, 4) } else { c }
+      }
+    }
+    let own = least(moved.byte_count(), n * width)
+    Row {
+      line: if own == 0 { line } else { reach(line, width, size, 32).push_all(moved.copy_bytes(0, own)) },
+      styles: if b.styles.byte_count() == 0 { a.styles } else {
+        reach(a.styles, 8, size, 0).push_all(part(b.styles, 0, n * 8))
+      },
+      form: if wide { 1 } else { 0 }, marks: a.marks ++ b.marks
+    }
+  }
+}
+// The cells from `from` to `to`, where half a wide character is a blank.
+fn piece_of(r: Row, from: Int, to: Int) -> Row {
+  let width = unit(r.form)
+  let line = part(r.line, from * width, to * width)
+  let whole = if !is_wide(r.form) { line } else {
+    let a = if has_bit(cell_at(line, 1, 0), tail()) { line.set_bytes(0, 32, 4) } else { line }
+    let end = a.byte_count() / 4 - 1
+    if end >= 0 && has_bit(cell_at(a, 1, end), lead()) { a.set_bytes(end * 4, 32, 4) } else { a }
+  }
+  compacted(Row { line: whole, styles: part(r.styles, from * 8, to * 8), form: bit_and(r.form, 1), marks: r.marks })
+}
+// Forgets the texts that no cell has any more, so a row that is written again and again does not grow.
+fn compacted(r: Row) -> Row {
+  if r.marks == [] { r } else {
+    for i in 0..r.line.byte_count() / 4 with q = (Row { ..r, marks: [] }) {
+      let cell = q.line.number_at(i * 4, 4)
+      if !has_bit(cell, marked()) { q } else {
+        let n = q.marks.len()
+        Row { ..q, line: q.line.set_bytes(i * 4, bit_and(cell, lead()) + marked() + n, 4), marks: q.marks.push(mark_at(r, bit_and(cell, 2097151))) }
+      }
+    }
+  }
+}
+fn part(b: Bytes, from: Int, to: Int) -> Bytes {
+  let n = b.byte_count()
+  if from == 0 && to >= n { b } else if from >= n { empty_bytes() } else { b.copy_bytes(from, most(from, least(to, n))) }
+}
+
+// The text of a row without the blanks at its end.
+fn row_of(r: Row) -> Str {
+  let all = if !is_wide(r.form) { r.line } else {
+    for i in 0..r.line.byte_count() / 4 with b = empty_bytes() {
+      let cell = r.line.number_at(i * 4, 4)
+      let n = bit_and(cell, 2097151)
+      if has_bit(cell, tail()) { b } else if has_bit(cell, marked()) { b.push_text(mark_at(r, n)) } else { b.push_scalar(n) }
+    }
+  }
+  let end = solid(all, all.byte_count())
+  all.copy_text(0, end)
+}
+fn mark_at(r: Row, n: Int) -> Str { if n < r.marks.len() { r.marks[n] } else { "" } }
+fn solid(b: Bytes, n: Int) -> Int { if n > 0 && b.byte_at(n - 1) == 32 { solid(b, n - 1) } else { n } }

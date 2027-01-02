@@ -1,0 +1,44 @@
+// Runs what `update` says in an emulator and looks at its screen.
+fn after(old: terminal::Screen, new: terminal::Screen) -> terminal::Screen {
+  let first = terminal::feed(ran(old.lines.len(), old.columns, "rubbish^[[7m^[[2;1Hmore"), terminal::update(None, old)).emulator
+  terminal::screen(terminal::feed(first, terminal::update(Some(old), new)).emulator)
+}
+fn same(a: terminal::Screen, b: terminal::Screen) -> Bool {
+  for y in 0..b.lines.len() with ok = a.columns == b.columns && a.cursor == b.cursor {
+    for x in 0..b.columns with ok = ok { ok && terminal::cell(a, y, x) == terminal::cell(b, y, x) }
+  }
+}
+fn drawn(first: Str, at: Int, second: Str, style: terminal::Style) -> terminal::Screen {
+  terminal::write(terminal::write(terminal::blank(3, 9), 1, at, first, style), 1, 1, second, terminal::plain())
+}
+
+test "an update shows the new screen"(a: Str, b: Str, c: Str, at: Int, style: terminal::Style) {
+  let shift = bit_and(at, 7) - 3
+  let old = drawn(a, shift, b, style)
+  let new = terminal::Screen { ..drawn(c, 0, a, style), cursor: Some(terminal::Place { row: 2, column: bit_and(at, 7) }) }
+  assert same(after(old, new), new) && same(after(new, old), old)
+  assert terminal::update(Some(new), new).byte_count() == 0
+}
+
+test "writing and placing" {
+  let s = terminal::write(terminal::blank(2, 6), 0, 1, "a中b", terminal::plain())
+  assert terminal::row_text(s, 0) == " a中b"
+  // Half a wide character is a blank, and what is outside is left out.
+  assert terminal::row_text(terminal::write(s, 0, 3, "xyzuv", terminal::plain()), 0) == " a xyz"
+  assert terminal::write(s, 2, 0, "x", terminal::plain()) == s && terminal::write(s, 0, 6, "x", terminal::plain()) == s
+  assert terminal::row_text(terminal::write(s, 1, 0, "a\nb", terminal::plain()), 1) == "a�b"
+  let inner = terminal::write(terminal::blank(2, 2), 1, 0, "é", terminal::plain())
+  let both = terminal::place(s, 0, 2, inner)
+  assert terminal::row_text(both, 0) == " a  b" && terminal::row_text(both, 1) == "  é"
+  assert terminal::row_text(terminal::place(s, -1, 5, inner), 0) == " a中bé"
+  assert terminal::width("a中é") == 4 && terminal::width("") == 0
+}
+
+test "an update says little" {
+  let old = terminal::write(terminal::blank(3, 40), 1, 0, "one two three", terminal::plain())
+  let new = terminal::write(old, 1, 4, "TWO", terminal::plain())
+  assert told(terminal::update(Some(old), new)) == "^[[?2026h^[[2;5HTWO^[[?2026l"
+  assert told(terminal::update(Some(new), terminal::blank(3, 40))) == "^[[?2026h^[[2;1H^[[K^[[?2026l"
+  let cursor = terminal::Screen { ..old, cursor: Some(terminal::Place { row: 0, column: 1 }) }
+  assert told(terminal::update(Some(old), cursor)) == "^[[1;2H^[[?25h" && told(terminal::update(Some(cursor), old)) == "^[[?25l"
+}

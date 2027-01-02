@@ -1,0 +1,79 @@
+// A new size for an emulator. The normal screen and its history break their lines again, and the alternate screen is cut, since
+// programs draw it again anyway. Tell the program about the size through its pseudo-terminal.
+struct Flow { rows: List<Row>, open: Row, size: Int, at: Int, y: Int, x: Int, top: Int }
+
+pub fn resize(made: Emulator, rows: Int, columns: Int) -> Emulator {
+  let e = sound(made)
+  let rows = most(least(rows, 10000), 1)
+  let columns = most(least(columns, 10000), 1)
+  if rows == e.page.rows && columns == e.page.columns { e } else {
+    Emulator { ..e, page: refit(e.page, rows, columns, !e.alternate), other: refit(e.other, rows, columns, e.alternate) }
+  }
+}
+
+fn refit(before: Page, rows: Int, columns: Int, flows: Bool) -> Page {
+  let p = closed(before)
+  let o = p.old
+  let n = o.lines.len()
+  let used = for y in p.y + 1..p.rows with used = p.y + 1 {
+    let s = slot(p, y)
+    // When the page gets shorter, empty rows in a color are the first to go.
+    if p.lines[s].line.byte_count() > 0 || p.lines[s].styles.byte_count() > 0 && (y < rows || rows >= p.rows) { y + 1 } else { used }
+  }
+  let empty = p.none
+  let start = Flow { rows: [], open: empty, size: 0, at: -1, y: 0, x: 0, top: 0 }
+  let flow = for i in 0..n + used with f = start {
+    let r = if i < n { o.lines[(o.start + i) % n] } else { p.lines[slot(p, i - n)] }
+    let f = if i == n { Flow { ..f, top: f.rows.len() + f.size / columns } } else { f }
+    let f = if i == n + p.y { Flow { ..f, at: f.size + p.x } } else { f }
+    let on = flows && p.columns != columns && bit_and(r.form, 2) != 0 && i + 1 < n + used
+    if on { gather_row(f, r, p.columns - bit_and(r.form, 4) / 4) } else {
+      // Blanks at the end are not text, but the cursor keeps its place behind them.
+      let text = if bit_and(r.form, 2) != 0 { p.columns - bit_and(r.form, 4) / 4 } else { written(r, least(most(r.line.byte_count() / unit(r.form), r.styles.byte_count() / 8), p.columns)) }
+      let all = gather_row(f, r, if i == n + p.y { most(text, least(p.x + 1, p.columns)) } else { text })
+      cut(Flow { ..all, open: empty, size: 0 }, all.open, all.size, 0, columns, flows, bit_and(r.form, 6))
+    }
+  }
+  // What is above the page goes to the history. Rows come back from there only if the cursor was in the last one.
+  let first = most(flow.rows.len() - rows, if p.y + 1 < p.rows { flow.top } else { 0 })
+  let blank = page(rows, columns, o.limit)
+  let old = for i in 0..first with old = blank.old { archive(old, flow.rows[i]) }
+  let lines = for i in first..flow.rows.len() with lines = blank.lines { lines.set(i - first, flow.rows[i]) }
+  let y = most(flow.y - first, 0)
+  let s = p.saved
+  let saved = if s.x == p.x && s.y == p.y { Saved { ..s, x: flow.x, y } } else { Saved { ..s, x: least(s.x, columns), y: least(s.y, rows - 1) } }
+  let tabs = for i in 0..columns with b = empty_bytes() {
+    b.push_bytes(if i < p.columns { p.tabs.byte_at(i) } else if i % 8 == 0 { 1 } else { 0 }, 1)
+  }
+  let r = lines[y]
+  Page {
+    ..blank, old, y, x: if flow.y < first { 0 } else { flow.x }, lines: lines.set(y, p.none), line: r.line, styles: r.styles,
+    form: r.form, marks: r.marks, pen: p.pen, wraps: p.wraps, inserts: p.inserts, origin: p.origin, last: p.last, sets: p.sets,
+    at: p.at, saved, tabs
+  }
+}
+// Puts the row of the cursor back with the others.
+fn closed(p: Page) -> Page { Page { ..p, lines: p.lines.set(slot(p, p.y), held(p)) } }
+
+fn written(r: Row, n: Int) -> Int {
+  if n == 0 || cell_at(r.line, r.form, n - 1) != 32 || n * 8 <= r.styles.byte_count() && r.styles.number_at(n * 8 - 8, 8) != 0 { n }
+  else { written(r, n - 1) }
+}
+// Adds a row to the open line, as `n` cells.
+fn gather_row(f: Flow, r: Row, n: Int) -> Flow { Flow { ..f, size: f.size + n, open: followed(f.open, f.size, r, n) } }
+
+// Breaks an open line into rows of the new width, or only keeps the first one.
+fn cut(f: Flow, r: Row, size: Int, from: Int, columns: Int, flows: Bool, last: Int) -> Flow {
+  let wide = is_wide(r.form)
+  let room = least(size - from, columns)
+  // A wide character at the edge goes to the next row, unless no row has room for it.
+  let split = wide && columns > 1 && from + room < size && has_bit(cell_at(r.line, 1, from + room), tail())
+  let n = if split { room - 1 } else { room }
+  let more = flows && from + n < size
+  let piece = piece_of(r, from, from + n)
+  let form = piece.form + (if more { if split { 6 } else { 2 } } else if n == columns { last } else { 0 })
+  let here = f.at >= from && (f.at < from + n || !more)
+  let rows = f.rows.push(Row { ..piece, form })
+  let next = if here { Flow { ..f, y: f.rows.len(), x: least(f.at - from, if f.at > size || !flows { columns - 1 } else { columns }), at: -1, rows } } else { Flow { ..f, rows } }
+  if more { cut(next, r, size, from + n, columns, flows, last) } else { next }
+}

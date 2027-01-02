@@ -1,0 +1,113 @@
+// What to send to a terminal that shows `old` so that it shows `new`. Use None for the first one and after the terminal changed its
+// size, when nobody knows what it shows. The terminal must be in raw mode, where `tty::Terminal.open` puts it.
+pub fn update(old: Option<Screen>, new: Screen) -> Bytes {
+  match old {
+    Some(o) => if o.lines.len() == new.lines.len() && o.columns == new.columns { changes(o, new, empty_bytes()) } else { update(None, new) }
+    None => {
+      // ESC [ m, ESC [ 2 J and ESC [ ? 2 5 l
+      let start = empty_bytes().push_bytes(7166747, 3).push_bytes(1244814107, 4).push_bytes(118975732079387, 6)
+      let none = empty_row()
+      changes(Screen { ..new, lines: for _ in new.lines with out = [] { out.push(none) }, cursor: None }, new, start)
+    }
+  }
+}
+fn changes(o: Screen, n: Screen, start: Bytes) -> Bytes {
+  let shown = match o.cursor { Some(_) => true, None => false }
+  let bare = start.push_mode("?2026h")
+  let hidden = if shown { bare.push_mode("?25l") } else { bare }
+  let all = draw(hidden, 0, o, n, 0)
+  let drawn = all.byte_count() > hidden.byte_count()
+  if !drawn && start.byte_count() == 0 && o.cursor == n.cursor { start } else {
+    let ready = if drawn || start.byte_count() > 0 { all } else if shown && n.cursor == None { start.push_mode("?25l") } else { start }
+    let placed = match n.cursor {
+      Some(at) => {
+        let moved = ready.push_move(least(most(at.row, 0), n.lines.len() - 1), least(most(at.column, 0), n.columns - 1))
+        if !shown || drawn { moved.push_mode("?25h") } else { moved }
+      }
+      None => ready
+    }
+    if drawn || start.byte_count() > 0 { placed.push_mode("?2026l") } else { placed }
+  }
+}
+fn push_mode(b: Bytes, text: Str) -> Bytes { b.push_bytes(23323, 2).push_text(text) }
+fn push_move(b: Bytes, y: Int, x: Int) -> Bytes { b.push_bytes(23323, 2).push_number(y + 1).push_bytes(59, 1).push_number(x + 1).push_bytes(72, 1) }
+
+fn draw(out: Bytes, pen: Int, o: Screen, n: Screen, y: Int) -> Bytes {
+  if y == n.lines.len() { if pen == 0 { out } else { out.push_bytes(7166747, 3) } } else {
+    let a = o.lines[y]
+    let b = n.lines[y]
+    if a.line == b.line && a.styles == b.styles && bit_and(a.form, 1) == bit_and(b.form, 1) && a.marks == b.marks { draw(out, pen, o, n, y + 1) } else {
+      let end = written(b, least(most(b.line.byte_count() / unit(b.form), b.styles.byte_count() / 8), n.columns))
+      let last = written(a, least(most(a.line.byte_count() / unit(a.form), a.styles.byte_count() / 8), n.columns))
+      let drawn = draw_row(Drawn { out, pen }, a, b, y, 0, -1, end, most(end, last))
+      draw(drawn.out, drawn.pen, o, n, y + 1)
+    }
+  }
+}
+struct Drawn { out: Bytes, pen: Int }
+
+// `at` is the column of the cursor if it is in this row, and -1 if it is not. The new row is blank from `end` on, and both are
+// from `size` on.
+fn draw_row(d: Drawn, a: Row, b: Row, y: Int, x: Int, at: Int, end: Int, size: Int) -> Drawn {
+  let from = next_change(a, b, x, size)
+  if from >= size { d } else if from >= end {
+    // Only blanks are left: erase the rest of the row in the plain style.
+    let moved = if at == from { d.out } else { go_to(d.out, y, at, from) }
+    let plain = if d.pen == 0 { moved } else { moved.push_bytes(7166747, 3) }
+    Drawn { out: plain.push_bytes(4938523, 3), pen: 0 }
+  } else {
+    // Going over a few equal cells costs less than a jump.
+    let start = if at >= 0 && from - at <= 4 && is_simple(b, at, from, d.pen) { at } else { from }
+    let moved = if at == start { d.out } else { go_to(d.out, y, at, start) }
+    let pen = ink_at(b, start)
+    let stop = run_end(b, start, next_same(a, b, from, end), pen)
+    let out = push_cells(push_style(moved, d.pen, pen), b, start, stop)
+    // Terminals do not agree on the width of several scalars in one cell, so say where the cursor is after one.
+    let next = if b.marks != [] && is_marked(b, before_tail(b, stop - 1)) { -1 } else { stop }
+    draw_row(Drawn { out, pen }, a, b, y, stop, next, end, size)
+  }
+}
+fn go_to(out: Bytes, y: Int, at: Int, x: Int) -> Bytes {
+  if at >= 0 && at < x { let b = out.push_bytes(23323, 2); (if x - at == 1 { b } else { b.push_number(x - at) }).push_bytes(67, 1) } else { out.push_move(y, x) }
+}
+fn ink_at(r: Row, x: Int) -> Int { if x * 8 + 8 <= r.styles.byte_count() { r.styles.number_at(x * 8, 8) } else { 0 } }
+fn before_tail(r: Row, x: Int) -> Int { if x > 0 && has_bit(cell_at(r.line, r.form, x), tail()) { x - 1 } else { x } }
+fn same_cell(a: Row, b: Row, x: Int) -> Bool {
+  let p = cell_at(a.line, a.form, x)
+  let q = cell_at(b.line, b.form, x)
+  ink_at(a, x) == ink_at(b, x) && if has_bit(q, marked()) {
+    has_bit(p, marked()) && bit_and(p, lead()) == bit_and(q, lead()) && mark_at(a, bit_and(p, 2097151)) == mark_at(b, bit_and(q, 2097151))
+  } else { p == q }
+}
+// The first cell that differs, where a wide character counts from its first cell.
+fn next_change(a: Row, b: Row, x: Int, size: Int) -> Int {
+  if x >= size { size }
+  else if x + 8 <= size && !is_wide(a.form) && !is_wide(b.form) && x + 8 <= a.line.byte_count() && x + 8 <= b.line.byte_count() &&
+    a.styles.byte_count() == 0 && b.styles.byte_count() == 0 && a.line.number_at(x, 8) == b.line.number_at(x, 8) { next_change(a, b, x + 8, size) }
+  else if same_cell(a, b, x) { next_change(a, b, x + 1, size) } else { before_tail(b, x) }
+}
+fn next_same(a: Row, b: Row, x: Int, end: Int) -> Int {
+  if x >= end { end } else if same_cell(a, b, x) && !has_bit(cell_at(b.line, b.form, x), tail()) { x } else { next_same(a, b, x + 1, end) }
+}
+// Where the style changes, or after a cell with several scalars.
+fn run_end(r: Row, x: Int, end: Int, pen: Int) -> Int {
+  if x >= end { end }
+  else if ink_at(r, x) != pen && !has_bit(cell_at(r.line, r.form, x), tail()) { x }
+  else if r.marks != [] && is_marked(r, x) { if x + 1 < end && has_bit(cell_at(r.line, r.form, x + 1), tail()) { x + 2 } else { x + 1 } }
+  else { run_end(r, x + 1, end, pen) }
+}
+fn is_marked(r: Row, x: Int) -> Bool { has_bit(cell_at(r.line, r.form, x), marked()) }
+fn is_simple(b: Row, x: Int, to: Int, pen: Int) -> Bool {
+  if x >= to { true } else { ink_at(b, x) == pen && cell_at(b.line, b.form, x) < 127 && is_simple(b, x + 1, to, pen) }
+}
+fn push_cells(out: Bytes, r: Row, x: Int, end: Int) -> Bytes {
+  if x >= end { out }
+  else if !is_wide(r.form) {
+    let size = r.line.byte_count()
+    fill(if x < size { append(out, r.line, x, least(end, size)) } else { out }, 1, end - most(x, size), 32)
+  } else {
+    let cell = cell_at(r.line, 1, x)
+    let n = bit_and(cell, 2097151)
+    push_cells(if has_bit(cell, tail()) { out } else if has_bit(cell, marked()) { out.push_text(mark_at(r, n)) } else { out.push_scalar(n) }, r, x + 1, end)
+  }
+}

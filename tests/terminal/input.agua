@@ -1,0 +1,104 @@
+// Adapted from Blood v0.0.30 pkg/terminal/input_tests.blood and pkg/vt/encode_tests.blood (LICENSE-Blood).
+fn heard(text: Str) -> List<terminal::Event> { terminal::decode(terminal::decoder(), raw(text)).events }
+fn key(k: terminal::Key) -> List<terminal::Event> { [terminal::Pressed(k, terminal::bare())] }
+fn held(k: terminal::Key, shift: Bool, alt: Bool, control: Bool) -> List<terminal::Event> { [terminal::Pressed(k, terminal::Held { shift, alt, control })] }
+fn letter(text: Str) -> List<terminal::Event> { key(terminal::Typed(text)) }
+
+test "typed text and control characters" {
+  for text in ["a", "Q", "é", "東", "🦀"] { assert heard(text) == letter(text) }
+  assert heard("^M") == key(terminal::Enter) && heard("^I") == key(terminal::Tab) && heard(lone(127)) == key(terminal::Backspace)
+  assert heard("^A") == held(terminal::Typed("a"), false, false, true) && heard("^Z") == held(terminal::Typed("z"), false, false, true)
+  assert heard("^@") == held(terminal::Typed(" "), false, false, true) && heard("^J") == held(terminal::Typed("j"), false, false, true)
+  assert heard("^[") == key(terminal::Escape) && heard("^[a") == held(terminal::Typed("a"), false, true, false)
+  assert heard("^[^A") == held(terminal::Typed("a"), false, true, true) && heard("^[é") == held(terminal::Typed("é"), false, true, false)
+  assert heard("^[[") == held(terminal::Typed("["), false, true, false) && heard("^[O") == held(terminal::Typed("O"), false, true, false)
+  assert heard("^[^M") == held(terminal::Enter, false, true, false) && heard("ab") == letter("a") ++ letter("b")
+}
+
+test "keys with a sequence" {
+  assert heard("^[[A") == key(terminal::Up) && heard("^[OA") == key(terminal::Up) && heard("^[[1;5C") == held(terminal::Right, false, false, true)
+  assert heard("^[[1;2D") == held(terminal::Left, true, false, false) && heard("^[[H") == key(terminal::Home) && heard("^[OF") == key(terminal::End)
+  assert heard("^[OP") == key(terminal::Function(1)) && heard("^[OS") == key(terminal::Function(4)) && heard("^[[R") == key(terminal::Function(3))
+  assert heard("^[[1;3Q") == held(terminal::Function(2), false, true, false) && heard("^[[15~") == key(terminal::Function(5))
+  assert heard("^[[21~") == key(terminal::Function(10)) && heard("^[[24;2~") == held(terminal::Function(12), true, false, false)
+  assert heard("^[[11~") == key(terminal::Function(1)) && heard("^[[2~") == key(terminal::Insert) && heard("^[[3;5~") == held(terminal::Delete, false, false, true)
+  assert heard("^[[1~") == key(terminal::Home) && heard("^[[8~") == key(terminal::End) && heard("^[[5~^[[6~") == key(terminal::PageUp) ++ key(terminal::PageDown)
+  assert heard("^[[Z") == held(terminal::Tab, true, false, false) && heard("^[OM") == key(terminal::Enter)
+}
+
+test "the keyboard protocol of Kitty" {
+  assert heard("^[[97;5u") == held(terminal::Typed("a"), false, false, true) && heard("^[[27u") == key(terminal::Escape)
+  assert heard("^[[13;2u") == held(terminal::Enter, true, false, false) && heard("^[[97:65;2u") == letter("A") && heard("^[[49:33;2u") == letter("!")
+  assert heard("^[[127;3u") == held(terminal::Backspace, false, true, false) && heard("^[[27;5;13~") == held(terminal::Enter, false, false, true)
+  // A key that goes up is not pressed.
+  assert heard("^[[97;1:3u") == [] && heard("^[[1;3:2A") == held(terminal::Up, false, true, false) && heard("^[[3;1:3~") == []
+  assert heard("^[[55296u") == [terminal::Unknown("[55296u")] && heard("^[[99999999999999999999u") == [terminal::Unknown("[99999999999999999999u")]
+}
+
+test "the mouse" {
+  let none = terminal::bare()
+  let point = heard("^[[<0;10;5M")
+  assert point == [terminal::Pointed(terminal::Press(terminal::LeftButton), terminal::Place { row: 4, column: 9 }, none)]
+  assert heard("^[[<2;1;1m") == [terminal::Pointed(terminal::Release(terminal::RightButton), terminal::Place { row: 0, column: 0 }, none)]
+  assert heard("^[[<20;300;200M") == [terminal::Pointed(terminal::Press(terminal::LeftButton), terminal::Place { row: 199, column: 299 }, terminal::Held { shift: true, alt: false, control: true })]
+  assert heard("^[[<32;11;5M") == [terminal::Pointed(terminal::Drag(terminal::LeftButton), terminal::Place { row: 4, column: 10 }, none)]
+  assert heard("^[[<35;7;2M") == [terminal::Pointed(terminal::Hover, terminal::Place { row: 1, column: 6 }, none)]
+  let wheel = [terminal::WheelUp, terminal::WheelDown, terminal::WheelLeft, terminal::WheelRight]
+  for i in 0..4 { assert heard("^[[<${64 + i};3;3M") == [terminal::Pointed(wheel[i], terminal::Place { row: 2, column: 2 }, none)] }
+  assert heard("^[[<129;4;4M") == [terminal::Unknown("[<129;4;4M")]
+  assert heard("^[[M !!") == [terminal::Pointed(terminal::Press(terminal::LeftButton), terminal::Place { row: 0, column: 0 }, none)]
+}
+
+test "pastes, focus and what is not a key" {
+  assert heard("^[[200~hi^[[Ax^[[201~q") == [terminal::Pasted("hi${control("[")}[Ax")] ++ letter("q") && heard("^[[200~^[[201~") == [terminal::Pasted("")]
+  assert heard("^[[I^[[O") == [terminal::Focused(true), terminal::Focused(false)]
+  assert heard("^[[?62;22c") == [terminal::Unknown("[?62;22c")] && heard("^[]11;rgb:1/2/3^Gq") == [terminal::Unknown("]11;rgb:1/2/3")] ++ letter("q")
+  assert heard("^[[1^[a") == held(terminal::Typed("a"), false, true, false) && heard("^[[201~a") == [terminal::Unknown("[201~")] ++ letter("a")
+}
+fn control(c: Str) -> Str { raw("^" ++ c).copy_text(0, 1) }
+
+test "sequences can arrive in any pieces" {
+  // `tty` keeps ESC and the next two bytes together. Everywhere else the pieces can end.
+  let data = raw("é^[[1;5Cx^[[200~ab^[[Hc^[[201~東^[[<0;2;3M^[]0;t^Gz")
+  let whole = terminal::decode(terminal::decoder(), data).events
+  let n = data.byte_count()
+  for i in 1..n { for j in i..n {
+    if !opens(data, i) && !opens(data, j) {
+      let a = terminal::decode(terminal::decoder(), data.copy_bytes(0, i))
+      let b = terminal::decode(a.decoder, data.copy_bytes(i, j))
+      let c = terminal::decode(b.decoder, data.copy_bytes(j, n))
+      assert a.events ++ b.events ++ c.events == whole
+    }
+  } }
+}
+fn opens(data: Bytes, end: Int) -> Bool { data.byte_at(end - 1) == 27 || end > 1 && data.byte_at(end - 2) == 27 }
+
+fn sent(modes: Str, event: terminal::Event) -> Str { told(terminal::encode(ran(24, 80, modes), event)) }
+fn press(k: terminal::Key, shift: Bool, alt: Bool, control: Bool) -> terminal::Event { terminal::Pressed(k, terminal::Held { shift, alt, control }) }
+
+test "keys for the program inside" {
+  let plain = [terminal::Up, terminal::PageUp, terminal::End, terminal::Function(1), terminal::Function(5), terminal::Enter, terminal::Tab, terminal::Backspace, terminal::Escape]
+  let want = ["^[[A", "^[[5~", "^[[F", "^[OP", "^[[15~", "^M", "^I", lone(127), "^["]
+  for i in 0..plain.len() { assert sent("", press(plain[i], false, false, false)) == want[i] }
+  assert sent("^[[?1h", press(terminal::Up, false, false, false)) == "^[OA" && sent("^[[?1h", press(terminal::Home, false, false, false)) == "^[OH"
+  assert sent("", press(terminal::Right, false, false, true)) == "^[[1;5C" && sent("", press(terminal::Up, false, true, false)) == "^[[1;3A"
+  assert sent("", press(terminal::Insert, true, false, false)) == "^[[2;2~" && sent("", press(terminal::Function(12), false, false, true)) == "^[[24;5~"
+  assert sent("", press(terminal::Typed("a"), false, false, true)) == "^A" && sent("", press(terminal::Typed("a"), false, true, true)) == "^[^A"
+  assert sent("", press(terminal::Typed("["), false, false, true)) == "^[" && sent("", press(terminal::Typed("1"), false, false, true)) == "1"
+  assert sent("", press(terminal::Tab, true, false, false)) == "^[[Z" && sent("", press(terminal::Backspace, false, false, true)) == "^H"
+}
+
+test "the mouse, pastes and focus for the program inside" {
+  let at = terminal::Place { row: 1, column: 2 }
+  let click = terminal::Pointed(terminal::Press(terminal::LeftButton), at, terminal::bare())
+  assert sent("", click) == "" && sent("^[[?1000h^[[?1006h", click) == "^[[<0;3;2M" && sent("^[[?1000h", click) == "^[[M #\""
+  assert sent("^[[?1000h^[[?1006h", terminal::Pointed(terminal::Release(terminal::LeftButton), at, terminal::bare())) == "^[[<0;3;2m"
+  let drag = terminal::Pointed(terminal::Drag(terminal::RightButton), at, terminal::Held { ..terminal::bare(), control: true })
+  assert sent("^[[?1000h^[[?1006h", drag) == "" && sent("^[[?1002h^[[?1006h", drag) == "^[[<50;3;2M"
+  let wheel = terminal::Pointed(terminal::WheelUp, at, terminal::bare())
+  assert sent("", wheel) == "" && sent("^[[?1049h", wheel) == "^[[A^[[A^[[A"
+  // A paste cannot end itself and go on as typed keys.
+  let bad = terminal::Pasted(raw("a^[[201~b^Mc^J").copy_text(0, 11))
+  assert sent("^[[?2004h", bad) == "^[[200~a[201~b^Mc^M^[[201~" && sent("", terminal::Pasted("x")) == "x"
+  assert sent("", terminal::Focused(true)) == "" && sent("^[[?1004h", terminal::Focused(true)) == "^[[I"
+}

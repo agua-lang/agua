@@ -1,0 +1,343 @@
+// A terminal as a value: give it what a program prints, and it has the screen that the program meant. It follows xterm.
+// It has no images, hyperlinks, left and right margins or protected cells, and it reads only UTF-8.
+pub struct Emulator {
+  page: Page, other: Page, alternate: Bool,
+  // See `cursor_keys` and the other bits below.
+  modes: Int,
+  // Which mouse events the program asked for: 0, 9, 1000, 1002 or 1003.
+  mouse: Int, shape: Int,
+  // The start of a sequence whose end has not come yet, and whether to drop a string up to its end.
+  pending: Bytes, dropping: Bool,
+  reply: Bytes, heard: List<Note>,
+}
+// What a program said that is not on the screen. None of it has control characters. `Copied` has what the program wants in
+// the clipboard, in Base64: whether it may do that is up to you.
+pub enum Note { Bell, Title(Str), Folder(Str), Copied(Str) }
+pub struct Fed { emulator: Emulator, reply: Bytes, notes: List<Note> }
+
+fn cursor_keys() -> Int { 1 }
+fn keypad_keys() -> Int { 2 }
+fn pastes() -> Int { 4 }
+fn focuses() -> Int { 8 }
+fn mouse_text() -> Int { 16 }
+fn hides() -> Int { 32 }
+fn wheel_keys() -> Int { 64 }
+fn in_sync() -> Int { 128 }
+fn inverted() -> Int { 256 }
+
+// `history` is how many rows to keep that scrolled off the top.
+pub fn emulator(rows: Int, columns: Int, history: Int) -> Emulator
+  requires rows > 0 && rows <= 10000 && columns > 0 && columns <= 10000 && history >= 0
+{
+  Emulator {
+    page: page(rows, columns, history), other: page(rows, columns, 0), alternate: false, modes: wheel_keys(), mouse: 0, shape: 0,
+    pending: empty_bytes(), dropping: false, reply: empty_bytes(), heard: []
+  }
+}
+
+// Runs what the program printed. Pieces can end anywhere, also inside a character. Send `reply` back to the program.
+pub fn feed(made: Emulator, data: Bytes) -> Fed {
+  let e = sound(made)
+  let all = if e.pending.byte_count() == 0 { data } else { e.pending.push_all(data) }
+  let after = run(Emulator { ..e, pending: empty_bytes() }, all.copy_text(0, all.byte_count()), all, 0)
+  Fed { reply: after.reply, notes: after.heard, emulator: Emulator { ..after, reply: empty_bytes(), heard: [] } }
+}
+
+// `agua test` invents emulators that no function here returns. An empty one takes their place, so that it can search the functions of
+// programs that have one.
+fn sound(e: Emulator) -> Emulator { if is_sound(e.page) && is_sound(e.other) && e.page.rows == e.other.rows && e.page.columns == e.other.columns { e } else { emulator(1, 1, 0) } }
+fn is_sound(p: Page) -> Bool {
+  p.rows > 0 && p.rows <= 10000 && p.columns > 0 && p.columns <= 10000 && p.lines.len() == p.rows && p.first >= 0 && p.first < p.rows &&
+    p.x >= 0 && p.x <= p.columns && p.y >= 0 && p.y < p.rows && p.top >= 0 && p.top < p.bottom && p.bottom <= p.rows &&
+    p.tabs.byte_count() == p.columns && p.saved.x >= 0 && p.saved.y >= 0 && p.old.limit >= 0 && p.old.lines.len() <= p.old.limit &&
+    p.old.start >= 0 && (p.old.start == 0 || p.old.start < p.old.lines.len())
+}
+
+fn run(e: Emulator, text: Str, data: Bytes, i: Int) -> Emulator {
+  if i >= text.size() { e }
+  else if e.dropping {
+    let end = string_end(text, i)
+    if end < 0 {
+      // The last byte could be the first one of the end.
+      let last = text.byte(text.size() - 1) == 27
+      if last { Emulator { ..e, pending: data.copy_bytes(text.size() - 1, text.size()) } } else { e }
+    } else { run(Emulator { ..e, dropping: false }, text, data, after_string(text, end)) }
+  } else {
+    let q = Emulator { ..e, page: ground(e.page, text, data, i) }
+    let at = q.page.at
+    if at >= text.size() { q } else {
+      let next = special(q, text, data, at)
+      run(next, text, data, next.page.at)
+    }
+  }
+}
+fn go_on(e: Emulator, at: Int) -> Emulator { Emulator { ..e, page: Page { ..e.page, at } } }
+fn wait(e: Emulator, text: Str, data: Bytes, at: Int) -> Emulator {
+  Emulator { ..e, pending: data.copy_bytes(at, text.size()), page: Page { ..e.page, at: text.size() } }
+}
+fn say(e: Emulator, text: Str) -> Emulator { Emulator { ..e, reply: e.reply.push_text(text) } }
+fn note(e: Emulator, n: Note) -> Emulator { Emulator { ..e, heard: e.heard.push(n) } }
+
+fn special(e: Emulator, text: Str, data: Bytes, at: Int) -> Emulator {
+  let c = text.byte(at)
+  if c == 7 { go_on(note(e, Bell), at + 1) }
+  // Only the start of a character is left.
+  else if c != 27 || at + 1 >= text.size() { wait(e, text, data, at) }
+  else {
+    let d = text.byte(at + 1)
+    if d == 91 { gather(e, text, data, at + 2, at + 2) }
+    else if d == 93 || d == 80 || d == 88 || d == 94 || d == 95 {
+      let end = string_end(text, at + 2)
+      if end < 0 {
+        if text.size() - at > 8192 { let q = Emulator { ..e, dropping: true }; go_on(q, text.size() - 1) } else { wait(e, text, data, at) }
+      } else {
+        let q = if d == 93 && text.byte(end) != 24 && text.byte(end) != 26 { command(e, text, at + 2, end) } else { e }
+        go_on(q, after_string(text, end))
+      }
+    }
+    else if d >= 32 && d < 48 {
+      if at + 2 >= text.size() { wait(e, text, data, at) } else {
+        let f = text.byte(at + 2)
+        // Something else than a final byte is not part of the sequence.
+        if f < 48 || f > 126 { go_on(e, at + 2) } else { go_on(designate(e, d, f), at + 3) }
+      }
+    }
+    else if d < 32 || d > 126 { go_on(e, at + 1) }
+    else { go_on(escape(e, d), at + 2) }
+  }
+}
+
+// The byte that ends a string: BEL, CAN, SUB or the ESC of its terminator or of a sequence that cuts it short. -1 if it is
+// not there yet, also when the text ends with ESC.
+fn string_end(text: Str, at: Int) -> Int {
+  let i = scan_ascii(text, "", at)
+  if i >= text.size() { -1 } else {
+    let c = text.byte(i)
+    if c == 7 || c == 24 || c == 26 { i }
+    else if c == 27 { if i + 1 < text.size() { i } else { -1 } }
+    else { string_end(text, i + 1) }
+  }
+}
+fn after_string(text: Str, end: Int) -> Int {
+  if text.byte(end) != 27 { end + 1 } else if text.byte(end + 1) == 92 { end + 2 } else { end }
+}
+
+// Runs a control sequence that `ground` left. Controls inside it run first, as if they came before it.
+fn gather(e: Emulator, text: Str, data: Bytes, start: Int, at: Int) -> Emulator {
+  let end = final_byte(text, at, text.size())
+  if end >= 0 { go_on(sequence(e, text, start, end), end + 1) }
+  else if end == -1 { if text.size() - start > 1024 { go_on(e, text.size()) } else { wait(e, text, data, start - 2) } }
+  else { clean(e, text, data, at, data.copy_bytes(start, at)) }
+}
+fn clean(e: Emulator, text: Str, data: Bytes, at: Int, got: Bytes) -> Emulator {
+  if at >= text.size() {
+    let q = go_on(e, at)
+    if got.byte_count() > 1024 { q } else { Emulator { ..q, pending: empty_bytes().push_bytes(23323, 2).push_all(got) } }
+  } else {
+    let c = text.byte(at)
+    if c == 24 || c == 26 { go_on(e, at + 1) }
+    else if c == 27 || c > 127 { go_on(e, at) }
+    else if c == 127 { clean(e, text, data, at + 1, got) }
+    else if c < 32 {
+      let q = if c == 7 { note(e, Bell) } else {
+        Emulator { ..e, page: ground(e.page, text.slice(at, at + 1), data.copy_bytes(at, at + 1), 0) }
+      }
+      clean(q, text, data, at + 1, got)
+    }
+    else if c < 64 { clean(e, text, data, at + 1, got.push_bytes(c, 1)) }
+    else {
+      let n = got.byte_count()
+      go_on(sequence(e, got.push_bytes(c, 1).copy_text(0, n + 1), 0, n), at + 1)
+    }
+  }
+}
+
+fn sequence(e: Emulator, text: Str, start: Int, end: Int) -> Emulator {
+  let c = text.byte(end)
+  let first = text.byte(start)
+  let before = if end > start { text.byte(end - 1) } else { 0 }
+  if end - start > 1024 { e }
+  else if before >= 32 && before < 48 {
+    if before == 32 && c == 113 { Emulator { ..e, shape: least(value_of(number(text, start, 0)), 6) } }
+    else if before == 33 && c == 112 { soft_reset(e) }
+    else if before == 36 && c == 112 {
+      let private = first == 63
+      let n = value_of(number(text, if private { start + 1 } else { start }, 0))
+      say(e, control_text("[${if private { "?" } else { "" }}${n};${mode_state(e, n, private)}\$y"))
+    } else { e }
+  }
+  else if first == 63 {
+    if c == 104 || c == 108 { set_modes(e, text, start + 1, end, c == 104) }
+    else if c == 74 { Emulator { ..e, page: erase_page(e.page, value_of(number(text, start + 1, 0))) } }
+    else if c == 75 { Emulator { ..e, page: erase_row(e.page, value_of(number(text, start + 1, 0))) } }
+    else if c == 110 && value_of(number(text, start + 1, 0)) == 6 { say(e, control_text("[?${position(e.page)}R")) }
+    else { e }
+  }
+  else if first == 62 {
+    if c == 99 && value_of(number(text, start + 1, 0)) == 0 { say(e, control_text("[>1;10;0c")) }
+    else if c == 113 && value_of(number(text, start + 1, 0)) == 0 { say(e, control_text("P>|Agua") ++ control_text("\\")) } else { e }
+  }
+  else if first >= 60 && first < 64 { e }
+  else {
+    let p = control(e.page, text, start, end)
+    if p.at >= 0 { Emulator { ..e, page: p } } else {
+      let n = value_of(number(text, start, 0))
+      let q = Emulator { ..e, page: Page { ..p, at: 0 } }
+      if c == 99 && n == 0 { say(q, control_text("[?62;22c")) }
+      else if c == 110 && n == 5 { say(q, control_text("[0n")) }
+      else if c == 110 && n == 6 { say(q, control_text("[${position(q.page)}R")) }
+      else if (c == 104 || c == 108) && n == 4 { Emulator { ..q, page: Page { ..q.page, inserts: c == 104 } } }
+      else if c == 115 { Emulator { ..q, page: kept(q.page) } }
+      else if c == 117 { Emulator { ..q, page: restored(q.page) } }
+      else if c == 116 && n == 18 { say(q, control_text("[8;${q.page.rows};${q.page.columns}t")) }
+      else { q }
+    }
+  }
+}
+fn control_text(s: Str) -> Str { empty_bytes().push_bytes(27, 1).push_text(s).copy_text(0, s.size() + 1) }
+fn position(p: Page) -> Str { "${p.y + 1 - if p.origin { p.top } else { 0 }};${column(p) + 1}" }
+
+fn escape(e: Emulator, c: Int) -> Emulator {
+  let p = e.page
+  if c == 55 { Emulator { ..e, page: kept(p) } }
+  else if c == 56 { Emulator { ..e, page: restored(p) } }
+  else if c == 68 { Emulator { ..e, page: down(p) } }
+  else if c == 69 { Emulator { ..e, page: down(Page { ..p, x: 0 }) } }
+  else if c == 77 { Emulator { ..e, page: up(p) } }
+  else if c == 72 { Emulator { ..e, page: Page { ..p, tabs: p.tabs.set_bytes(column(p), 1, 1) } } }
+  else if c == 61 { Emulator { ..e, modes: bit_or(e.modes, keypad_keys()) } }
+  else if c == 62 { Emulator { ..e, modes: without(e.modes, keypad_keys()) } }
+  else if c == 90 { say(e, control_text("[?62;22c")) }
+  else if c == 99 { Emulator { ..emulator(p.rows, p.columns, most(p.old.limit, e.other.old.limit)), reply: e.reply, heard: e.heard } }
+  else { e }
+}
+fn designate(e: Emulator, kind: Int, c: Int) -> Emulator {
+  let p = e.page
+  let bit = if kind == 40 { 1 } else if kind == 41 { 2 } else { 0 }
+  if bit != 0 { Emulator { ..e, page: Page { ..p, sets: if c == 48 { bit_or(p.sets, bit) } else { without(p.sets, bit) } } } }
+  else if kind == 35 && c == 56 {
+    // The test pattern of DEC: every cell is an E.
+    let row = fill(empty_bytes(), 1, p.columns, 69)
+    let start = Page { ..p, pen: 0, top: 0, bottom: p.rows, origin: false }
+    let q = for y in 0..p.rows with q = start {
+      Page { ..cleared_row(seat(q, y), y), line: row }
+    }
+    Emulator { ..e, page: Page { ..seat(q, 0), x: 0, pen: p.pen } }
+  } else { e }
+}
+fn kept(p: Page) -> Page { Page { ..p, saved: Saved { x: p.x, y: p.y, pen: p.pen, sets: p.sets, origin: p.origin } } }
+fn restored(p: Page) -> Page {
+  let s = p.saved
+  Page { ..seat(p, least(s.y, p.rows - 1)), x: least(s.x, p.columns), pen: s.pen, sets: s.sets, origin: s.origin }
+}
+fn soft_reset(e: Emulator) -> Emulator {
+  let p = e.page
+  let saved = Saved { x: 0, y: 0, pen: 0, sets: 0, origin: false }
+  Emulator {
+    ..e, modes: without(e.modes, cursor_keys() + keypad_keys() + hides()),
+    page: Page { ..p, pen: 0, top: 0, bottom: p.rows, wraps: true, inserts: false, origin: false, sets: 0, saved }
+  }
+}
+
+fn set_modes(e: Emulator, text: Str, at: Int, end: Int, on: Bool) -> Emulator {
+  let n = number(text, at, 0)
+  let q = set_mode(e, value_of(n), on)
+  let next = after_semicolon(text, place_of(n), end)
+  if next > end { q } else { set_modes(q, text, next, end, on) }
+}
+fn mode_bit(n: Int) -> Int {
+  if n == 1 { cursor_keys() } else if n == 5 { inverted() } else if n == 66 { keypad_keys() } else if n == 1004 { focuses() }
+  else if n == 1006 { mouse_text() } else if n == 1007 { wheel_keys() } else if n == 2004 { pastes() } else if n == 2026 { in_sync() }
+  else { 0 }
+}
+fn set_mode(e: Emulator, n: Int, on: Bool) -> Emulator {
+  let p = e.page
+  let bit = mode_bit(n)
+  if bit != 0 { Emulator { ..e, modes: if on { bit_or(e.modes, bit) } else { without(e.modes, bit) } } }
+  else if n == 25 { Emulator { ..e, modes: if on { without(e.modes, hides()) } else { bit_or(e.modes, hides()) } } }
+  else if n == 7 { Emulator { ..e, page: Page { ..p, wraps: on, x: if on { p.x } else { column(p) } } } }
+  else if n == 6 { Emulator { ..e, page: moved(Page { ..p, origin: on }, 0, 0) } }
+  else if n == 9 || n == 1000 || n == 1002 || n == 1003 {
+    Emulator { ..e, mouse: if on { n } else { 0 } }
+  }
+  else if n == 47 || n == 1047 { if on == e.alternate { e } else { switched(e, !on && n == 1047) } }
+  else if n == 1048 { Emulator { ..e, page: if on { kept(p) } else { restored(p) } } }
+  else if n == 1049 {
+    if on == e.alternate { if on { e } else { Emulator { ..e, page: restored(p) } } }
+    else if on {
+      let q = switched(Emulator { ..e, page: kept(p) }, false)
+      Emulator { ..q, page: cleared_rows(q.page, 0, q.page.rows) }
+    } else { let q = switched(e, false); Emulator { ..q, page: restored(q.page) } }
+  } else { e }
+}
+// The cursor and the way to write go along to the other page, and the cells stay.
+fn switched(e: Emulator, clear: Bool) -> Emulator {
+  let p = e.page
+  let q = Page {
+    ..seat(e.other, p.y), x: p.x, pen: p.pen, wraps: p.wraps, inserts: p.inserts, origin: p.origin, tabs: p.tabs, last: p.last,
+    sets: p.sets, top: p.top, bottom: p.bottom, at: p.at
+  }
+  Emulator { ..e, page: q, other: if clear { cleared_rows(p, 0, p.rows) } else { p }, alternate: !e.alternate }
+}
+// 1 is on and 2 off, and 0 says that there is no such mode here.
+fn mode_state(e: Emulator, n: Int, private: Bool) -> Int {
+  let p = e.page
+  let on = if !private { if n == 4 { Some(p.inserts) } else { None } }
+    else if mode_bit(n) != 0 { Some(has_bit(e.modes, mode_bit(n))) }
+    else if n == 25 { Some(!has_bit(e.modes, hides())) } else if n == 7 { Some(p.wraps) } else if n == 6 { Some(p.origin) }
+    else if n == 9 || n == 1000 || n == 1002 || n == 1003 { Some(e.mouse == n) }
+    else if n == 47 || n == 1047 || n == 1049 { Some(e.alternate) } else { None }
+  match on { None => 0, Some(true) => 1, Some(false) => 2 }
+}
+
+// An operating system command: its number, a semicolon, then text.
+fn command(e: Emulator, text: Str, at: Int, end: Int) -> Emulator {
+  let n = number(text, at, 0)
+  let start = place_of(n)
+  if start == at || start >= end || text.byte(start) != 59 { e } else {
+    let v = value_of(n)
+    if v == 0 || v == 2 { note(e, Title(harmless(text, start + 1, end))) }
+    else if v == 7 { note(e, Folder(harmless(text, start + 1, end))) }
+    else if v == 52 {
+      let data = after_semicolon(text, start + 1, end)
+      // A question mark asks for what the clipboard has, which a program does not get.
+      if data >= end || text.byte(data) == 63 { e } else { note(e, Copied(harmless(text, data, end))) }
+    } else { e }
+  }
+}
+// Text without controls, where what is not UTF-8 is U+FFFD.
+fn harmless(text: Str, from: Int, to: Int) -> Str {
+  let b = push_harmless(empty_bytes(), text.slice(from, to), 0)
+  b.copy_text(0, b.byte_count())
+}
+fn push_harmless(b: Bytes, text: Str, i: Int) -> Bytes {
+  if i >= text.size() { b } else {
+    let found = scalar_at(text, i)
+    let n = if found < 0 { 65533 } else { found / 8 }
+    let more = if n < 32 || n >= 127 && n < 160 { b } else { b.push_scalar(n) }
+    push_harmless(more, text, if found < 0 { text.size() } else { i + bit_and(found, 7) })
+  }
+}
+
+// What the terminal shows now.
+pub fn screen(e: Emulator) -> Screen { scrolled(e, 0) }
+
+// How many rows are kept that scrolled off the top.
+pub fn history(e: Emulator) -> Int { e.page.old.lines.len() }
+
+// What the terminal shows when it is scrolled back by this many rows, or as far as it goes.
+pub fn scrolled(made: Emulator, back: Int) -> Screen {
+  let e = sound(made)
+  let p = e.page
+  let old = p.old.lines
+  let n = least(most(back, 0), old.len())
+  let all = p.lines.set(slot(p, p.y), held(p))
+  // The first rows come from the history and the rest from the page, and both are rings.
+  let lines = if n == 0 && p.first == 0 { all } else {
+    for y in 0..p.rows with out = [] {
+      out.push(if y < n { old[(p.old.start + old.len() - n + y) % old.len()] } else { all[slot(p, y - n)] })
+    }
+  }
+  let cursor = if has_bit(e.modes, hides()) || p.y + n >= p.rows { None } else { Some(Place { row: p.y + n, column: column(p) }) }
+  Screen { lines, columns: p.columns, cursor }
+}

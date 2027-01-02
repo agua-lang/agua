@@ -1,0 +1,107 @@
+// How a cell looks. `Indexed` is one of the 256 colors of a terminal: the first 16 follow its theme.
+pub enum Color { Default, Indexed(Int), Rgb(Int, Int, Int) }
+pub enum Underline { Plain, Single, Double, Curly, Dotted, Dashed }
+pub struct Style {
+  ink: Color, paper: Color, underline: Underline, bold: Bool, dim: Bool, italic: Bool, blink: Bool, reversed: Bool,
+  hidden: Bool, struck: Bool, overlined: Bool,
+} where is_color(ink) && is_color(paper)
+
+fn is_color(c: Color) -> Bool {
+  match c { Default => true, Indexed(n) => is_byte(n), Rgb(r, g, b) => is_byte(r) && is_byte(g) && is_byte(b) }
+}
+fn is_byte(n: Int) -> Bool { n >= 0 && n < 256 }
+
+// The style to start from: `Style { ..plain(), bold: true }`.
+pub fn plain() -> Style {
+  Style {
+    ink: Default, paper: Default, underline: Plain, bold: false, dim: false, italic: false, blink: false, reversed: false,
+    hidden: false, struck: false, overlined: false,
+  }
+}
+
+// Rows keep a style as a number, so 0 is the plain one. Bits 0 to 24 are the ink and 25 to 49 the paper: 0 for the default,
+// n + 1 for an indexed color, and 2^24 plus the three bytes for any other.
+fn bold_bit() -> Int { 1125899906842624 }
+fn dim_bit() -> Int { 2251799813685248 }
+fn italic_bit() -> Int { 4503599627370496 }
+fn underline_unit() -> Int { 9007199254740992 }
+fn blink_bit() -> Int { 72057594037927936 }
+fn reversed_bit() -> Int { 144115188075855872 }
+fn hidden_bit() -> Int { 288230376151711744 }
+fn struck_bit() -> Int { 576460752303423488 }
+fn overlined_bit() -> Int { 1152921504606846976 }
+fn ink_bits() -> Int { 33554431 }
+fn paper_bits() -> Int { 1125899873288192 }
+
+fn packed_color(c: Color) -> Int {
+  match c { Default => 0, Indexed(n) => n + 1, Rgb(r, g, b) => 16777216 + r * 65536 + g * 256 + b }
+}
+fn color_of(n: Int) -> Color {
+  if n <= 0 { Default } else if n <= 256 { Indexed(n - 1) }
+  else { Rgb(bit_and(n / 65536, 255), bit_and(n / 256, 255), bit_and(n, 255)) }
+}
+fn bit_if(on: Bool, bit: Int) -> Int { if on { bit } else { 0 } }
+fn packed(s: Style) -> Int {
+  let line = match s.underline { Plain => 0, Single => 1, Double => 2, Curly => 3, Dotted => 4, Dashed => 5 }
+  packed_color(s.ink) + packed_color(s.paper) * 33554432 + line * underline_unit() + bit_if(s.bold, bold_bit()) +
+    bit_if(s.dim, dim_bit()) + bit_if(s.italic, italic_bit()) + bit_if(s.blink, blink_bit()) +
+    bit_if(s.reversed, reversed_bit()) + bit_if(s.hidden, hidden_bit()) + bit_if(s.struck, struck_bit()) +
+    bit_if(s.overlined, overlined_bit())
+}
+fn has_bit(n: Int, bit: Int) -> Bool { bit_and(n, bit) != 0 }
+fn style_of(n: Int) -> Style {
+  let line = bit_and(n / underline_unit(), 7)
+  Style {
+    ink: color_of(bit_and(n, ink_bits())), paper: color_of(bit_and(n / 33554432, ink_bits())),
+    underline: if line == 1 { Single } else if line == 2 { Double } else if line == 3 { Curly } else if line == 4 { Dotted }
+      else if line == 5 { Dashed } else { Plain },
+    bold: has_bit(n, bold_bit()), dim: has_bit(n, dim_bit()), italic: has_bit(n, italic_bit()),
+    blink: has_bit(n, blink_bit()), reversed: has_bit(n, reversed_bit()), hidden: has_bit(n, hidden_bit()),
+    struck: has_bit(n, struck_bit()), overlined: has_bit(n, overlined_bit()),
+  }
+}
+
+test "a packed style keeps everything"(s: Style) { assert style_of(packed(s)) == s }
+
+// Writes the change from one style to another. 27 is the byte that starts a control sequence.
+fn push_style(b: Bytes, old: Int, new: Int) -> Bytes {
+  if old == new { b }
+  else if new == 0 { b.push_bytes(7166747, 3) }
+  else {
+    // Most attributes cannot be turned off alone, so start again when one goes away.
+    let gone = bit_and(bit_and(old, -1125899906842624), bit_xor(new, -1))
+    let from = if gone == 0 { old } else { 0 }
+    let more = bit_xor(from, new)
+    let start = if gone == 0 { b.push_bytes(23323, 2) } else { b.push_bytes(3169051, 3) }
+    // Each parameter ends with a semicolon, and the last one becomes the final letter.
+    let first = if gone == 0 { start } else { start.push_bytes(59, 1) }
+    let flags = first.push_flag(more, bold_bit(), 1).push_flag(more, dim_bit(), 2).push_flag(more, italic_bit(), 3)
+      .push_flag(more, blink_bit(), 5).push_flag(more, reversed_bit(), 7).push_flag(more, hidden_bit(), 8)
+      .push_flag(more, struck_bit(), 9).push_flag(more, overlined_bit(), 53)
+    let line = bit_and(new / underline_unit(), 7)
+    let lined = if line == bit_and(from / underline_unit(), 7) { flags }
+      else if line == 1 { flags.push_text("4;") } else { flags.push_text("4:").push_number(line).push_bytes(59, 1) }
+    let inked = if bit_and(more, ink_bits()) == 0 { lined } else { lined.push_color(bit_and(new, ink_bits()), 30) }
+    let all = if bit_and(more, paper_bits()) == 0 { inked } else { inked.push_color(bit_and(new / 33554432, ink_bits()), 40) }
+    all.set_bytes(all.byte_count() - 1, 109, 1)
+  }
+}
+fn push_flag(b: Bytes, more: Int, bit: Int, n: Int) -> Bytes {
+  if bit_and(more, bit) == 0 { b } else { b.push_number(n).push_bytes(59, 1) }
+}
+fn push_color(b: Bytes, c: Int, base: Int) -> Bytes {
+  let named = if c == 0 { b.push_number(base + 9) }
+    else if c <= 8 { b.push_number(base + c - 1) }
+    else if c <= 16 { b.push_number(base + c + 51) }
+    else if c <= 256 { b.push_number(base + 8).push_text(";5;").push_number(c - 1) }
+    else {
+      b.push_number(base + 8).push_text(";2;").push_number(bit_and(c / 65536, 255)).push_bytes(59, 1)
+        .push_number(bit_and(c / 256, 255)).push_bytes(59, 1).push_number(bit_and(c, 255))
+    }
+  named.push_bytes(59, 1)
+}
+fn push_number(b: Bytes, n: Int) -> Bytes requires n >= 0 {
+  if n < 10 { b.push_bytes(48 + n, 1) }
+  else if n < 100 { b.push_bytes(48 + n / 10 + (48 + n % 10) * 256, 2) }
+  else { push_number(b, n / 100).push_bytes(48 + n / 10 % 10 + (48 + n % 10) * 256, 2) }
+}

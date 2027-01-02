@@ -1,0 +1,172 @@
+// Adapted from Blood v0.0.30 pkg/vt/vt_tests.blood and ops_m2_tests.blood (LICENSE-Blood), and recordings of vttest from Alacritty
+// v0.17.0 alacritty_terminal/tests/ref (LICENSE-Alacritty).
+
+fn show(e: terminal::Emulator, text: Str) -> terminal::Emulator { terminal::feed(e, raw(text)).emulator }
+fn ran(rows: Int, columns: Int, text: Str) -> terminal::Emulator { show(terminal::emulator(rows, columns, 100), text) }
+fn lines(e: terminal::Emulator) -> List<Str> {
+  let s = terminal::screen(e)
+  for y in 0..s.lines.len() with out = [] { out.push(terminal::row_text(s, y)) }
+}
+fn at(e: terminal::Emulator) -> List<Int> {
+  match terminal::screen(e).cursor { Some(p) => [p.row, p.column], None => [] }
+}
+fn look(e: terminal::Emulator, row: Int, column: Int) -> terminal::Style
+  requires row >= 0 && row < terminal::screen(e).lines.len() && column >= 0 && column < terminal::screen(e).columns
+{ terminal::cell(terminal::screen(e), row, column).style }
+fn reply(rows: Int, columns: Int, text: Str) -> Str {
+  told(terminal::feed(terminal::emulator(rows, columns, 0), raw(text)).reply)
+}
+fn notes(text: Str) -> List<terminal::Note> { terminal::feed(terminal::emulator(3, 24, 0), raw(text)).notes }
+
+fn recorded(data: Str, want: Str, rows: Int, columns: Int) -> Bool {
+  let bytes = empty_bytes().push_text(data)
+  let whole = terminal::feed(terminal::emulator(rows, columns, 0), bytes).emulator
+  // Seven bytes at a time, so sequences and characters are cut everywhere.
+  let n = bytes.byte_count()
+  let cut = for i in 0..n / 7 + 1 with e = terminal::emulator(rows, columns, 0) {
+    terminal::feed(e, bytes.copy_bytes(i * 7, if i * 7 + 7 < n { i * 7 + 7 } else { n })).emulator
+  }
+  lines(whole).join("\n") ++ "\n" == want && terminal::screen(whole) == terminal::screen(cut)
+}
+test "recordings of vttest" {
+  assert recorded(embed "recordings/vttest_cursor_movement_1.txt", embed "recordings/vttest_cursor_movement_1.screen.txt", 29, 105)
+  assert recorded(embed "recordings/vttest_insert.txt", embed "recordings/vttest_insert.screen.txt", 29, 105)
+  assert recorded(embed "recordings/vttest_origin_mode_1.txt", embed "recordings/vttest_origin_mode_1.screen.txt", 29, 105)
+  assert recorded(embed "recordings/vttest_origin_mode_2.txt", embed "recordings/vttest_origin_mode_2.screen.txt", 29, 105)
+  assert recorded(embed "recordings/vttest_scroll.txt", embed "recordings/vttest_scroll.screen.txt", 29, 105)
+  assert recorded(embed "recordings/vttest_tab_clear_set.txt", embed "recordings/vttest_tab_clear_set.screen.txt", 31, 116)
+}
+
+test "attributes, colors and underlines" {
+  let e = ran(3, 80, "^[[1;3;4;7;9;31;42mA^[[0mB^[[38;5;196;48;5;21mC^[[0;38;2;10;20;30;48;2;40;50;255mD^[[0m^[[4:3mE^[[4:4mF^[[4:5mG^[[0m^[[38;9;1mH")
+  assert look(e, 0, 0) == terminal::Style {
+    ..terminal::plain(), bold: true, italic: true, underline: terminal::Single, reversed: true, struck: true, ink: terminal::Indexed(1), paper: terminal::Indexed(2)
+  }
+  assert look(e, 0, 1) == terminal::plain()
+  assert look(e, 0, 2) == terminal::Style { ..terminal::plain(), ink: terminal::Indexed(196), paper: terminal::Indexed(21) }
+  assert look(e, 0, 3) == terminal::Style { ..terminal::plain(), ink: terminal::Rgb(10, 20, 30), paper: terminal::Rgb(40, 50, 255) }
+  assert look(e, 0, 4).underline == terminal::Curly && look(e, 0, 5).underline == terminal::Dotted && look(e, 0, 6).underline == terminal::Dashed
+  assert terminal::row_text(terminal::screen(e), 0) == "ABCDEFGH"
+  let colons = ran(1, 20, "^[[38:2::255:255:255mA^[[38:2:255:254:253mB^[[48:5:200mC^[[58:2::1:2:3mD^[[38;2;255;255;255mE^[[38;2;256;0;0mF")
+  assert look(colons, 0, 0).ink == terminal::Rgb(255, 255, 255) && look(colons, 0, 1).ink == terminal::Rgb(255, 254, 253)
+  assert look(colons, 0, 2).paper == terminal::Indexed(200) && look(colons, 0, 3) == look(colons, 0, 2)
+  assert look(colons, 0, 4).ink == terminal::Rgb(255, 255, 255) && look(colons, 0, 5).ink == terminal::Rgb(255, 255, 255)
+}
+
+fn bad(bytes: List<Int>) -> Str {
+  let data = for n in bytes with b = empty_bytes() { b.push_bytes(n, 1) }
+  lines(terminal::feed(terminal::emulator(1, 24, 0), data).emulator)[0]
+}
+test "what is not UTF-8 becomes U+FFFD as RFC 3629 says" {
+  let one = "�"
+  assert bad([192, 175]) == one ++ one && bad([224, 128, 175]) == one ++ one ++ one
+  assert bad([237, 160, 128]) == one ++ one ++ one && bad([244, 144, 128, 128]) == one ++ one ++ one ++ one
+  assert bad([195, 65]) == one ++ "A" && bad([128]) == one && bad([245]) == one
+  assert bad([240, 159, 152, 128]) == "😀" && bad([195, 169]) == "é"
+}
+
+test "the last column holds the cursor until the next character" {
+  let e = ran(4, 5, "abcde")
+  assert lines(e) == ["abcde", "", "", ""] && at(e) == [0, 4]
+  assert lines(show(e, "f")) == ["abcde", "f", "", ""] && at(show(e, "f")) == [1, 1]
+  assert lines(ran(2, 4, "abcd^HX")) == ["abXd", ""] && lines(ran(2, 4, "^[[?7labcde")) == ["abce", ""]
+  let wide = ran(3, 4, "^[[1;4H中")
+  assert lines(wide) == ["", "中", ""] && terminal::cell(terminal::screen(wide), 1, 0).width == 2 && terminal::cell(terminal::screen(wide), 1, 1).width == 0
+  assert lines(ran(2, 4, "中^[[1;1Hx")) == ["x", ""] && lines(ran(2, 4, "中^[[1;2Hx")) == [" x", ""]
+}
+
+test "marks join the character before them" {
+  let e = ran(2, 8, "éx")
+  assert terminal::cell(terminal::screen(e), 0, 0).text == "é" && at(e) == [0, 2]
+  // A row that is written again and again keeps only what it shows.
+  let again = for _ in 0..3000 with e = e { show(e, "^[[1;1Hê") }
+  assert lines(again)[0] == "êx"
+}
+
+test "titles, folders, the clipboard and the bell" {
+  assert notes("^[]0;Main^G^[]2;Win^[\\^[]7;file://h/tmp^G^G") == [terminal::Title("Main"), terminal::Title("Win"), terminal::Folder("file://h/tmp"), terminal::Bell]
+  assert notes("^[]52;c;aGk=^G^[]52;c;?^G") == [terminal::Copied("aGk=")]
+  // A sequence inside a title ends it.
+  assert notes("^[]2;ab^[[31mc") == [terminal::Title("ab")]
+  assert lines(ran(1, 20, "a^[Pq~~^[\\b^[_x^[\\c^[]8;;http://x^Gd")) == ["abcd"]
+  let long = empty_bytes().push_bytes(27, 1).push_text("]2;").fill_with(20000).push_bytes(7, 1).push_text("ok")
+  assert lines(terminal::feed(terminal::emulator(1, 20, 0), long).emulator) == ["ok"]
+}
+fn fill_with(b: Bytes, n: Int) -> Bytes { for _ in 0..n with b = b { b.push_bytes(120, 1) } }
+
+test "answers to questions" {
+  assert reply(24, 80, "^[[c") == "^[[?62;22c" && reply(24, 80, "^[[>c") == "^[[>1;10;0c" && reply(24, 80, "^[[5n") == "^[[0n"
+  assert reply(24, 80, "^[[3;4H^[[6n") == "^[[3;4R" && reply(24, 80, "^[[3;4H^[[?6n") == "^[[?3;4R"
+  assert reply(24, 80, "^[[5;20r^[[?6h^[[2;3H^[[6n") == "^[[2;3R"
+  assert reply(24, 80, "^[[?25\$p^[[?2026\$p^[[?9999\$p") == "^[[?25;1\$y^[[?2026;2\$y^[[?9999;0\$y"
+  assert reply(24, 80, "^[[18t") == "^[[8;24;80t"
+}
+
+test "CAN cancels, and a sequence cut short by ESC gives way" {
+  assert lines(ran(1, 20, "a^[[31^Xb")) == ["ab"] && look(ran(1, 20, "^[[31^Xb"), 0, 0) == terminal::plain()
+  assert lines(ran(2, 20, "a^[[1^[[2;3Hb")) == ["a", "  b"] && lines(ran(2, 20, "a^[[^J5Gb")) == ["a", "    b"]
+}
+
+test "saved cursors and tabs" {
+  let saved = ran(5, 20, "^[[2;3H^[[31m^[7^[[4;9H^[[0m^[8x")
+  assert at(saved) == [1, 3] && look(saved, 1, 2).ink == terminal::Indexed(1)
+  assert at(ran(5, 20, "^[[2;3H^[[s^[[H^[[u")) == [1, 2]
+  assert at(ran(1, 30, "^I")) == [0, 8] && at(ran(1, 30, "^[[3I")) == [0, 24] && at(ran(1, 30, "^[[3I^[[2Z")) == [0, 8]
+  assert at(ran(1, 30, "^[[1;4H^[H^M^I")) == [0, 3] && at(ran(1, 30, "^[[3g^I")) == [0, 29]
+}
+
+test "moving rows" {
+  let e = ran(4, 5, "1^M^J2^M^J3^M^J4")
+  assert lines(show(e, "^[D")) == ["2", "3", "4", ""] && lines(show(e, "^[[H^[M")) == ["", "1", "2", "3"]
+  assert lines(show(e, "^[[2S")) == ["3", "4", "", ""] && lines(show(e, "^[[2T")) == ["", "", "1", "2"]
+  assert lines(show(e, "^[[2;3r^[[2S")) == ["1", "", "", "4"] && lines(show(e, "^[[2;3r^[[2;1H^[[L")) == ["1", "", "2", "4"]
+  assert lines(show(e, "^[[2;1H^[[M")) == ["1", "3", "4", ""] && terminal::history(show(e, "^[[2;3r^[[S")) == 0
+  assert terminal::history(show(e, "^[[99S")) == 4
+  assert terminal::row_text(terminal::scrolled(show(e, "^J^J"), 1), 0) == "2"
+}
+
+test "editing a row" {
+  let e = ran(1, 8, "abcdef^[[1;3H")
+  assert lines(show(e, "^[[2@")) == ["ab  cdef"] && lines(show(e, "^[[3@")) == ["ab   cde"] && lines(show(e, "^[[2P")) == ["abef"]
+  assert lines(show(e, "^[[2X")) == ["ab  ef"] && lines(show(e, "^[[K")) == ["ab"] && lines(show(e, "^[[1K")) == ["   def"]
+  assert lines(show(e, "^[[4hXY")) == ["abXYcdef"] && lines(show(e, "x^[[3b")) == ["abxxxx"]
+  assert lines(ran(1, 8, "中文字^[[1;2H^[[P")) == [" 文字"] && lines(ran(1, 8, "中文字^[[1;3H^[[P")) == ["中 字"]
+}
+
+test "erased cells take the color of the paper" {
+  let e = ran(3, 6, "abc^[[44m^[[1;2H^[[K")
+  assert look(e, 0, 0) == terminal::plain() && look(e, 0, 1).paper == terminal::Indexed(4) && look(e, 0, 5).paper == terminal::Indexed(4)
+  assert look(show(e, "^[[2J"), 2, 3).paper == terminal::Indexed(4) && look(show(e, "^[[1m^[[2J"), 2, 3).bold == false
+}
+
+test "the test pattern, resets, lines and the other screen" {
+  assert lines(ran(2, 3, "^[#8")) == ["EEE", "EEE"] && lines(ran(1, 5, "^[(0lqk^[(Bq")) == ["┌─┐q"] && lines(ran(1, 5, "^[)0q^Nq^Oq")) == ["q─q"]
+  let reset = ran(3, 6, "ab^[[31m^[[?25l^[[2;3r^[c")
+  assert terminal::screen(reset) == terminal::screen(ran(3, 6, "")) 
+  let other = ran(3, 6, "ab^[[?1049hxyz")
+  assert lines(other) == ["  xyz", "", ""] && lines(show(other, "^[[?1049l")) == ["ab", "", ""] && at(show(other, "^[[?1049l")) == [0, 2]
+  assert lines(show(other, "^[[?1049l^[[?1049h")) == ["", "", ""]
+  assert at(ran(3, 6, "^[[?25l")) == []
+}
+
+test "a new size breaks lines again" {
+  let e = ran(4, 10, "0123456789abcde^M^J\$ ")
+  let narrow = terminal::resize(e, 4, 6)
+  assert lines(narrow) == ["012345", "6789ab", "cde", "\$"] && at(narrow) == [3, 2]
+  assert lines(terminal::resize(narrow, 4, 10)) == lines(e) && lines(terminal::resize(narrow, 4, 20)) == ["0123456789abcde", "\$", "", ""]
+  let low = terminal::resize(e, 2, 10)
+  assert lines(low) == ["abcde", "\$"] && terminal::history(low) == 1 && lines(terminal::resize(low, 4, 10)) == ["0123456789", "abcde", "\$", ""]
+  let wide = terminal::resize(ran(3, 6, "ab中文"), 3, 5)
+  assert lines(wide) == ["ab中", "文", ""] && lines(terminal::resize(wide, 3, 6)) == ["ab中文", "", ""]
+  // Programs draw the other screen again, so its rows are only cut.
+  assert lines(terminal::resize(ran(2, 6, "^[[?1049habcdef"), 2, 3)) == ["abc", ""]
+}
+
+test "pieces of any size give the same screen"(text: Str, cut: Int) {
+  let data = raw("^[[1;31mé^[]2;t^G中^[[2;2H").push_text(text)
+  let n = data.byte_count()
+  let k = if cut < 0 { 0 } else if cut > n { n } else { cut }
+  let a = terminal::feed(terminal::emulator(3, 7, 5), data)
+  let b = terminal::feed(terminal::feed(terminal::emulator(3, 7, 5), data.copy_bytes(0, k)).emulator, data.copy_bytes(k, n))
+  assert terminal::screen(a.emulator) == terminal::screen(b.emulator)
+}

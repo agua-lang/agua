@@ -1,0 +1,67 @@
+// How many columns a text takes in a terminal.
+pub fn width(text: Str) -> Int { width_from(text, 0, 0) }
+fn width_from(text: Str, i: Int, n: Int) -> Int {
+  let end = scan_ascii(text, "", i)
+  if end >= text.size() { n + end - i } else {
+    let found = scalar_at(text, end)
+    if found < 0 { n + end - i + 1 } else { width_from(text, end + bit_and(found, 7), n + end - i + scalar_width(found / 8)) }
+  }
+}
+
+// How many cells a scalar takes: 2 for the wide and fullwidth ones of Unicode 17, 0 for marks that belong to the
+// character before them, and 1 for the rest. `widths.txt` has a block number in two digits for each 256 scalars below
+// U+30000, and then the blocks, with two widths to a character.
+fn scalar_width(scalar: Int) -> Int requires scalar >= 0 ensures result >= 0 && result <= 2 {
+  if scalar < 768 { 1 }
+  else if scalar >= 19968 && scalar < 40960 { 2 }
+  else if scalar < 196608 {
+    let table = embed "widths.txt"
+    let at = scalar / 256 * 2
+    let block = (table.byte(at) - 48) * 64 + table.byte(at + 1) - 48
+    let pair = table.byte(1536 + block * 128 + bit_and(scalar, 255) / 2) - 48
+    bit_and(if bit_and(scalar, 1) == 0 { pair } else { pair / 4 }, 3)
+  }
+  else if scalar < 262144 { 2 }
+  else if scalar >= 917504 && scalar < 918000 { 0 }
+  else { 1 }
+}
+
+// The scalar that starts at a byte and the bytes it takes, as `scalar * 8 + bytes`. What is not UTF-8 is U+FFFD and takes as
+// many bytes as could have started a scalar. -1 says that the text ends before the scalar does.
+fn scalar_at(text: Str, at: Int) -> Int {
+  let bad = 524264
+  let left = text.size() - at
+  let a = text.byte(at)
+  if a < 128 { a * 8 + 1 }
+  else if a < 194 || a > 244 { bad + 1 }
+  else if left < 2 { -1 }
+  else {
+    let b = text.byte(at + 1)
+    let low = if a == 224 { 160 } else if a == 240 { 144 } else { 128 }
+    let high = if a == 237 { 159 } else if a == 244 { 143 } else { 191 }
+    if b < low || b > high { bad + 1 }
+    else if a < 224 { ((a - 192) * 64 + b - 128) * 8 + 2 }
+    else if left < 3 { -1 }
+    else {
+      let c = text.byte(at + 2)
+      if c < 128 || c > 191 { bad + 2 }
+      else if a < 240 { ((a - 224) * 4096 + (b - 128) * 64 + c - 128) * 8 + 3 }
+      else if left < 4 { -1 }
+      else {
+        let d = text.byte(at + 3)
+        if d < 128 || d > 191 { bad + 3 }
+        else { ((a - 240) * 262144 + (b - 128) * 4096 + (c - 128) * 64 + d - 128) * 8 + 4 }
+      }
+    }
+  }
+}
+
+fn push_scalar(b: Bytes, n: Int) -> Bytes {
+  if n < 128 { b.push_bytes(n, 1) }
+  else if n < 2048 { b.push_bytes(192 + n / 64 + (128 + bit_and(n, 63)) * 256, 2) }
+  else if n < 65536 { b.push_bytes(224 + n / 4096 + (128 + bit_and(n / 64, 63)) * 256 + (128 + bit_and(n, 63)) * 65536, 3) }
+  else {
+    b.push_bytes(240 + n / 262144 + (128 + bit_and(n / 4096, 63)) * 256 + (128 + bit_and(n / 64, 63)) * 65536 +
+      (128 + bit_and(n, 63)) * 16777216, 4)
+  }
+}

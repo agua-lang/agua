@@ -1,0 +1,98 @@
+// Starts itself in terminals of its own, and looks at them through the emulator.
+struct Shell { id: Int, emulator: terminal::Emulator, status: Option<Int> }
+
+fn waited(t: Ticket) needs Async fails tty::Problem { let _ = Async.ready([t], true) catch { _ => fail tty::WrongTicket }; () }
+
+// Runs on until the screen has the text or the program ended.
+fn until(s: Shell, text: Str) -> Shell needs tty::Pty, Async fails tty::Problem {
+  if s.status != None || lines(s.emulator).join("\n").find_text(text, 0) != None { s } else {
+    let t = tty::Pty.read(s.id)?
+    waited(t)?
+    match tty::Pty.collect(t)? {
+      Some(tty::Printed(b)) => {
+        let fed = terminal::feed(s.emulator, b)
+        tty::Pty.write(s.id, fed.reply)?
+        until(Shell { ..s, emulator: fed.emulator }, text)?
+      }
+      Some(tty::Exited(n)) => Shell { ..s, status: Some(n) }
+      None => trap("a ready ticket had nothing")
+    }
+  }
+}
+fn started(command: List<Str>) -> Shell needs tty::Pty fails tty::Problem {
+  Shell { id: tty::Pty.start(command, None, tty::Size { rows: 8, columns: 40 })?, emulator: terminal::emulator(8, 40, 100), status: None }
+}
+fn typed(s: Shell, event: terminal::Event) needs tty::Pty fails tty::Problem { tty::Pty.write(s.id, terminal::encode(s.emulator, event))? }
+fn stroke(k: terminal::Key) -> terminal::Event { terminal::Pressed(k, terminal::bare()) }
+
+// The program inside. It shows what it hears, and ends in the way that it is told.
+fn inner(decoder: terminal::Decoder, shown: Option<terminal::Screen>, size: tty::Size, said: Str) needs tty::Terminal, Async, Process fails tty::Problem {
+  let screen = terminal::write(terminal::blank(size.rows, size.columns), 0, 0, "${size.rows}x${size.columns} ${said}", terminal::plain())
+  tty::Terminal.write(terminal::update(shown, screen))?
+  let t = tty::Terminal.read()?
+  waited(t)?
+  match must_hear(tty::Terminal.collect(t)?) {
+    tty::Resized(size) => inner(decoder, None, size, said)?
+    tty::Ended => ()
+    tty::Typed(b) => {
+      let heard = terminal::decode(decoder, b)
+      let all = for e in heard.events with all = said { all ++ name_of(e) }
+      if all.ends_with("x") { Process.exit(3) }
+      if all.ends_with("t") { trap("as asked") }
+      if all.ends_with("f") { fail tty::Invalid }
+      if !all.ends_with("q") { inner(heard.decoder, Some(screen), size, all)? }
+    }
+  }
+}
+fn must_hear(h: Option<tty::Heard>) -> tty::Heard { match h { Some(x) => x, None => trap("a ready ticket had nothing") } }
+fn name_of(e: terminal::Event) -> Str {
+  match e {
+    terminal::Pressed(terminal::Typed(text), h) => if h.control { "^${text}" } else if h.alt { "~${text}" } else { text }
+    terminal::Pressed(terminal::Up, _) => "<up>"
+    terminal::Pressed(terminal::Escape, _) => "<esc>"
+    terminal::Pasted(text) => "<${text}>"
+    _ => "?"
+  }
+}
+
+fn session(program: Str, last: Str, want: List<Str>, status: Int) needs tty::Pty, Async, Console, Process fails tty::Problem {
+  let quoted = "'" ++ program ++ "'"
+  let s = started(["sh", "-c", "echo before; stty -g | cksum; ${quoted} inner; s=\$?; stty -g | cksum; exit \$s"])?
+  let a = until(s, "8x40")?
+  typed(a, stroke(terminal::Typed("é")))?
+  typed(a, stroke(terminal::Up))?
+  let b = until(a, "é<up>")?
+  typed(b, terminal::Pressed(terminal::Typed("c"), terminal::Held { ..terminal::bare(), control: true }))?
+  typed(b, terminal::Pasted("a b"))?
+  let c = until(b, "^c<a b>")?
+  // Escape alone, then a key that is not part of it.
+  typed(c, stroke(terminal::Escape))?
+  let d = until(c, "<esc>")?
+  tty::Pty.resize(d.id, tty::Size { rows: 9, columns: 50 })?
+  let e = until(Shell { ..d, emulator: terminal::resize(d.emulator, 9, 50) }, "9x50 é<up>^c<a b><esc>")?
+  typed(e, stroke(terminal::Typed(last)))?
+  let end = until(e, "never shown")?
+  let all = lines(end.emulator)
+  let ok = end.status == Some(status) && all[0] == "before" && all[1] == all[2 + want.len()] && all[1] != "" && terminal::screen(end.emulator).cursor != None &&
+    (for i in 0..want.len() with ok = true { ok && all[2 + i].starts_with(want[i]) })
+  if !ok { Console.print("FAIL ending with ${last}: status ${end.status}, screen ${all}"); Process.exit(1) }
+}
+
+fn main() needs Async, Console, Process fails tty::Problem {
+  if Process.args() == ["inner"] {
+    provide tty::SystemTerminal {
+      let size = tty::Terminal.open()?
+      inner(terminal::decoder(), None, size, "")?
+      tty::Terminal.close()?
+    }
+  } else {
+    provide tty::SystemPty {
+      let program = Process.program()
+      session(program, "q", [], 0)?
+      session(program, "x", [], 3)?
+      session(program, "t", ["trap: as asked", "  at "], 101)?
+      session(program, "f", ["error: "], 1)?
+      Console.print("terminal ok")
+    }
+  }
+}
