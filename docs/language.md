@@ -236,9 +236,16 @@ above. `None` means pending. `Some(out)` consumes the ticket. `out.statuses` lis
 using `Process.run`'s conventions, including 127 for a missing executable or working directory.
 
 `Subprocess.cancel(job)` prevents a queued job from starting. If it fails with `TooLate`, `Subprocess.stop(job)`
-can still stop the direct stages of a running pipeline. It leaves grandchildren alone and fails with `TooLate` if
+can still stop a running pipeline and the programs that its stages started. It fails with `TooLate` if
 the worker is already finishing. Collect even after cancellation: a successful cancellation or stop discards the
 output and collection fails with `JobCancelled`. An unknown or consumed ticket fails with `UnknownJob` on collection.
+
+On Unix, each stage leads a process group of its own. Ctrl-C therefore reaches only this program. If it, a request to end or a
+hangup ends this program, the running stages end too, unless the program [takes that signal](files.md#end-in-good-order) and
+decides for itself. A stage cannot read from the terminal: one that asks for a password there waits until it is stopped. Use `Process.run`
+for such a program. A program that leaves its group, as a daemon does, goes on. Windows uses a job for each stage instead.
+
+To run many commands with a time limit, use [`batch::run`](files.md#run-many-programs).
 
 `InvalidCommand` rejects empty pipelines, empty stages, empty program or folder names and embedded NULs before launch.
 `CannotStart` means the system could not set up the pipeline. `PipeError` means a transfer failed and the job was cancelled.

@@ -475,8 +475,8 @@ fn rt_windows_feed(f: Int, at: Int, n: Int) -> Int {
 fn rt_windows_stop(id: Int) {
   let at = rt_child(rt_children(), id)
   if at != 0 {
-    let h = rt_load(rt_load(at) + 8)
-    if h != 0 { let _ = rt_library("TerminateProcess", h, 137, 0, 0, 0, 0) }
+    let job = rt_load(rt_load(at) + 24)
+    if job != 0 { let _ = rt_library("TerminateJobObject", job, 137, 0, 0, 0, 0) }
   }
 }
 // CreateProcess may silently pass a batch file to cmd. Never let it interpret the arguments.
@@ -490,6 +490,16 @@ fn rt_batch(at: Int, n: Int) -> Bool {
       let c = bit_or(last, 32)
       rt_load_byte(end - 4) == 46 && ((a == 98 && b == 97 && c == 116) || (a == 99 && b == 109 && c == 100))
     }
+  }
+}
+// Puts a program that has not begun yet into a job of its own, which takes in all that it starts, and lets it begin.
+fn rt_windows_job(process: Int, thread: Int) -> Int {
+  let job = rt_library("CreateJobObjectW", 0, 0, 0, 0, 0, 0)
+  let held = job != 0 && rt_win(rt_library("AssignProcessToJobObject", job, process, 0, 0, 0, 0)) != 0
+  if held && rt_win(rt_library("ResumeThread", thread, 0, 0, 0, 0, 0)) != 4294967295 { job } else {
+    let _ = rt_library("TerminateProcess", process, 127, 0, 0, 0, 0)
+    if job != 0 { let _ = rt_windows_3(job) }
+    0
   }
 }
 // Starts a program, and returns its number.
@@ -520,18 +530,22 @@ fn rt_windows_launch(command: Int, streams: Int, folder: Int) -> Int {
   rt_store(args, if path == 0 { 0 } else { path + 32 })
   rt_store(args + 8, wide + 32)
   rt_store(args + 32, 1)
+  // CREATE_SUSPENDED
+  if streams != 0 { rt_store(args + 40, 4) }
   if dir != 0 { rt_store(args + 56, dir + 32) }
   rt_store(args + 64, info)
   rt_store(args + 72, info + 104)
   let ok = if !ready || rt_batch(rt_at(name), n) || rt_line_byte(rt_at(name), 0, n, 34) < n { 0 } else { rt_win(rt_library_long("CreateProcessW", args)) }
   if dir != 0 { rt_rel(dir) }
   if path != 0 { rt_rel(path) }
-  let child = rt_alloc(24)
+  let job = if ok != 0 && streams != 0 { rt_windows_job(rt_load(info + 104), rt_load(info + 112)) } else { 0 }
+  let child = rt_alloc(32)
   // Windows only gives out multiples of 4, so nothing else has the number of a program that did not start.
   let id = if ok == 0 { rt_win(child) + 1 } else { rt_win(rt_load(info + 120)) }
   rt_store(child, id)
   rt_store(child + 8, if ok == 0 { 0 } else { rt_load(info + 104) })
   rt_store(child + 16, rt_load(rt_children()))
+  rt_store(child + 24, job)
   rt_store(rt_children(), child)
   if ok != 0 { let _ = rt_windows_3(rt_load(info + 112)) }
   rt_give_back(args, 80)
@@ -581,8 +595,9 @@ fn rt_windows_61(id: Int, status: Int) -> Int {
     if handle != 0 { let _ = rt_library("WaitForSingleObject", handle, 4294967295, 0, 0, 0, 0) }
     rt_store(status, rt_ending(handle) * 256)
     if handle != 0 { let _ = rt_windows_3(handle) }
+    if rt_load(child + 24) != 0 { let _ = rt_windows_3(rt_load(child + 24)) }
     rt_store(at, rt_load(child + 16))
-    rt_give_back(child, 24)
+    rt_give_back(child, 32)
     id
   }
 }

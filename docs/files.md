@@ -106,7 +106,7 @@ fn run_for(command: List<Str>, ms: Int) -> Option<SubprocessOutput> needs Subpro
   let job = Subprocess.start([command], empty_bytes(), None)?
   let timer = Timer.after(ms) catch { e => trap("no timer: ${e}") }
   let first = Async.ready([job, timer], true) catch { e => trap("${e}") }
-  if first == Some(timer) { Subprocess.stop(job) catch { _ => () } }
+  if first == Some(timer) { Subprocess.cancel(job) catch { _ => Subprocess.stop(job) catch { _ => () } } }
   Timer.cancel(timer) catch { e => trap("${e}") }
   let _ = Async.ready([job], true) catch { e => trap("${e}") }
   Subprocess.collect(job) catch { JobCancelled => None, e => fail e }
@@ -117,6 +117,31 @@ A timeout only ends the wait. The work goes on until you stop or cancel it, and 
 returns `false` while the time has not passed. `true` uses up the ticket, and so does `Timer.cancel` at any time. A timer
 takes one of the 64 shared tickets but no worker. Zero is ready at once. A negative time or one above 2,147,483,647 fails
 with `InvalidRequest`. Timers use the same clock as `Clock.monotonic_ms()`.
+
+## Run many programs
+
+`batch::run(commands, width, timeout_ms)` runs each command, up to `width` at a time, and returns how each one ended, in the
+order of the commands. Nothing that happens to one of them stops the others:
+
+```agua
+fn main() needs Async, Console, Subprocess, Timer {
+  let commands = [["git", "--version"], ["sleep", "60"], ["no-such-program"]]
+  for end in batch::run(commands, 8, 5000) {
+    Console.print(match end {
+      batch::Finished(out) => "ended with ${out.statuses[0]}"
+      batch::TimedOut => "took too long"
+      batch::NotRun(error) => "did not run: ${error}"
+    })
+  }
+}
+```
+
+A program that the system cannot find counts as `Finished` with status 127, as with `Process.run`. `TimedOut` means that it took
+longer than `timeout_ms` and was stopped, together with the programs that it started. Commands get no input. A program is not
+finished while another one that it started still holds its output open.
+
+Each program takes two of the 64 shared tickets, so at most 32 run at the same time even if `width` is larger. If other work
+holds every ticket, a command ends as `NotRun(JobQueueFull)`.
 
 ## End in good order
 
@@ -132,7 +157,7 @@ fn run_until_asked(command: List<Str>) -> Option<SubprocessOutput> needs Subproc
     fail e
   } }
   let first = Async.ready([job, asked], true) catch { e => trap("${e}") }
-  if first == Some(asked) { Subprocess.stop(job) catch { _ => () } } else { Signals.cancel(asked) catch { _ => () } }
+  if first == Some(asked) { Subprocess.cancel(job) catch { _ => Subprocess.stop(job) catch { _ => () } } } else { Signals.cancel(asked) catch { _ => () } }
   let _ = Async.ready([job], true) catch { e => trap("${e}") }
   Subprocess.collect(job) catch { JobCancelled => None, e => fail e }
 }
@@ -152,7 +177,8 @@ it, and the others do nothing. So a second Ctrl-C ends a program that hangs whil
 
 Ask before the work starts, since a signal that comes earlier ends the program. Two tickets cannot want the same signal: the
 second fails with `StreamBusy`. An empty list fails with `InvalidRequest`. `cancel` fails with `TooLate` if the signal
-came already, and then you still collect it. Programs that this one starts do not inherit any of this. Windows and WebAssembly
+came already, and then you still collect it. Programs that this one starts do not inherit any of this, and while a ticket
+wants a signal, it does not reach the children of `Subprocess`: stop them yourself. Windows and WebAssembly
 have no signals, so `next` fails with `WorkerUnavailable` there.
 
 ## Limits and failures

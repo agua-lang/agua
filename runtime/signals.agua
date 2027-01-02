@@ -7,7 +7,7 @@
 // At 14592 in the async page, 32 bytes for each signal: 1 while a ticket wants it, the slot of that ticket, which only the
 // owner clears, 1 once the thread is done with the slot, and the number of the signal plus 1 once
 // there is a thread, with 256 more if Darwin has to be kept from ignoring it. Then the mask that the program started
-// with, which children get, and whether it is known.
+// with, which children get, whether it is known, and the worker that owns the children of `Subprocess`.
 fn rt_signal_number(i: Int) -> Int {
   if i == 0 { 2 } else if i == 1 { 15 } else if i == 2 { 1 } else if i == 4 { 28 } else if i == 5 { 3 }
   else if rt_on("macos") { 19 } else if rt_on("ios") { 19 } else { 18 }
@@ -83,11 +83,41 @@ fn rt_signal_loop(cell: Int, i: Int, room: Int) -> Int {
 }
 // What the signal does when nobody asked for it. Only this thread lets it through, and the kernel does the rest.
 fn rt_signal_default(cell: Int, i: Int) {
-  if i != 3 && i != 4 && rt_load(cell + 24) < 256 {
+  if i != 3 && i != 4 && rt_load(cell + 24) < 256 && rt_signal_ends(rt_signal_number(i)) {
+    rt_signal_children(rt_load(rt_load(rt_global(17416)) + 14800))
     let _ = rt_signal_mask(1, rt_signal_bit(i))
     let _ = rt_syscall(62, rt_syscall(39, 0, 0, 0, 0, 0, 0), rt_signal_number(i), 0, 0, 0, 0)
     let _ = rt_signal_mask(0, rt_signal_bit(i))
   }
+}
+
+// Linux queues a signal that is blocked even if the program ignores it. The first process of a machine or container
+// does not end either.
+fn rt_signal_ends(signal: Int) -> Bool {
+  if rt_on("macos") { true } else if rt_on("ios") { true } else {
+    let action = rt_alloc(32)
+    let ignored = rt_syscall(13, signal, 0, action, 8, 0, 0) == 0 && rt_load(action) == 1
+    rt_give_back(action, 32)
+    !ignored && rt_syscall(39, 0, 0, 0, 0, 0, 0) != 1
+  }
+}
+// The children of `Subprocess` have groups of their own, so Ctrl-C does not reach them. They end before the program does.
+fn rt_signals_for_groups(r: Int) {
+  if rt_on("windows") {} else if rt_on("wasm") {} else {
+    rt_store(rt_async_page() + 14800, r)
+    for i in 0..3 { let _ = rt_signal_watch(i) }
+  }
+}
+fn rt_signal_children(r: Int) {
+  if r != 0 {
+    let _ = rt_claim(r + 552, 1)
+    rt_ring(r)
+    rt_signal_ended(r, 1000)
+  }
+}
+// The worker may be busy. After a second, the program ends without it.
+fn rt_signal_ended(r: Int, turns: Int) {
+  if turns > 0 && rt_claim(r + 560, 0) == 0 { host_Clock_pause(1); rt_signal_ended(r, turns - 1) }
 }
 
 fn host_Signals_next(signals: Int, t: Int, e: Int) -> Int fails Int {

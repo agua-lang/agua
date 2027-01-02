@@ -2305,6 +2305,8 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
       for i in 0..3 {
         if rt_syscall(292, rt_load(streams + i * 8), i, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
       }
+      // A group of its own, so that what it starts ends with it.
+      let _ = rt_syscall(109, 0, 0, 0, 0, 0, 0)
     }
     if folder != 0 && rt_syscall(80, rt_at(folder), 0, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
     if search { rt_search(file, argv, size, path, len) } else {
@@ -2312,6 +2314,8 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
     }
     let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
   }
+  // On macOS the child may not have come that far yet.
+  if child > 0 && streams != 0 { let _ = rt_syscall(109, child, child, 0, 0, 0, 0) }
   if search { rt_give_back(file, len + size + 3) }
   rt_give_back(argv, n * 16 + 8)
   child
@@ -2425,13 +2429,13 @@ fn host_Subprocess_start(commands: Int, input: Int, dir: Int, t: Int, e: Int) ->
 fn rt_process_reactor() -> Int {
   let old = rt_load(rt_global(17409))
   if old != 0 { old } else {
-    let r = rt_alloc(552)
-    for i in 0..68 { rt_store(r + i * 8, 0) }
+    let r = rt_alloc(568)
+    for i in 0..71 { rt_store(r + i * 8, 0) }
     rt_store(r + 16, rt_load(rt_global(1)))
     rt_store(r + 544, rt_load(rt_global(17416)))
-    if !rt_bell_init(r) { rt_give_back(r, 552); 0 } else {
+    if !rt_bell_init(r) { rt_give_back(r, 568); 0 } else {
       rt_store(rt_global(17409), r)
-      if rt_async_spawn(rt_worker_address("rt_process_worker"), r) { r } else { rt_store(rt_global(17409), 0); 0 }
+      if rt_async_spawn(rt_worker_address("rt_process_worker"), r) { rt_signals_for_groups(r); r } else { rt_store(rt_global(17409), 0); 0 }
     }
   }
 }
@@ -2457,19 +2461,30 @@ fn host_Subprocess_stop(ticket: Int, t: Int, e: Int) -> Int fails Int {
   if bit_and(rt_claim(slot + 32, 0), 1) == 0 || rt_claim(slot + 48, 1) != 0 { fail rt_case(e, 3) }
   0
 }
+// Only the worker calls this, for children that it has not waited for, so their numbers are still theirs.
+fn rt_end_groups(j: Int) {
+  for i in 0..rt_load(j + 16) {
+    let child = rt_load(j + 112 + i * 8)
+    if child > 0 {
+      if rt_on("windows") { rt_windows_stop(child) } else { let _ = rt_syscall(62, 0 - child, 9, 0, 0, 0, 0) }
+    }
+  }
+}
+// A signal is about to end the program. Ends the children, tells that thread, and leaves it the time to do its part.
+fn rt_end_all(r: Int) {
+  for i in 0..64 {
+    let slot = rt_claim(r + 32 + i * 8, 0)
+    if slot != 0 { rt_end_groups(rt_load(slot + 40)) }
+  }
+  let _ = rt_claim(r + 560, 1)
+  host_Clock_pause(1000)
+}
 fn rt_finish_job(at: Int, slot: Int, failure: Int) {
   let j = rt_load(slot + 40)
   let n = rt_load(j + 16)
   let error = if rt_claim(slot + 48, 1) != 0 { 4 } else { failure }
   for i in 7..14 { rt_shut(j + i * 8) }
-  if error != 0 {
-    for i in 0..n {
-      let child = rt_load(j + 112 + i * 8)
-      if child > 0 {
-        if rt_on("windows") { rt_windows_stop(child) } else { let _ = rt_syscall(62, child, 9, 0, 0, 0, 0) }
-      }
-    }
-  }
+  if error != 0 { rt_end_groups(j) }
   for i in 0..n {
     let child = rt_load(j + 112 + i * 8)
     if child > 0 { rt_store(j + 112 + i * 8, rt_exit_status(rt_wait(child))) }
@@ -2519,6 +2534,7 @@ fn rt_process_worker(r: Int) -> Int {
 }
 fn rt_process_loop(r: Int, polls: Int) -> Int {
   let before = rt_claim(r, 0)
+  if rt_claim(r + 552, 0) != rt_claim(r + 560, 0) { rt_end_all(r) }
   let count = for i in 0..64 with count = 0 {
     let at = r + 32 + i * 8
     let slot = rt_claim(at, 0)
@@ -2789,6 +2805,8 @@ fn rt_copies(w: Int, i: Int, n: Int, copies: Int, shared: Int, started: Int, c: 
     if child == 0 {
       let memory = shared + c * rt_share()
       if rt_syscall(9, memory, rt_share(), 3, 17, file, 0) != memory { rt_quit(1) }
+      // The threads that wait for signals are not in the copy.
+      rt_signals_for_child()
       rt_store(rt_global(125), 1)
       rt_store(rt_global(6), 0)
       rt_store(w + 40, i)
