@@ -60,7 +60,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `ui.agua` is the module `ui`: views, layout, touch, and the drawing that every GPU has to match. `gpu.agua` is the part of it
   that draws with a GPU and opens windows, through Metal and AppKit in `macos.agua`; `tests/gpu.agua` compares the two drawings on a Mac.
   `with_window` in `compiler/main.agua` adds the `main` of a program with a window.
-  [`DESIGN.md`](DESIGN.md) says how its pages and those of `registry/` look. `tools/assets.sh` makes the pages of the guide from `docs/language.md`.
+  [`DESIGN.md`](DESIGN.md) says how its pages look. `tools/assets.sh` makes the pages of the guide from `docs/language.md`.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
   every check. Run both after changing the compiler or runtime.
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and
@@ -105,5 +105,5 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   - Add an `Update` at the top of `updates` in `site/changelog.agua`, and its text in `site/changelog/SLUG.html`. Say what people
     can do now and what does not work yet. Run every command you show, and measure every number.
   - `version` is what `mise exec -- git cliff --bumped-version` prints once the change is committed. Ask again after a rebase.
-  - Run `agua lock registry`, as after any change to `site/`, then `agua test site` and `agua test registry`.
+  - Run `agua test site`, and after a new title also `sh tools/assets.sh`, which draws the pictures.
 - `docs/language.md` describes only what works today. Plans belong in `docs/roadmap.md`, and reasons in `docs/design.md`.

@@ -20,10 +20,7 @@ fn usage() -> Str {
     "                                  ios-sim-arm64, android-arm64, windows-x64, windows-arm64 or wasm",
     "             [--worker]           write a folder with a Cloudflare Worker that serves `respond`",
     "  agua emit  [--test] FILE        print the C a program becomes",
-    "  agua add   ORG/NAME FOLDER      use a gota from the registry in the program in FOLDER",
-    "  agua lock  FOLDER               fetch the gotas in FOLDER/gotas.txt, and accept them as they are now",
-    "  agua offer FOLDER ORG/NAME VERSION",
-    "                                  offer the gota in FOLDER to the registry, from a pipeline",
+    "  agua lock  FOLDER               accept the gotas in FOLDER/gotas.txt as they are now",
     "  agua version                    print which release this is",
     "",
     "FILE is one .agua file, or a folder whose .agua files make up one program.",
@@ -33,15 +30,11 @@ fn usage() -> Str {
 // A release writes its number into this file before it builds.
 fn version() -> Str { embed "version.txt" }
 
-fn main() needs Clock, Console, Files, Process, Async {
-  let status = provide net::SystemTcp {
-    provide net::SystemTls {
-      command(Process.args()) catch { message => {
-        Console.print_error(message)
-        2
-      } }
-    }
-  }
+fn main() needs Clock, Console, Files, Process {
+  let status = command(Process.args()) catch { message => {
+    Console.print_error(message)
+    2
+  } }
   Process.exit(status)
 }
 
@@ -49,7 +42,7 @@ fn host_path(path: Str) -> Str needs Process {
   if Process.platform().starts_with("windows") { path.split("\\").join("/") } else { path }
 }
 
-fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
   let building = line.get(0) == Some("build")
   let optimize = building && line.contains("--optimize")
   let asked = if building { line.split_at("--target") } else { [line] }
@@ -82,10 +75,6 @@ fn command(line: List<Str>) -> Int needs Clock, Console, Files, Process, Async, 
     ask_running(file, args[2])?
   } else if verb == "lock" && args.len() == 2 {
     lock(file)?
-  } else if verb == "add" && args.len() == 3 {
-    add_gota(given, host_path(args[2]))?
-  } else if verb == "offer" && args.len() == 4 {
-    offer(file, args[2], args[3])?
   } else if verb == "prove" && args.len() == 2 {
     prove(file)?
   } else if verb == "test" {
@@ -160,8 +149,7 @@ fn worker_text() -> Str { embed "../runtime/worker.js" }
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
 // The files of a program: one file, or every `.agua` file in a folder, then those of the modules and gotas it uses.
-fn read_program(path: Str) -> List<Written> needs Files, Process, Async, net::Tcp, net::Tls fails Str {
-  fetch_missing(without_slash(path))?
+fn read_program(path: Str) -> List<Written> needs Files, Process fails Str {
   read_files(path)?
 }
 
@@ -350,9 +338,8 @@ test "modules that a text mentions" {
   assert modules_in("\"example::a \${db::read()}\"", 0, []) == ["db"]
 }
 
-fn load(path: Str, native: Bool) -> Source needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn load(path: Str, native: Bool) -> Source needs Files, Process fails Str {
   let source = join_files(read_program(path)?, native)
-  check_lock(without_slash(path), source, false)?
   source
 }
 
@@ -443,7 +430,7 @@ fn reject(diags: List<Diag>, source: Source) fails Str {
   if diags != [] { fail (for d in diags with out = [] { out.push(render(d, source)) }).join("\n\n") }
 }
 
-fn prove(path: Str) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn prove(path: Str) -> Int needs Console, Files, Process fails Str {
   let source = load(path, false)?
   let items = parse_all(source)?
   let checked = check(items, source)
@@ -461,7 +448,7 @@ fn prove(path: Str) -> Int needs Console, Files, Process, Async, net::Tcp, net::
   if shown == verdicts.len() { 0 } else { 1 }
 }
 
-fn to_c(path: Str, testing: Bool) -> Str needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn to_c(path: Str, testing: Bool) -> Str needs Files, Process fails Str {
   let source = load(path, false)?
   let checked = check(parse_all(source)?, source)
   reject(checked.diags, source)?
@@ -498,8 +485,8 @@ fn this_compiler() -> Mark needs Files, Process {
   Mark { a: itself.digest(1), b: itself.byte_count() }
 }
 
-// A program that is `locked` only takes gotas that are the ones in its lock file. Those from the registry always have to be.
-fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+// A program that is `locked` only takes gotas that are the ones in its lock file.
+fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Process fails Str {
   let files = if target == "worker" { with_server(path, read_program(path)?)? } else { read_program(path)? }
   check_window(files, target)?
   // Without knowing the compiler, or a place to keep it, there is no cache.
@@ -519,7 +506,7 @@ fn to_program(path: Str, target: Str, locked: Bool) -> Bytes needs Files, Proces
     Some(program) => program
     None => {
       let source = join_files(files, true)
-      check_lock(without_slash(path), source, locked)?
+      if locked { check_lock(without_slash(path), source)? }
       let items = parse_all(source)?
       let old = Files.read_bytes(slot) catch { _ => empty_bytes() }
       let processor = if target == "worker" { "wasm" } else { target }
@@ -693,7 +680,7 @@ fn binding_of(service_name: Str, worker: Str) -> Option<Binding> {
 }
 
 // A folder that Cloudflare's tools deploy. Its settings are the author's, so they are only written once.
-fn write_worker(file: Str, out: Str) needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn write_worker(file: Str, out: Str) needs Console, Files, Process fails Str {
   let program = to_program(file, "worker", true)?
   save("${out}/program.wasm", program)?
   save("${out}/worker.js", empty_bytes().push_text(worker_text()))?
@@ -713,7 +700,7 @@ fn write_worker(file: Str, out: Str) needs Console, Files, Process, Async, net::
   }
 }
 
-fn write_native(file: Str, out: Str, target: Str) needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn write_native(file: Str, out: Str, target: Str) needs Files, Process fails Str {
   Files.write_program(out, to_program(file, target, true)?) catch { e => fail "cannot write ${out}: ${explain(e)}" }
 }
 
@@ -768,7 +755,7 @@ fn selection_name(source: Source, item: Item, json: Bool, dependency: Bool) -> S
 
 // Runs the tests, except for those that held before and cannot turn out differently now. What a failure looks like is never
 // kept, so it is always seen again.
-fn search(file: Str, runs: Str, mode: TestMode, json: Bool) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn search(file: Str, runs: Str, mode: TestMode, json: Bool) -> Int needs Console, Files, Process fails Str {
   let source = load(file, true)?
   let compiler = this_compiler()
   let slot = if compiler.b == 0 { "" } else { cache_file(file, "${Process.platform()} test").or("") }
@@ -847,7 +834,7 @@ fn written(path: Str, program: Bytes) -> Str needs Files fails FileError {
   ""
 }
 
-fn build(file: Str, out: Str, target: Str, optimize: Bool) -> Int needs Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn build(file: Str, out: Str, target: Str, optimize: Bool) -> Int needs Files, Process fails Str {
   if out == file { fail "the output would overwrite ${file}; choose another name with -o" }
   if optimize {
     write_native(file, out, target)?

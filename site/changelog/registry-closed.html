@@ -1,0 +1,4 @@
+<p>We closed the public registry of gotas. Nobody had published one there. <code>agua add</code> and <code>agua offer</code> are gone, and in older releases they now fail with a message that says so.</p>
+<p>Gotas in folders work as before. List the folder in <code>gotas.txt</code> with the services it may use:</p>
+<pre class="panel" tabindex="0">web ../web needs Clock</pre>
+<p>Then run <code>agua lock FOLDER</code>. A line with an organization and a version, such as <code>web agua-lang/web 1.2.0</code>, is now an error.</p>

@@ -92,7 +92,7 @@ fn chapter_page(all: List<Chapter>, i: Int, places: Map<Str, Str>) -> Page requi
 }
 
 fn sitemap(all: List<Chapter>) -> Str {
-  let first = for path in ["/", "/guide", "/playground", "/gotas", "/changelog"] with urls = "" { urls ++ address(path) }
+  let first = for path in ["/", "/guide", "/playground", "/changelog"] with urls = "" { urls ++ address(path) }
   let guide = for c in all with urls = first { urls ++ address("/guide/${c.slug}") }
   let urls = for u in updates() with urls = guide { urls ++ address("/changelog/${u.slug}") }
   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n${urls}</urlset>\n"
@@ -208,6 +208,6 @@ test "text that is no Markdown stays as it is" {
 }
 
 test "the Markdown of the guide" {
-  let lines = "- **`a < b`** and\n  more\n- see https://agua-lang.org/gotas. Then\n\n| On | It |\n|---|---|\n| `[x]` | **y** |\n\n```rust\nlet a = [1](b) ** 2\n\n## not a heading\n```\n\n```\nplain\n```".split("\n")
-  assert html(lines, 0, "", map()) == "<ul>\n<li><strong><code>a &lt; b</code></strong> and more</li>\n<li>see <a href=\"https://agua-lang.org/gotas\">https://agua-lang.org/gotas</a>. Then</li>\n</ul>\n<div class=\"table\" tabindex=\"0\"><table><thead><tr><th>On</th><th>It</th></tr></thead><tbody>\n<tr><td><code>[x]</code></td><td><strong>y</strong></td></tr>\n</tbody></table></div>\n<pre class=\"panel\" tabindex=\"0\"><code class=\"language-agua\">let a = [1](b) ** 2\n\n## not a heading\n</code></pre>\n<pre class=\"panel\" tabindex=\"0\"><code>plain\n</code></pre>\n"
+  let lines = "- **`a < b`** and\n  more\n- see https://agua-lang.org/guide. Then\n\n| On | It |\n|---|---|\n| `[x]` | **y** |\n\n```rust\nlet a = [1](b) ** 2\n\n## not a heading\n```\n\n```\nplain\n```".split("\n")
+  assert html(lines, 0, "", map()) == "<ul>\n<li><strong><code>a &lt; b</code></strong> and more</li>\n<li>see <a href=\"https://agua-lang.org/guide\">https://agua-lang.org/guide</a>. Then</li>\n</ul>\n<div class=\"table\" tabindex=\"0\"><table><thead><tr><th>On</th><th>It</th></tr></thead><tbody>\n<tr><td><code>[x]</code></td><td><strong>y</strong></td></tr>\n</tbody></table></div>\n<pre class=\"panel\" tabindex=\"0\"><code class=\"language-agua\">let a = [1](b) ** 2\n\n## not a heading\n</code></pre>\n<pre class=\"panel\" tabindex=\"0\"><code>plain\n</code></pre>\n"
 }

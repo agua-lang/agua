@@ -1,8 +1,7 @@
 # How Agua's pages look
 
 The site is one dive. A diving bell hangs on a cable, the sky is yellow, and the sea below it gets darker with depth.
-[`site/style.css`](site/style.css) is the design system. The registry loads it too, and
-[`registry/style.css`](registry/style.css) holds only what the registry needs on top.
+[`site/style.css`](site/style.css) is the design system.
 
 ## The sea
 
@@ -34,7 +33,7 @@ code, hashes and output. All are in [`site/font.css`](site/font.css), with only 
 
 ## Rules
 
-- **Every page has the same header**, which is the sky: Guide, Playground, Gotas, Changelog. What matters less is in the footer.
+- **Every page has the same header**, which is the sky: Guide, Playground, Changelog. What matters less is in the footer.
 - On the front page, what takes more than a few lines lies on a plate with round corners. The sea waits while it passes.
 - What people can try shows real output for each state, and everything can be read without JavaScript.
 - **Motion shows something**: how deep the page is, a session at the pace it had, an edit that arrives. Parts of a page never fade
@@ -43,5 +42,5 @@ code, hashes and output. All are in [`site/font.css`](site/font.css), with only 
 - Whoever asks for less motion gets every page complete and still. Without WebGL or JavaScript the style sheet paints the water and
   the figures are text.
 - Words in the sea have a dark glow, since fish swim behind them. Nothing else has a shadow.
-- Pages of the registry, the guide and the changelog have their title in the sea and then plain text and rows on paper.
+- Pages of the guide and the changelog have their title in the sea and then plain text and rows on paper.
 - Say what happened and what to do next, in the words of the program. Numbers on a page were measured.

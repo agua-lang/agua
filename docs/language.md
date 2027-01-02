@@ -327,12 +327,12 @@ of Agua can bring fixes to these modules, and new ones.
 
 ## Gotas
 
-A gota is a package: a folder of `.agua` files that a program uses as a module. It comes from the registry or from a folder on
-the same machine. The program lists its gotas in `gotas.txt`, next to its `.agua` files:
+A gota is a package: a folder of `.agua` files that a program uses as a module. The program lists its
+gotas in `gotas.txt`, next to its `.agua` files:
 
 ```
-# name, where it comes from, and the services it may use
-web agua-lang/web 1.2.0 needs Clock, Console
+# name, folder, and the services it may use
+web ../web needs Clock, Console
 shop ../shop
 ```
 
@@ -347,23 +347,6 @@ shop ../shop
 
 A program that is one file has no gotas.
 
-### From the registry
-
-The [registry](registry.md) is at https://agua-lang.org/gotas. To try one that runs on your machine, set `AGUA_REGISTRY` to its address, such
-as `http://localhost:8787/gotas`.
-
-- `agua add agua-lang/web FOLDER` adds a line to `gotas.txt` and locks the gota. It takes the newest version that has been
-  public for three days, since most stolen releases are noticed by then. For a newer one, write its number into `gotas.txt`
-  and run `agua lock FOLDER`.
-- The files are in `gotas/NAME` inside the program, where you can read them. **No command takes them when they are not what
-  `gotas.lock` says.** To change a gota, copy it to a folder of your own and list that one.
-- You can leave `gotas/` out of version control: every command first fetches what is missing, and checks its hash. A build
-  needs no network when nothing is missing.
-- `agua lock` also says when there is a newer version, and when one you use was withdrawn. A withdrawn version still builds
-  where it is locked, but nobody can add it. One that does harm can be blocked, and then nobody can fetch it any more.
-
-Agua uses its own HTTP client to reach the registry. `agua offer` [publishes a gota](registry.md#from-a-pipeline).
-
 ## Native networking
 
 On Linux, macOS and Windows, `net::send` starts one HTTP/1.1 request and returns a ticket. A redirect or error
@@ -374,7 +357,7 @@ in the `headers` list to request HTML. `Header` comes from the prelude.
 fn main() needs Console, Async fails net::Problem {
   provide net::SystemTcp {
     provide net::SystemTls {
-      let call = net::Call { method: "GET", url: "https://agua-lang.org/gotas", headers: [], body: empty_bytes() }
+      let call = net::Call { method: "GET", url: "https://agua-lang.org/guide", headers: [], body: empty_bytes() }
       let ticket = net::send(call, 5000, 1048576)?
       let _ = Async.ready([ticket], true) catch { _ => fail net::WrongTicket }
       match net::collect(ticket)? {
@@ -1176,7 +1159,7 @@ request runs on its own with fresh memory. What `respond` prints with `Console` 
 too, and the visitor gets status 500. `Clock.now_ms()` and `Clock.monotonic_ms()` work, but time may stand still between
 I/O events. Compare monotonic readings only within one request. `Process.variable` reads the settings and secrets of the
 Worker that are texts, but there are no files and no other programs. [`site`](../site) is a small example, and
-[`registry`](../registry) one that uses everything below.
+[`tests/worker.agua`](../tests/worker.agua) uses everything below.
 
 A request of more than 16 MiB gets the answer 413 before the program runs.
 

@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "runtime/json", "runtime/encoding", "tests/encoding", "runtime/url", "tests/url", "runtime/io", "tests/io", "runtime/mime", "tests/mime", "runtime/route", "tests/route", "runtime/semver", "tests/semver", "tests/toml", "tests/cli", "runtime/csv", "tests/csv", "tests/yaml", "runtime/time", "packages/tzdata", "tests/dates", "runtime/collections", "runtime/text", "tests/collections", "runtime/mock", "tests/mocks", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "runtime/json", "runtime/encoding", "tests/encoding", "runtime/url", "tests/url", "runtime/io", "tests/io", "runtime/mime", "tests/mime", "runtime/route", "tests/route", "runtime/semver", "tests/semver", "tests/toml", "tests/cli", "runtime/csv", "tests/csv", "tests/yaml", "runtime/time", "packages/tzdata", "tests/dates", "runtime/collections", "runtime/text", "tests/collections", "runtime/mock", "tests/mocks", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -502,11 +502,7 @@ fn waiting(under: Under, node: Under) -> Int needs Console, Files, Process fails
       "GET /weak 200 null failed: an RSA key of 1024 bits is not safe; it needs 2048",
     ].join("\n")
     let ends = has_text(ran.output, "GET /trap 500 null Internal") && has_text(ran.output, "Text(\"one\") Text(\"two\")\n")
-    let registry = "${under.folder}/registry"
-    let made = agua(under, ["build", "registry", "--worker", "-o", registry])?
-    let played = if made.status == 0 { agua(node, ["--no-warnings", "tests/registry.mjs", registry, under.agua])? } else { made }
     failed + verdict("a Worker waits for its services", ran.output.starts_with(right) && ends, ran)
-      + verdict("the registry of gotas keeps its promises", played.status == 0, played)
   }
 }
 
@@ -606,7 +602,7 @@ fn gotas(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ok = if fine { ran == Ran { status: 0, output: u.output } } else { ran.status == 2 && ran.output.starts_with(u.output) }
     failed + verdict("gotas: ${u.args[0]} with ${u.file} as ${u.text.split("\n").join(" ")}", ok, ran)
   }
-  // Worked out by another program from the files alone, as the registry does.
+  // Worked out by another program from the files alone.
   let right = "shop sha256-02d709820c4d596d21ec08b783cf24dc90b27390793a3219cd43287d5cde6aa9\n"
   let lock = Files.read("${app}/gotas.lock")?
   used + verdict("gotas: the lock has the hash of the files", lock.ends_with(right), Ran { status: 0, output: lock })

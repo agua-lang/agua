@@ -36,7 +36,7 @@ fn clear(folder: Str) needs Files {
   Files.remove(folder) catch { _ => () }
 }
 
-fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
+fn dev(file: Str, args: List<Str>) -> Int needs Clock, Console, Files, Process fails Str {
   let folder = live_folder(file)?
   if is_running(folder) { fail "${file} is already running under `agua dev`" }
   clear(folder)
@@ -74,7 +74,6 @@ fn compiled(
   file: Str, files: List<Written>, more: Str, target: Str, compiler: Mark, cache: Cache, wanted: Wanted,
 ) -> Compiled needs Files, Process fails Str {
   let source = join_files(if more == "" { files } else { files.push(Written { path: "(agua)", home: "", text: more, gota: None }) }, true)
-  check_lock(without_slash(file), source, false)?
   let extra = if more == "" { -1 } else { source.files[files.len()].start }
   let built = build_program(parse_all(source)?, source, target, compiler, cache, Some(Wanted { ..wanted, extra }), None)
   reject(built.diags, source)?

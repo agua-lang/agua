@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "registry-closed", title: "Gotas come only from local folders", date: "2027-01-02", version: "0.40.0",
+      summary: "The public registry is closed, and agua add and agua offer are gone. Gotas in folders work as before.",
+      body: embed "changelog/registry-closed.html",
+    },
+    Update {
       slug: "standard-library", title: "Use JSON, dates and URLs without a package", date: "2027-01-02", version: "0.39.0",
       summary: "The standard library is part of the compiler, so json::parse works in a program of one file. Remove its lines from gotas.txt.",
       body: embed "changelog/standard-library.html",

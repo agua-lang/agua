@@ -143,29 +143,9 @@ and layout, touches and a drawing without a GPU work on every system. On macOS, 
 
 ## 6. Gotas
 
-A package of Agua is a *gota*, Spanish for drop. One central registry, so that there is one place to look and one way to
-publish. Its server is Agua compiled to
-WebAssembly on Cloudflare Workers, with package files in R2 and the index in D1. It therefore needs the WebAssembly
-backend first, and is the first real server written in Agua.
-
-- **The server only stores and serves.** A published version never changes and is named by the hash of its contents.
-  Choosing versions happens in the compiler, so a build works offline once its packages are there.
-- **A lockfile** records the hash of every package, so two machines build the same program.
-- **Packages have no hidden effects.** A package reaches the outside world only through `needs`, and the program lists the
-  services each package may use, as Blood does. An update that starts to need `Files` does not build until someone allows
-  it.
-- **Nothing runs on install.** A package is source code and never a script.
-- **Compatibility is checked.** Signatures say what a caller relies on, so the registry can refuse a minor version that
-  removes a function, adds a failure or asks for more in `requires`.
-
-[Gotas](language.md#gotas) work today from a folder on the same machine and from a registry, with the services each may use
-and the lockfile. The [registry](registry.md) runs on Cloudflare's local runtime and has what it needs to
-[open](registry.md#opening-it). After that come:
-
-- **Gotas that use other gotas.**
-- **Someone else who keeps the log,** so that nobody can rewrite it unseen, not even us.
-
-**Done when** the compiler builds a program that uses a package from the registry online, and the registry runs on Agua.
+A package of Agua is a *gota*, Spanish for drop: a folder of source code that a program lists, with the services it may use
+and the hash of its files. [Gotas](language.md#gotas) work from folders on the same machine. What most programs need belongs in
+the standard library instead. There was a public registry until January 2027, but nobody had published anything in it.
 
 ### Gotas of promises
 
@@ -173,9 +153,8 @@ Some gotas should have no implementation: they say what functions promise, and t
 code. A proof is about one piece of code, so what such a gota shares is not proofs but what has to be proved.
 
 - **The gota** has types, tests and functions without a body: a signature with its `requires` and `ensures`. That is text like
-  any other gota, so the package format and the registry's storage stay as they are. `agua check` and `agua offer` have to
-  learn to take it.
-- **The program** says which of its modules keeps the promises, as in `sort agua-lang/sort 1.0.0 by sorting`, and calls
+  any other gota, so the package format stays as it is. `agua check` has to learn to take it.
+- **The program** says which of its modules keeps the promises, as in `sort ../sort by sorting`, and calls
   `sort::sorted(..)`. The compiler takes signature and contracts from the gota and only the body from the module, so an
   implementation cannot weaken what it has to keep.
 - **`agua prove` and `agua test`** treat the promises and tests of such a gota as the program's own. What cannot be proved is
@@ -183,7 +162,7 @@ code. A proof is about one piece of code, so what such a gota shares is not proo
 - **The lockfile** holds the hash of the promises, so nobody can weaken them unseen.
 
 Two things come first. The prover has to manage more than it does now, or most promises are only searched. And a gap in a
-promise lets wrong code through, so before a release the registry should show code that keeps every promise and is still
+promise lets wrong code through, so before a release a tool should show code that keeps every promise and is still
 useless, such as a `sorted` that returns an empty list.
 
 ## 7. Looking into a running program, and repairing it

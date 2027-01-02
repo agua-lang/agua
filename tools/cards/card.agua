@@ -1,4 +1,4 @@
-// The pictures of releases and of updates in the changelog that other sites show next to a link to them. They
+// The pictures that other sites show next to a link to a page of the site. They
 // do not take drawings as SVG, so this makes a PNG.
 
 struct Point { x: Int, y: Int }
@@ -169,14 +169,6 @@ fn bell() -> List<Shape> {
 fn repeated(color: Int, count: Int) -> Bytes requires count >= 0 {
   let one = empty_bytes().push_bytes(color / 65536, 1).push_bytes(color / 256 % 256, 1).push_bytes(color % 256, 1)
   for _ in 0..count with b = empty_bytes() { b.push_all(one) }
-}
-
-fn card(org: Str, name: Str, version: Str) -> Bytes {
-  let all = glyphs()
-  drawn(all, version, [
-    written(all, "${org}/", 72, 300, 60, room(), 16773583),
-    written(all, name, 72, 430, 138, room(), 16773583),
-  ])
 }
 
 // How wide the text can be to stay beside the bell.

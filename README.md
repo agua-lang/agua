@@ -84,9 +84,7 @@ To build Agua itself, see [below](#work-on-the-compiler).
 | `agua build FILE [-o OUTPUT]` | Writes a small native executable, quickly |
 | `agua build FILE --target wasm --optimize` | Lets `wasm-opt` optimize it: smaller and faster, but slower to build |
 | `agua build FILE --target linux-arm64` | Builds for another machine, also `linux-x64`, `macos-x64`, `macos-arm64`, `ios-arm64`, `ios-sim-arm64`, `android-arm64`, `windows-x64`, `windows-arm64` or `wasm` |
-| `agua add ORG/NAME FOLDER` | Uses a [gota](docs/language.md#gotas), a package, from the [registry](https://agua-lang.org/gotas) |
-| `agua lock FOLDER` | Fetches the gotas of a program, and accepts them as they are now |
-| `agua offer FOLDER ORG/NAME VERSION` | Offers a gota to the registry, from a pipeline |
+| `agua lock FOLDER` | Accepts the [gotas](docs/language.md#gotas) of a program, which are its packages, as they are now |
 | `agua build FILE --worker` | Writes a folder with a Cloudflare Worker that serves the program |
 | `agua emit [--test] FILE` | Prints the C a program becomes |
 | `agua version` | Prints which release this is, or `dev` |

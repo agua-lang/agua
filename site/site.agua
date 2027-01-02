@@ -1,5 +1,4 @@
-// Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker of its own. The registry of
-// gotas, in registry/, uses it as a gota, so that one Worker answers for all of https://agua-lang.org.
+// Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it the Worker that answers for https://agua-lang.org.
 
 // `here` is the link at the top that leads here, if one does. `about` is the description that search engines show, and `head` is for those
 // who show links to the page.
@@ -30,6 +29,10 @@ pub fn respond(request: Request) -> Response {
     file("text/javascript", embed "playground.js")
   } else if request.path == "/highlight.js" {
     file("text/javascript", embed "highlight.js")
+  } else if request.path == "/gotas" || request.path.starts_with("/gotas/") {
+    // Older releases of Agua ask the registry that was here, and print what they get.
+    let closed = "The registry of gotas is closed. Use a gota from a local folder: https://agua-lang.org/guide/gotas\n"
+    Response { ..file("text/plain", closed), status: 410 }
   } else {
     match page(request.path, request.query) {
       Some(found) => shown(200, found)
@@ -109,6 +112,7 @@ test "pages" {
   assert respond(asked("/llms.txt")).status == 200
   assert respond(asked("/playground")).status == 200
   assert respond(asked("/nothing")).status == 404
+  assert respond(asked("/gotas")).status == 410 && respond(asked("/gotas/versions/a/b")).status == 410 && respond(asked("/gotas2")).status == 404
   assert respond(asked("/changelog")).status == 200
   assert respond(Request { ..asked("/changelog"), query: "page=0" }).status == 404
   assert respond(asked("/changelog/nothing")).status == 404

@@ -9,7 +9,6 @@ Install on Linux and Apple silicon with `mise use -g github:agua-lang/agua`. Che
 - [Language guide](https://agua-lang.org/guide.md): everything that works today, in one Markdown file
 - [Processes](https://raw.githubusercontent.com/agua-lang/agua/main/docs/processes.md): concurrency, restarts and schedule search
 - [Hot reloading](https://raw.githubusercontent.com/agua-lang/agua/main/docs/reloading.md): how `agua dev` loads edits
-- [Registry](https://raw.githubusercontent.com/agua-lang/agua/main/docs/registry.md): how to publish a package, which is called a gota
 
 ## Examples
 
@@ -17,6 +16,5 @@ Install on Linux and Apple silicon with `mise use -g github:agua-lang/agua`. Che
 
 ## Optional
 
-- [Gotas](https://agua-lang.org/gotas): packages
 - [Changelog](https://agua-lang.org/changelog): what is new
 - [Roadmap](https://raw.githubusercontent.com/agua-lang/agua/main/docs/roadmap.md): plans, which do not work yet

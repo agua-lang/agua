@@ -9,8 +9,8 @@ struct Diag { code: Str, msg: Str, span: Span, help: Option<Str> }
 struct File { path: Str, start: Int, home: Str, gota: Option<Gota> }
 
 // What a program lets a gota do. `allowed` are the services it may use, `uses` the other gotas it knows, and `list` the text
-// of its own `gotas.txt`. A gota from the registry has a `release`, such as `agua-lang/web 1.2.0`.
-struct Gota { name: Str, folder: Str, release: Str, list: Str, allowed: List<Str>, uses: List<Str> }
+// of its own `gotas.txt`.
+struct Gota { name: Str, folder: Str, list: Str, allowed: List<Str>, uses: List<Str> }
 
 // All the text of a program: its files, then the prelude.
 struct Source {
