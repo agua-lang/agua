@@ -406,7 +406,9 @@ fn rt_read_folder(slot: Int, path: Int) -> Int {
   if f < 0 { f } else {
     rt_store(slot + 88, 0)
     rt_store(slot + 112, 0)
-    let used = rt_folder_blocks(slot, f, rt_load(slot + 64), 131072, 0)
+    let stream = rt_folder_stream(f)
+    let used = if stream < 0 { stream } else { rt_folder_blocks(slot, stream, rt_load(slot + 64), 131072, 0) }
+    rt_folder_end(stream)
     let n = if used > 0 { rt_folder_chain(slot, f, if rt_load(slot + 96) != 0 { rt_load(slot + 96) } else { rt_load(slot + 64) }, used, 0) } else { used }
     rt_close(f)
     if n > 1 { rt_store(slot + 88, rt_names_sorted(rt_load(slot + 88), n)) }
