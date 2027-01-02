@@ -180,7 +180,9 @@ fn proofs(under: Under) -> Int needs Console, Files, Process fails FileError {
     Claim { answer: "can stop", text: "fn f(n: Int) -> Int ensures result > n { n + 1 }" },
     Claim { answer: "can stop", text: "fn f(a: Int, b: Int) -> Int ensures b != 0 { a / b }" },
     Claim { answer: "can stop", text: "fn f(xs: List<Int>) -> Int ensures xs != [] { xs[0] }" },
+    Claim { answer: "can stop", text: "fn push_again(b: Bytes, from: Int, count: Int) -> Bytes fn f(b: Bytes, n: Int) -> Int ensures result >= 0 { b.push_again(n, 1).byte_count() }" },
     // None of these are true.
+    Claim { answer: "not proved", text: "fn push_again(b: Bytes, from: Int, count: Int) -> Bytes fn f(b: Bytes) -> Bytes ensures result == b { b.push_again(0, 1) }" },
     Claim { answer: "not proved", text: "fn f() -> Float ensures result == 0.3 { 0.1 + 0.2 }" },
     Claim { answer: "not proved", text: "service Read { fn get() -> Int }\nlayer ViaClock for Read needs Clock { fn get() -> Int { Clock.now_ms() } }\nfn f() needs Clock { provide ViaClock { assert Read.get() == 0 } }" },
     Claim { answer: "not proved", text: "fn f(n: Int) -> Int ensures result > n { if n == 4242 { n } else { n + 1 } }" },

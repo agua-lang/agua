@@ -2759,8 +2759,8 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
       Machine.shuffle_marked()
       true
     }
-    "shift_left" => is_small(args[1]) && shift_value(true, args)
-    "shift_right" => is_small(args[1]) && shift_value(false, args)
+    "shift_left" => if is_small(args[1]) { shift_value(true, args) } else { any_shift(true, args) }
+    "shift_right" => if is_small(args[1]) { shift_value(false, args) } else { any_shift(false, args) }
     "bit_and" => bits(OpAnd, args)
     "bit_or" => bits(OpOr, args)
     "bit_xor" => bits(OpXor, args)
@@ -2940,6 +2940,30 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
         done_looking([b])
         Gen.set_depth(depth)
         true
+      } else if is_variable(args[0]) && constant(args[1]) == None && width >= 1 && width <= 8 && Gen.whole().target != "wasm" {
+        let depth = Gen.depth()
+        let b = look(args[0], true)
+        let outside = Machine.new_label()
+        Gen.add_cold(ColdBounds(outside, "rt_bad_number_at"))
+        value(args[1], false)
+        Machine.copy(1, 0)
+        fetch(0, b)
+        Machine.load_at(0, 0, 16)
+        // The first start that is too far, unless the buffer is shorter than the number.
+        Machine.apply(OpSub, Num(width - 1), None)
+        Machine.apply(OpCompare, Num(0), None)
+        Machine.jump_if(if_at_most(), outside)
+        Machine.apply(OpCompare, Second, None)
+        Machine.jump_if(if_at_most(), outside)
+        Machine.compare_argument(1, 0)
+        Machine.jump_if(if_less(), outside)
+        fetch(0, b)
+        Machine.apply(OpAdd, Second, None)
+        Machine.load_at(0, 0, 24 + width)
+        if width < 8 { Machine.shift_by(false, 64 - width * 8) }
+        done_looking([b])
+        Gen.set_depth(depth)
+        true
       } else { word_of_text(args) }
     }
     "copy_text" => fixed_text(args)
@@ -3102,6 +3126,29 @@ fn shift_value(left: Bool, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
   }
   true
+}
+
+// The processor only looks at the lowest six bits of the distance, and anything above 63 or below 0 has to give 0.
+fn any_shift(left: Bool, args: List<TExpr>) -> Bool needs Gen, Machine {
+  if constant(args[1]) != None { false } else {
+    into_second(two(args[0], args[1]))
+    let bounded = match args[1].kind {
+      KCall("bit_and", _, xs) => is_small(xs[1]) || is_small(xs[0])
+      _ => false
+    }
+    if bounded { Machine.shift(left) } else {
+      let outside = Machine.new_label()
+      let done = Machine.new_label()
+      Machine.compare_argument(1, 64)
+      Machine.jump_if(if_unsigned_at_least(), outside)
+      Machine.shift(left)
+      Machine.jump(done)
+      Machine.place_label(outside)
+      Machine.number(0, 0)
+      Machine.place_label(done)
+    }
+    true
+  }
 }
 
 fn bits(op: Op, args: List<TExpr>) -> Bool needs Gen, Machine {

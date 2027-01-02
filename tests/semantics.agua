@@ -339,6 +339,35 @@ test "finding text" (before: Str, part: Str, after: Str, skipped: Int) {
   }
 }
 
+fn counted(n: Int) -> Bytes { for i in 0..64 with b = empty_bytes() { b.push_bytes(bit_and(n, 255) + i * 3, 1) } }
+fn emptied(b: Bytes) -> Int { let c = b.set_bytes(0, 0, 8); c.byte_at(0) + c.byte_count() - 64 }
+fn let_go(b: Bytes) -> Int { b.byte_count() - 64 }
+
+// The index takes the last reference to the buffer that it is an index into.
+fn read_after_edit(b: Bytes) -> Int { b.number_at(emptied(b), 8) }
+fn read_after_drop(b: Bytes) -> Int { b.number_at(let_go(b) + emptied(counted(0)), 8) }
+
+test "a buffer outlives the index that uses it up" (n: Int) {
+  let first = counted(n).number_at(0, 8)
+  assert read_after_edit(counted(n)) == first
+  assert read_after_drop(counted(n)) == first
+}
+
+test "words of bytes and shifts at any distance" (n: Int, by: Int) {
+  let b = counted(n)
+  for at in 0..57 {
+    let slow = for i in 0..8 with sum = 0 { sum + shift_left(b.byte_at(at + i), i * 8) }
+    assert b.number_at(at, 8) == slow
+    assert b.number_at(at, 3) == bit_and(slow, 16777215)
+  }
+  for by in [by, -1, 0, 1, 63, 64, 65] {
+    let outside = by < 0 || by > 63
+    let left = if outside { 0 } else { for _ in 0..by with x = n { bit_and(x, 4611686018427387903) * 2 + (if bit_and(x, 4611686018427387904) != 0 { -9223372036854775807 - 1 } else { 0 }) } }
+    assert shift_left(n, by) == left
+    assert bit_and(shift_right(shift_left(n, by), by), 1) == (if outside { 0 } else { bit_and(n, 1) })
+  }
+}
+
 test "parts of binary data" {
   let b = empty_bytes().push_bytes(-2, 4).push_text("hé")
   assert [b.number_at(0, 4), b.number_at(1, 2), b.number_at(4, 1)] == [4294967294, 65535, 104]

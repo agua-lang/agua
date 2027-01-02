@@ -1391,6 +1391,48 @@ fn rt_push_all(b: Int, more: Int) -> Int {
   }
 }
 
+// Appends `count` bytes that start at `from`. They may run into the bytes that this appends, which then repeat.
+fn rt_push_again(b: Int, from: Int, count: Int) -> Int {
+  let n = rt_load(b + 16)
+  if from < 0 || count < 0 || count > 0 && from >= n {
+    rt_stop(rt_ptr("these bytes are outside the buffer"), rt_ptr("a call to `push_again`"))
+  }
+  // No buffer can get this long, and the sums below must not wrap.
+  if count > 281474976710656 { rt_die(rt_ptr("out of memory")) }
+  // Whole words may run past the end, so there is room for one more group of four.
+  let s = if rt_load(b) == 1 && n + count + 32 <= rt_load(b + 24) { b } else { rt_bytes_room(b, count + 32) }
+  let to = s + n + 32
+  if n - from >= 32 { rt_again_far(to, s + from + 32, to + count) }
+  else if n - from >= 8 { rt_again_near(to, s + from + 32, to + count) }
+  else { rt_again_byte(to, s + from + 32, to + count) }
+  rt_store(s + 16, n + count)
+  s
+}
+fn rt_again_far(to: Int, from: Int, end: Int) {
+  if to < end {
+    rt_store(to, rt_load(from))
+    rt_store(to + 8, rt_load(from + 8))
+    rt_store(to + 16, rt_load(from + 16))
+    rt_store(to + 24, rt_load(from + 24))
+    rt_again_far(to + 32, from + 32, end)
+  }
+}
+fn rt_again_near(to: Int, from: Int, end: Int) {
+  if to < end {
+    rt_store(to, rt_load(from))
+    rt_again_near(to + 8, from + 8, end)
+  }
+}
+// After one period the distance has doubled.
+fn rt_again_byte(to: Int, from: Int, end: Int) {
+  if to < end {
+    if to - from >= 8 { rt_again_near(to, from, end) } else {
+      rt_store(to, rt_load(from))
+      rt_again_byte(to + (to - from), from, end)
+    }
+  }
+}
+
 // The caller borrows the chunk and has checked that the result fits.
 // Bound the reservation by both the threshold and the bytes seen so far.
 fn rt_stage(b: Int, more: Int, limit: Int, extra: Int) -> Int {

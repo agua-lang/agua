@@ -476,10 +476,15 @@ fn declare_value(item: Item, names: Names) -> Names fails Diag {
         fail oops("duplicate_name", f.span, "the function `${f.name}` already exists")
       }
       if f.body == None && !is_builtin(f.name) {
-        // The text gota binds this operation privately, under its local module name.
+        // Some gotas bind these operations privately, under their local module names.
         // Check the entire ABI before allowing a call into the runtime.
-        if bare(f.name) != "utf8_length" || f.open || f.tparams != [] || f.uses != [] || f.failure != None ||
-            f.pre != [] || f.post != [] || types_of(sig.params) != [TyStr] || sig.ret != TyNamed("Option", [TyInt]) {
+        let bytes = TyNamed("Bytes", [])
+        let same = match bare(f.name) {
+          "utf8_length" => types_of(sig.params) == [TyStr] && sig.ret == TyNamed("Option", [TyInt])
+          "push_again" => types_of(sig.params) == [bytes, TyInt, TyInt] && sig.ret == bytes
+          _ => false
+        }
+        if !same || f.open || f.tparams != [] || f.uses != [] || f.failure != None || f.pre != [] || f.post != [] {
           fail oops("syntax_error", f.span, "`${f.name}` has no body")
         }
       }

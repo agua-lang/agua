@@ -630,6 +630,15 @@ static P rt_push_text(P b, P s, Type *t) {
   return b;
 }
 static P rt_push_all(P b, P c, Type *t) { return rt_push_text(b, c, t); }
+static P rt_push_again(P b, I from, I count, Type *t) {
+  I n = S(b)->len;
+  if (from < 0 || count < 0 || (count > 0 && from >= n)) trap("these bytes are outside the buffer", "a call to `push_again`");
+  if (count > (I)1 << 48) { fputs("out of memory\n", stderr); exit(102); }
+  b = bytes_room(b, count);
+  for (I i = 0; i < count; i++) S(b)->b[n + i] = S(b)->b[from + i];
+  S(b)->len += count;
+  return b;
+}
 static I rt_byte_count(P b, Type *t) { return rt_size(b, t); }
 static I rt_byte_at(P b, I i, Type *t) { return rt_byte(b, i, t); }
 static void in_bytes(P b, I from, I to, const char *where) {

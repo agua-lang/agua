@@ -31,7 +31,7 @@ fn turns(e: TExpr) -> List<Int> {
   let waits = for i in 1..args.len() with any = false { any || is_variable(args[i - 1]) && !is_variable(args[i]) }
   let apart = match e.kind {
     KCall(name, _, _) => !waits || name == "or" || name == "trap" ||
-      is_builtin(name) && name != "byte" && name != "byte_at" && name != "copy_text"
+      is_builtin(name) && !["byte", "byte_at", "number_at", "copy_text"].contains(name)
     _ => !waits
   }
   if apart {
