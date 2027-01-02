@@ -320,6 +320,12 @@ layer Wasm(
   fn sum_text() { trap("WebAssembly uses the ordinary byte loop") }
   fn sum_words(_big: Bool) { trap("WebAssembly uses the ordinary word loop") }
   fn accumulate(step: SumStep) { trap("WebAssembly uses the ordinary Float loop") }
+  fn float_load(to: Int, from: Operand) { trap("WebAssembly checks each operation on a Float") }
+  fn float_put(to: Int, reg: Int) { trap("WebAssembly checks each operation on a Float") }
+  fn float_compare(condition: Int) -> Int { trap("WebAssembly compares Floats as numbers") }
+  fn float_convert(to: Int) { trap("WebAssembly checks each operation on a Float") }
+  fn float_apply(name: Str, to: Int, a: Int, b: Int) { trap("WebAssembly checks each operation on a Float") }
+  fn float_take(from: Int) { trap("WebAssembly checks each operation on a Float") }
   fn skip_printable() { trap("WebAssembly uses the ordinary word scan") }
   fn scan_table(_outside: Int) { trap("WebAssembly uses the ordinary ASCII scan") }
   fn count_utf8() { become code = w_set(w_number(code, -1), 0) }

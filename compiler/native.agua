@@ -23,6 +23,7 @@ enum Cold {
   ColdShort(Int, Int, Option<Int>), // goes on with the size of a short text, or with a byte of it
   ColdScan(Int, Int, Str),
   ColdCall(Int, Str, Int),
+  ColdFormula(Int, List<FloatStep>), // does a formula again to find the operation that stops it
   ColdExit(Int, List<Hold>, Int), // releases what is held, then passes on the failure in register 0
 }
 
@@ -340,6 +341,10 @@ fn write_colds(i: Int) needs Gen, Machine {
         Machine.address(0, TextsKey(demands(name)), 0)
         put_place(2, at)
         Machine.jump_piece(raw("rt_bad_call"))
+      }
+      ColdFormula(label, steps) => {
+        Machine.place_label(label)
+        failed_formula(steps)
       }
       ColdExit(label, live, saved) => {
         Machine.place_label(label)

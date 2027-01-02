@@ -615,8 +615,12 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
     KBlock(stmts) => {
       let depth = Gen.depth()
       let count = Gen.held().len()
-      for i in 0..stmts.len() {
-        if !bind_view(stmts, i) { value(stmts[i], tail && i + 1 == stmts.len()) }
+      let _ = for i in 0..stmts.len() with done = 0 {
+        if i < done { done } else {
+          let n = formula_lets(stmts, i)
+          if n == 0 && !bind_view(stmts, i) { value(stmts[i], tail && i + 1 == stmts.len()) }
+          i + n
+        }
       }
       close_scope(count, ty)
       Gen.set_depth(depth)
@@ -1004,11 +1008,28 @@ fn borrow_item(index: TExpr, list: TExpr, at: Span) -> Seen needs Gen, Machine {
 }
 
 // Compares two values and returns the condition under which `op` holds.
+// Both sides of a comparison of two Floats, which `check` writes as numbers in the same order.
+fn compared_floats(a: TExpr, b: TExpr) -> Option<List<TExpr>> {
+  match a.kind {
+    KCall("fp_order", _, x) => match b.kind { KCall("fp_order", _, y) => Some([x[0], y[0]]), _ => None }
+    _ => None
+  }
+}
+
+fn compare_floats(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
+  let other = two(a, b)
+  Machine.float_put(0, 0)
+  Machine.float_load(1, other)
+  Machine.float_compare(condition_of(op))
+}
+
 fn compare_values(op: Str, a: TExpr, b: TExpr) -> Int needs Gen, Machine {
   let t = known_type(a.ty)
+  let floats = if Gen.whole().target == "wasm" { None } else { compared_floats(a, b) }
   let short = match b.kind { KStr(s) => short_text(s), _ => None }
   let tag = match b.kind { KMake(tag, fields, None) => if fields == [] { Some(tag) } else { None }, _ => None }
-  if (op == "==" || op == "!=") && short != None && (match a.kind { KIndex(_, _) => true, _ => false }) {
+  if floats != None { compare_floats(op, must(floats)[0], must(floats)[1]) }
+  else if (op == "==" || op == "!=") && short != None && (match a.kind { KIndex(_, _) => true, _ => false }) {
     let depth = Gen.depth()
     match a.kind {
       KIndex(index, list) => {
@@ -2343,7 +2364,7 @@ fn call(e: TExpr, tail: Bool, form: ReturnForm) -> Bool needs Gen, Machine {
         stream_value(must(own).params.len())
         false
       } else if !sig.has_body {
-        if !instruction(name, args, e.span) { runtime_call("rt_${bare(name)}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
+        if !formula(e) && !instruction(name, args, e.span) { runtime_call("rt_${bare(name)}", sig, zip_types(sig.tparams, targs), args, turns(e)) }
         false
       } else {
         let key = if form == AsValue { FuncKeyOf(name, targs) } else { OptionKey(name, targs, form) }
@@ -2695,6 +2716,214 @@ fn instruction(name: Str, args: List<TExpr>, at: Span) -> Bool needs Gen, Machin
     true
   } else {
     other_instruction(name, args)
+  }
+}
+
+// ---- Formulas ----
+
+// Operations on Floats that follow each other keep their results in floating registers, also across `let`, and are checked
+// once, at the end. Infinities and NaNs survive sums and products, and a divisor is checked before it can hide one. If a
+// check fails, all of it runs again and stops at the operation that failed first. It only reads variables and numbers, so
+// running twice changes nothing.
+enum FloatStep {
+  LoadFloat(Int, Operand),
+  ConvertInt(Int, Operand),
+  // The operation, where it goes, its two sides, whether the divisor is a result that needs a check, and the place.
+  ApplyFloat(Str, Int, Int, Int, Bool, Span),
+}
+
+// `at` holds the registers of variables, and `part` the slot of what ran before the first operation.
+struct Formula { steps: List<FloatStep>, at: Map<Int, Int>, part: Int }
+
+fn is_float_step(name: Str) -> Bool { name == "fp_add" || name == "fp_sub" || name == "fp_mul" || name == "fp_div" }
+fn is_operation(e: TExpr) -> Bool { match e.kind { KCall(name, _, _) => is_float_step(name), _ => false } }
+
+// A variable, a number or a whole number to convert.
+fn is_plain_float(e: TExpr) -> Bool {
+  match e.kind {
+    KVar(_, _) => true
+    KCall("to_float", _, args) => (match args[0].kind { KVar(_, _) => true, _ => constant(args[0]) != None })
+    _ => constant(e) != None
+  }
+}
+
+// How many registers an expression takes beyond those of variables, or at least 16 if it cannot be a part of a formula.
+// Only what runs before every operation may be more than a variable or a number: a call must not run before an operation
+// that stops the program.
+fn formula_width(e: TExpr, at: Map<Int, Int>, first: Bool) -> Int {
+  match e.kind {
+    KVar(id, _) => if at.has(id) { 0 } else { 1 }
+    KCall(name, _, args) => if is_float_step(name) {
+      let plain = is_plain_float(args[0])
+      let b = formula_width(args[1], at, first && plain)
+      if plain { if b < 2 { 2 } else { b } } else {
+        let a = formula_width(args[0], at, first)
+        if a > b { a } else { b + 1 }
+      }
+    } else if first || is_plain_float(e) { 1 } else { 16 }
+    _ => if first || is_plain_float(e) { 1 } else { 16 }
+  }
+}
+
+// The part that is more than a variable or a number. There is at most one.
+fn formula_part(e: TExpr) -> Option<TExpr> {
+  if is_operation(e) {
+    match formula_part(children(e)[0]) { None => formula_part(children(e)[1]), found => found }
+  } else if is_plain_float(e) { None } else { Some(e) }
+}
+
+// Where the value of `e` is once `f` has run: `to`, or the register of a variable.
+fn formula_place(e: TExpr, to: Int, f: Formula) -> Int {
+  match e.kind { KVar(id, _) => f.at.lookup(id).or(to), _ => to }
+}
+
+// The operations stay in the order of the program, so the first that fails is the same.
+fn formula_steps(e: TExpr, to: Int, f: Formula) -> Formula needs Gen {
+  match e.kind {
+    KCall(name, _, args) => if is_float_step(name) {
+      let plain = is_plain_float(args[0])
+      let b = formula_place(args[1], if plain { to } else { to + 1 }, f)
+      let a = formula_place(args[0], if plain && b == to { to + 1 } else { to }, f)
+      let done = if plain { formula_steps(args[0], a, formula_steps(args[1], b, f)) }
+        else { formula_steps(args[1], b, formula_steps(args[0], a, f)) }
+      let check = name == "fp_div" && (is_operation(args[1]) || b != to && b != to + 1)
+      Formula { ..done, steps: done.steps.push(ApplyFloat(name, to, a, b, check, e.span)) }
+    } else if name == "to_float" && is_plain_float(e) {
+      Formula { ..f, steps: f.steps.push(ConvertInt(to, must(operand(args[0])))) }
+    } else { Formula { ..f, steps: f.steps.push(LoadFloat(to, InSlot(f.part))) } }
+    KVar(id, _) => if f.at.has(id) { f } else { Formula { ..f, steps: f.steps.push(LoadFloat(to, InSlot(Gen.var_slot(id)))) } }
+    _ => Formula { ..f, steps: f.steps.push(LoadFloat(to, operand(e).or(InSlot(f.part)))) }
+  }
+}
+
+fn mentions(e: TExpr, id: Int) -> Bool {
+  reads_id(e, id) || (for c in children(e) with any = false { any || mentions(c, id) })
+}
+
+// Jumps if a floating register holds no number. Otherwise register 0 holds it, if it is `kept`.
+fn check_float(reg: Int, bad: Int, kept: Bool) needs Machine {
+  let done = Machine.new_label()
+  Machine.float_take(reg)
+  if kept { Machine.copy(1, 0) }
+  Machine.shift_by(true, 1)
+  if kept {
+    // Either zero becomes the one without a sign.
+    Machine.apply(OpCompare, Num(0), None)
+    Machine.jump_if(if_equal(), done)
+  }
+  Machine.shift_by(false, 53)
+  Machine.apply(OpCompare, Num(2047), None)
+  Machine.jump_if(if_equal(), bad)
+  if kept { Machine.copy(0, 1) }
+  Machine.place_label(done)
+}
+
+// The result of a formula goes to register 0.
+fn formula(e: TExpr) -> Bool needs Gen, Machine {
+  let nested = is_operation(e) && (is_operation(children(e)[0]) || is_operation(children(e)[1]))
+  if !nested || Gen.whole().target == "wasm" || formula_width(e, map(), true) > 15 { false } else {
+    let depth = Gen.depth()
+    let all = formula_steps(e, 0, formula_start(e))
+    let bad = run_formula(all.steps)
+    check_float(0, bad, true)
+    Gen.set_depth(depth)
+    true
+  }
+}
+
+fn formula_start(e: TExpr) -> Formula needs Gen, Machine {
+  let part = match formula_part(e) { Some(x) => { value(x, false); stash(TyInt) }, None => 0 }
+  Formula { steps: [], at: map(), part }
+}
+
+fn run_formula(steps: List<FloatStep>) -> Int needs Gen, Machine {
+  let bad = Machine.new_label()
+  for s in steps {
+    match s {
+      ApplyFloat(op, to, a, b, check, _) => {
+        if check { check_float(b, bad, false) }
+        Machine.float_apply(op, to, a, b)
+      }
+      _ => load_part(s)
+    }
+  }
+  Gen.add_cold(ColdFormula(bad, steps))
+  bad
+}
+
+// Several `let`s of a block that are formulas, from statement `from` on, and its result if that is one too. Returns how
+// many statements that were.
+fn formula_lets(stmts: List<TExpr>, from: Int) -> Int needs Gen, Machine {
+  if Gen.whole().target == "wasm" { 0 } else {
+    let ids = formula_ids(stmts, from, map())
+    let n = ids.keys().len()
+    let last = if n > 0 && from + n + 1 == stmts.len() { stmts[from + n] } else { stmts[from] }
+    let ends = is_operation(last) && formula_width(last, ids, false) + n < 16
+    if n + (if ends { 1 } else { 0 }) < 2 { 0 } else {
+      let start = formula_start(children(stmts[from])[0])
+      let lets = for i in 0..n with f = start {
+        let done = formula_steps(children(stmts[from + i])[0], i, f)
+        Formula { ..done, at: done.at.put(ids.keys()[i], i) }
+      }
+      let all = if ends { formula_steps(last, n, lets) } else { lets }
+      let bad = run_formula(all.steps)
+      for i in 0..n {
+        let id = ids.keys()[i]
+        let end = from + n + if ends { 1 } else { 0 }
+        let later = for s in end..stmts.len() with any = false { any || mentions(stmts[s], id) }
+        let used = for s in from + i + 1..end with any = false { any || mentions(stmts[s], id) }
+        // What nothing later depends on still has to stop the program if it is no number.
+        if later || !used { check_float(i, bad, later) }
+        if later { Gen.set_var(id, stash(TyInt)) }
+      }
+      if ends { check_float(n, bad, true) }
+      n + if ends { 1 } else { 0 }
+    }
+  }
+}
+
+// The variables of these `let`s, each with its register.
+fn formula_ids(stmts: List<TExpr>, i: Int, ids: Map<Int, Int>) -> Map<Int, Int> {
+  if i >= stmts.len() { ids } else {
+    match stmts[i].kind {
+      KLet(id, e) => if is_operation(e) && formula_width(e, ids, ids.keys() == []) + ids.keys().len() < 15 {
+        formula_ids(stmts, i + 1, ids.put(id, ids.keys().len()))
+      } else { ids }
+      _ => ids
+    }
+  }
+}
+
+fn load_part(s: FloatStep) needs Machine {
+  match s {
+    LoadFloat(to, from) => Machine.float_load(to, from)
+    ConvertInt(to, from) => {
+      match from { Num(n) => Machine.number(0, n), InSlot(slot) => Machine.load_slot(0, slot), Second => Machine.copy(0, 1) }
+      Machine.float_convert(to)
+    }
+    ApplyFloat(_, _, _, _, _, _) => ()
+  }
+}
+
+// Finds the operation that stopped a formula.
+fn failed_formula(steps: List<FloatStep>) needs Gen, Machine {
+  for i in 0..steps.len() {
+    match steps[i] {
+      ApplyFloat(op, to, a, b, _, at) => {
+        if op == "fp_div" {
+          Machine.float_take(b)
+          Machine.shift_by(true, 1)
+          Machine.apply(OpCompare, Num(0), None)
+          Machine.jump_if(if_equal(), trap_label("division by zero", at))
+        }
+        let overflow = trap_label("Float overflow", at)
+        if i + 1 == steps.len() { Machine.jump(overflow) } else {
+          Machine.float_apply(op, to, a, b)
+          check_float(to, overflow, false)
+        }
+      }
+      s => load_part(s)
+    }
   }
 }
 

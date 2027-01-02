@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "float-formulas", title: "Float formulas run several times faster", date: "2027-01-02", version: "0.37.3",
+      summary: "Formulas stay in floating registers and are checked once. Sines and logarithms take a third of the time or less.",
+      body: embed "changelog/float-formulas.html",
+    },
+    Update {
       slug: "routes", title: "Route requests to your own enum", date: "2027-01-02", version: "0.37.0",
       summary: "Describe the paths of a server in a table, with parameters. The compiler finds a page that nothing handles.",
       body: embed "changelog/routes.html",

@@ -185,6 +185,16 @@ service Machine {
   fn divide(remainder: Bool)
   fn floating(name: Str)
   fn accumulate(step: SumStep)
+  // Floating registers have numbers of their own, from 0 to 15, and no call keeps them. `float_apply` may change the last. A constant to load may change register 0.
+  fn float_load(to: Int, from: Operand)
+  fn float_put(to: Int, reg: Int)
+  // Converts the number in register 0.
+  fn float_convert(to: Int)
+  fn float_apply(name: Str, to: Int, a: Int, b: Int)
+  // Copies one to register 0.
+  fn float_take(from: Int)
+  // Compares the first two and returns what tells whether `condition` holds.
+  fn float_compare(condition: Int) -> Int
   fn shift(left: Bool)
   fn shift_by(left: Bool, n: Int)
   fn rotate_left(n: Int)
@@ -290,6 +300,12 @@ fn x_mem(code: Bytes, op: Int, width: Int, reg: Int, base: Int, offset: Int) -> 
 
 fn x_regs(code: Bytes, op: Int, width: Int, reg: Int, other: Int) -> Bytes {
   code.push_bytes(x_rex(reg, other), 1).push_bytes(op, width).push_bytes(192 + reg % 8 * 8 + other % 8, 1)
+}
+
+// An instruction with two floating registers, after its prefix.
+fn x_floats(code: Bytes, op: Int, reg: Int, other: Int) -> Bytes {
+  let wide = if reg > 7 || other > 7 { code.push_bytes(64 + reg / 8 * 4 + other / 8, 1) } else { code }
+  wide.push_bytes(op, 2).push_bytes(192 + reg % 8 * 8 + other % 8, 1)
 }
 
 fn x_number(code: Bytes, reg: Int, n: Int) -> Bytes {
@@ -753,6 +769,43 @@ layer X64(
         term.push_bytes(3260551154, 4)
       }
     }
+  }
+  fn float_load(to: Int, from: Operand) {
+    match from {
+      // pxor to, to
+      Num(0) => { become code = x_floats(code.push_bytes(102, 1), 61199, to, to) }
+      InSlot(slot) => {
+        let held = holder(last, code.byte_count(), slot)
+        let home = home_at(homes, slot)
+        if held < 0 && home < 0 {
+          become touched = touch(touched, slot, code.byte_count())
+          become code = x_mem(code.push_bytes(243, 1), 32271, 2, to, 5, x_slot(slot))
+        } else {
+          become code = x_regs(code.push_bytes(102, 1), 28175, 2, to, if held < 0 { home } else { x_reg(held) })
+        }
+      }
+      Num(n) => { become code = x_regs(x_number(code, 0, n).push_bytes(102, 1), 28175, 2, to, 0) }
+      Second => { become code = x_regs(code.push_bytes(102, 1), 28175, 2, to, 1) }
+    }
+  }
+  fn float_put(to: Int, reg: Int) { become code = x_regs(code.push_bytes(102, 1), 28175, 2, to, x_reg(reg)) }
+  fn float_convert(to: Int) {
+    // Clear the register first, since cvtsi2sd keeps its upper half and would wait for it.
+    become code = x_regs(x_floats(code.push_bytes(102, 1), 61199, to, to).push_bytes(242, 1), 10767, 2, to, 0)
+  }
+  fn float_apply(name: Str, to: Int, a: Int, b: Int) {
+    let op = 15 + 256 * match name { "fp_add" => 88, "fp_sub" => 92, "fp_mul" => 89, _ => 94 }
+    // Each operation changes its first side, so that is copied first, to the last register if the second side is in the way.
+    let side = if to == a || to != b { to } else { 15 }
+    let moved = if side == a { code } else { x_floats(code.push_bytes(102, 1), 10255, side, a) }
+    let done = x_floats(moved.push_bytes(242, 1), op, side, b)
+    become code = if side == to { done } else { x_floats(done.push_bytes(102, 1), 10255, to, side) }
+  }
+  fn float_take(from: Int) { become code = x_regs(code.push_bytes(102, 1), 32271, 2, from, 0) }
+  fn float_compare(condition: Int) -> Int {
+    // ucomisd xmm0, xmm1 answers like a comparison without signs: below, at least, at most, above.
+    become code = x_floats(code.push_bytes(102, 1), 11791, 0, 1)
+    match condition { 12 => 2, 13 => 3, 14 => 6, 15 => 7, _ => condition }
   }
   fn sum_text() {
     // Zero xmm0 and the running sum xmm1. Skip empty ranges and split off inline texts.
@@ -1257,6 +1310,9 @@ fn ends_before(ends: List<Int>, at: Int, low: Int, high: Int) -> Int {
 
 // Registers 0 to 7 have the same numbers. 16 and 17 are for use within one operation, 28 holds the address of the
 // globals, 29 the frame, 30 the way back, and 31 is the stack pointer or zero.
+
+// Functions of the system expect d8 to d15 as they were.
+fn a_float(reg: Int) -> Int { if reg < 8 { reg } else { reg + 8 } }
 
 fn a_word(code: Bytes, instruction: Int) -> Bytes { code.push_bytes(instruction, 4) }
 
@@ -1799,6 +1855,31 @@ layer Arm64(
       }
     }
   }
+  fn float_load(to: Int, from: Operand) {
+    match from {
+      InSlot(slot) => {
+        let held = holder(last, code.byte_count(), slot)
+        let home = home_at(homes, slot)
+        if held < 0 && home < 0 {
+          become touched = touch(touched, slot, code.byte_count())
+          become code = a_word(a_mem(code, true, 0, 29, -8 * (slot + 1)), 2657550336 + a_float(to))
+        } else {
+          become code = a_word(code, 2657550336 + (if held < 0 { home } else { held }) * 32 + a_float(to))
+        }
+      }
+      Num(n) => { become code = a_word(a_number(code, 0, n), 2657550336 + a_float(to)) }
+      Second => { become code = a_word(code, 2657550368 + a_float(to)) }
+    }
+  }
+  fn float_put(to: Int, reg: Int) { become code = a_word(code, 2657550336 + reg * 32 + a_float(to)) }
+  fn float_convert(to: Int) { become code = a_word(code, 2657222656 + a_float(to)) }
+  fn float_apply(name: Str, to: Int, a: Int, b: Int) {
+    let op = match name { "fp_add" => 509618176, "fp_sub" => 509622272, "fp_mul" => 509609984, _ => 509614080 }
+    become code = a_regs(code, op, a_float(to), a_float(a), a_float(b))
+  }
+  fn float_take(from: Int) { become code = a_word(code, 2657484800 + a_float(from) * 32) }
+  // fcmp d0, d1
+  fn float_compare(condition: Int) -> Int { become code = a_word(code, 509681664); condition }
   fn count_utf8() { become code = a_number(code, 0, -1) }
   // NEON uses only caller-saved registers. Check both lengths and the private
   // output capacity before entering. Overlap the last block rather than reading
