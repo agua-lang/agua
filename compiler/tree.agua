@@ -112,7 +112,7 @@ struct Program {
 }
 
 // Services that `main` may need, because the runtime implements them.
-fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edits", "Subprocess", "Async", "FileSystem", "SecureRandom"] }
+fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edits", "Subprocess", "Async", "FileSystem", "Timer", "SecureRandom"] }
 
 // The modules that are part of Agua. `built_in` in `main` has their files, which are in `runtime`.
 fn built_in_modules() -> List<Str> {

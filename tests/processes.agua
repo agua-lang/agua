@@ -110,7 +110,7 @@ fn stalled() needs Async, FileSystem, Process, Files fails AsyncError {
   for item in [path, root] { Files.remove(item) catch { e => fail FileFailure(e) } }
 }
 
-fn main() needs Console, Async, FileSystem, Process, Files fails SendError {
+fn main() needs Console, Async, FileSystem, Process, Files, Timer fails SendError {
   if !Process.platform().starts_with("windows-") { stalled() catch { _ => trap("file worker failed") } }
   cancelled() catch { MailboxClosed => (), e => fail e }
   // An entry and three passes fit exactly. A fourth pass discards the partial list.
@@ -119,6 +119,14 @@ fn main() needs Console, Async, FileSystem, Process, Files fails SendError {
     assert Audit.entries() == ["item 0", "item 1", "item 2"]
     send Audit.batch(4)?
     assert Audit.entries() == ["initial"]
+  }
+  // Queued messages are handled while the owner waits for a timer.
+  provide process Log([]) capacity 1 {
+    let timer = Timer.after(20) catch { _ => trap("no timer") }
+    send Audit.record("queued")?
+    assert (Async.ready([timer], true) catch { _ => None }) == Some(timer)
+    assert (Timer.collect(timer) catch { _ => false })
+    assert accepted("there is room again")?
   }
   // Bulk collection and text shortcuts must not bypass a handler's budget.
   provide process Log([]) capacity 1 restarts 2 steps 8 {

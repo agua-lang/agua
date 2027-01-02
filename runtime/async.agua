@@ -53,17 +53,24 @@ fn rt_ring(b: Int) {
 fn rt_wake(b: Int, old: Int) {
   if bit_and(old, 1) != 0 { let _ = rt_syscall(202, b, 129, 1, 0, 0, 0) }
 }
-fn rt_sleep_on(b: Int, before: Int) {
-  if rt_claim(b, 1) == before { let _ = rt_syscall(202, b, 128, before + 1, 0, 0, 0) }
+fn rt_sleep_on(b: Int, before: Int, left: Int) {
+  if rt_claim(b, 1) == before {
+    if left >= 0 { rt_store(rt_global(123), left / 1000000000); rt_store(rt_global(124), left % 1000000000) }
+    let _ = rt_syscall(202, b, 128, before + 1, if left < 0 { 0 } else { rt_global(123) }, 0, 0)
+  }
   let _ = rt_claim(b, -1)
 }
-fn rt_listen(b: Int, before: Int) {
-  if rt_on("windows") { let _ = rt_library("WaitForSingleObject", rt_load(b + 8), 4294967295, 0, 0, 0, 0) }
-  else if rt_on("linux") { rt_sleep_on(b, before) }
-  else if rt_on("android") { rt_sleep_on(b, before) }
+// Sleeps until the bell rings or `left` nanoseconds have passed. Less than 0 waits for the bell alone.
+fn rt_listen(b: Int, before: Int, left: Int) {
+  if rt_on("windows") {
+    let _ = rt_library("WaitForSingleObject", rt_load(b + 8), if left < 0 { 4294967295 } else { (left + 999999) / 1000000 }, 0, 0, 0, 0)
+  }
+  else if rt_on("linux") { rt_sleep_on(b, before, left) }
+  else if rt_on("android") { rt_sleep_on(b, before, left) }
   else {
-    let _ = rt_library("dispatch_semaphore_wait", rt_load(b + 8), -1, 0, 0, 0, 0)
-    let _ = rt_claim(b, 0 - rt_claim(b, 0))
+    let until = if left < 0 { -1 } else { rt_library("dispatch_time", 0, left, 0, 0, 0, 0) }
+    // After a timeout a signal can still be on its way. Leave its count alone, so that the next wait takes it.
+    if rt_library("dispatch_semaphore_wait", rt_load(b + 8), until, 0, 0, 0, 0) == 0 { let _ = rt_claim(b, 0 - rt_claim(b, 0)) }
   }
 }
 
@@ -148,14 +155,48 @@ fn rt_ready(page: Int, tickets: Int, wait: Bool) -> Int {
   let chosen = for i in 0..rt_load(tickets + 16) with found = 0 {
     let ticket = rt_load(tickets + 32 + i * 8)
     let slot = rt_async_find(ticket, 0)
-    if slot == 0 { -1 } else if found == 0 && rt_async_done(slot) { ticket } else { found }
+    if slot == 0 { -1 } else if found == 0 && (if rt_load(slot + 8) == 4 { rt_now() >= rt_load(slot + 32) } else { rt_async_done(slot) }) { ticket } else { found }
   }
   if chosen == 0 && wait {
     let ran = if rt_on("processes") { rt_process_step(page) } else { false }
-    if !ran { rt_listen(page, before) }
+    if !ran { rt_listen(page, before, rt_timer_left(tickets)) }
     rt_ready(page, tickets, wait)
   }
   else if chosen > 0 { rt_keep(chosen) } else { chosen }
+}
+
+// A timer has no worker. Its slot holds the deadline, and whoever waits for it sleeps no longer than that.
+fn rt_timer_left(tickets: Int) -> Int {
+  let first = for i in 0..rt_load(tickets + 16) with first = -1 {
+    let slot = rt_async_find(rt_load(tickets + 32 + i * 8), 4)
+    if slot == 0 || first >= 0 && first <= rt_load(slot + 32) { first } else { rt_load(slot + 32) }
+  }
+  if first < 0 { -1 } else {
+    let left = first - rt_now()
+    if left < 0 { 0 } else { left }
+  }
+}
+fn host_Timer_after(ms: Int, t: Int, e: Int) -> Int fails Int {
+  if rt_on("wasm") { fail rt_case(e, 6) } else {
+    if ms < 0 || ms > 2147483647 { fail rt_case(e, 4) }
+    let slot = rt_async_reserve(4)
+    if slot == 0 { fail rt_case(e, 0) }
+    rt_store(slot + 32, rt_now() + ms * 1000000)
+    rt_async_ticket(slot, t)
+  }
+}
+fn host_Timer_collect(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 4)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  if rt_now() < rt_load(slot + 32) { 0 } else { rt_async_release(slot); 1 }
+}
+fn host_Timer_cancel(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 4)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  rt_async_release(slot)
+  0
 }
 
 // File slots: claim word, retained request, stream, result code, output buffer, capacity and lane.
@@ -177,7 +218,7 @@ fn rt_file_worker(lane: Int) -> Int { rt_file_loop(lane, 0) }
 fn rt_file_loop(lane: Int, head: Int) -> Int {
   let before = rt_claim(lane, 0)
   if rt_claim(lane + 32, 0) == head {
-    rt_listen(lane, before)
+    rt_listen(lane, before, -1)
     rt_file_loop(lane, head)
   } else {
     let slot = rt_load(lane + 64 + bit_and(head, 3) * 8)

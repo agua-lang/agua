@@ -1,0 +1,82 @@
+// Waiting for a limited time. Nothing here depends on how fast the machine is, only on what must not come early.
+fn after(ms: Int) -> Ticket needs Timer { Timer.after(ms) catch { e => trap("after: ${e}") } }
+fn passed(t: Ticket) -> Bool needs Timer { Timer.collect(t) catch { e => trap("collect: ${e}") } }
+fn first(tickets: List<Ticket>) -> Ticket needs Async {
+  match Async.ready(tickets, true) catch { e => trap("ready: ${e}") } { Some(t) => t, None => trap("nothing is ready") }
+}
+
+fn cancel_twice(t: Ticket) -> Str needs Timer fails AsyncError { Timer.cancel(t)?; Timer.cancel(t)?; "cancelled twice" }
+fn is_gone(t: Ticket) -> Bool needs Timer, Async {
+  let ready = Async.ready([t], false) catch { InvalidTicket => Some(t), e => trap("${e}") }
+  let collected = Timer.collect(t) catch { InvalidTicket => true, e => trap("${e}") }
+  ready == Some(t) && collected
+}
+fn must(ok: Bool, what: Str) { if !ok { trap(what) } }
+
+fn main() needs Timer, Async, FileSystem, Subprocess, Process, Clock, Console {
+  if Process.args() == ["sleep"] { Clock.pause(60000); Process.exit(3) }
+
+  for ms in [-1, 2147483648, 9223372036854775807] {
+    let t = Timer.after(ms) catch { InvalidRequest => Ticket { id: 0 }, e => trap("${e}") }
+    must(t == Ticket { id: 0 }, "accepted ${ms} ms")
+  }
+  let zero = after(0)
+  must(first([zero]) == zero && passed(zero) && is_gone(zero), "zero")
+
+  // The longest wait does not overflow, and asking early keeps the ticket.
+  let long = after(2147483647)
+  must(!passed(long) && !passed(long), "early")
+  must((Async.ready([long], false) catch { e => trap("${e}") }) == None, "ready early")
+  let wrong = FileSystem.collect(long) catch { InvalidTicket => Some(FileEnd), e => trap("${e}") }
+  must(wrong == Some(FileEnd), "a timer is no file")
+
+  // The nearest one wakes the wait, wherever it stands in the list, and no sooner than it should.
+  for order in [true, false] {
+    let start = Clock.monotonic_ms()
+    let short = after(30)
+    must(first(if order { [long, short] } else { [short, long] }) == short, "nearest")
+    must(Clock.monotonic_ms() - start >= 29, "too early")
+    must(passed(short), "passed")
+  }
+  let twice = cancel_twice(long) catch { InvalidTicket => "refused", e => trap("${e}") }
+  must(twice == "refused", "cancel")
+  let over = after(0)
+  let _ = first([over])
+  Timer.cancel(over) catch { e => trap("cancel after the time: ${e}") }
+  must(is_gone(over), "cancelled")
+
+  // Work that finished wins a tie when it stands first.
+  let stat = FileSystem.start(FileStat(".")) catch { e => trap("${e}") }
+  let _ = first([stat])
+  let tie = after(0)
+  must(first([stat, tie]) == stat && first([tie, stat]) == tie, "tie")
+  must(passed(tie), "tie passed")
+  let _ = FileSystem.collect(stat) catch { e => trap("${e}") }
+
+  // A limit on a child.
+  let child = Subprocess.start([[Process.program(), "sleep"]], empty_bytes(), None) catch { e => trap("${e}") }
+  let limit = after(50)
+  must(first([child, limit]) == limit && passed(limit), "the child is late")
+  Subprocess.stop(child) catch { _ => trap("stop") }
+  must(first([child]) == child, "stopped")
+  let out = Subprocess.collect(child) catch { JobCancelled => None, e => trap("${e}") }
+  must(out == None, "a stopped child has no output")
+
+  // Short timers and completions race here. None may be lost, or the wait would never end.
+  for i in 0..3000 {
+    let t = after(i % 2)
+    let file = FileSystem.start(FileStat(".")) catch { e => trap("${e}") }
+    must(first([t]) == t && passed(t), "race")
+    must(first([file]) == file, "file")
+    let _ = FileSystem.collect(file) catch { e => trap("${e}") }
+  }
+
+  // All 64 tickets, and then all again.
+  for round in 0..3 {
+    let all = for _ in 0..64 with all = [] { all.push(after(1000000)) }
+    let more = Timer.after(0) catch { QueueFull => all[0], e => trap("${e}") }
+    must(more == all[0], "full")
+    for t in all { Timer.cancel(t) catch { e => trap("${round}: ${e}") } }
+  }
+  Console.print("timers ok")
+}
