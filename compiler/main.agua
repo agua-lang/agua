@@ -205,7 +205,7 @@ fn with_modules(
   if i == files.len() {
     files
   } else {
-    let all = for name in modules_in(files[i].text, []) with all = files {
+    let all = for name in modules_in(files[i].text, 0, []) with all = files {
       // A gota does not see the modules of the program.
       let hidden = match files[i].gota {
         Some(g) => !g.uses.contains(name) && !is_built_in("${name}::")
@@ -239,14 +239,28 @@ fn with_modules(
   }
 }
 
-// Only code can introduce a dependency. Interpolations contain code of their own.
-fn modules_in(text: Str, previous: List<Str>) -> List<Str> {
-  let tokens = if text.find_text("::", 0) == None { [] } else { lex(text, 0) catch { _ => [] } }
+// Adds the modules that the text mentions from `i` on. Only code can introduce a dependency, so this reads tokens, but only those
+// of lines with a `::`: every build does it, and strings and comments end with their line.
+fn modules_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
+  match text.find_text("::", i) {
+    Some(at) => {
+      let end = line_end(text, at)
+      modules_in(text, end, modules_of_line(text.slice(line_start(text, at), end), out))
+    }
+    None => out
+  }
+}
+
+fn line_start(text: Str, i: Int) -> Int { if i > 0 && text.byte(i - 1) != 10 { line_start(text, i - 1) } else { i } }
+
+// Interpolations contain code of their own.
+fn modules_of_line(line: Str, previous: List<Str>) -> List<Str> {
+  let tokens = lex(line, 0) catch { _ => [] }
   for token in tokens with out = previous {
     match token.tok {
       TokStr(parts) => for part in parts with names = out {
         match part {
-          PartCode(a, b) => modules_in(text.slice(a, b), names)
+          PartCode(a, b) => modules_in(line.slice(a, b), 0, names)
           PartText(_) => names
         }
       }
@@ -265,8 +279,8 @@ fn modules_in(text: Str, previous: List<Str>) -> List<Str> {
 }
 
 test "modules that a text mentions" {
-  assert modules_in("web::a(db::B { x: web::c() }) // ignored::a", []) == ["web", "db"]
-  assert modules_in("\"example::a \${db::read()}\"", []) == ["db"]
+  assert modules_in("web::a(db::B { x: web::c() }) // ignored::a\n\"\n c::d", 0, []) == ["web", "db", "c"]
+  assert modules_in("\"example::a \${db::read()}\"", 0, []) == ["db"]
 }
 
 fn load(path: Str, native: Bool) -> Source needs Files, Process, Async, net::Tcp, net::Tls fails Str {
@@ -296,24 +310,57 @@ fn read_embedded(s: Source) -> Map<Str, Str> needs Files, Process {
   for i in 0..s.files.len() with all = map() {
     let path = s.files[i].path
     let text = file_text(s, i)
-    let toks = if text.find_text("embed", 0) == None { [] } else { lex(text, 0) catch { _ => [] } }
-    for k in 1..toks.len() with all = all {
-      if toks[k - 1].tok != TokLower("embed") { all } else {
-        match toks[k].tok {
-          TokStr(parts) => match plain(parts) {
-            Some(name) => {
-              let file = folder_of(path, path.size()) ++ name
-              if all.has(file) || has_nul(name) || relative_only && name.starts_with("/") ||
-                  s.files[i].gota != None && !stays_inside(name) { all }
-              else { with_file(all, file) catch { _ => all } }
-            }
-            None => all
-          }
-          _ => all
-        }
-      }
+    for name in embeds_in(text, 0, []) with all = all {
+      let file = folder_of(path, path.size()) ++ name
+      if all.has(file) || has_nul(name) || relative_only && name.starts_with("/") ||
+          s.files[i].gota != None && !stays_inside(name) { all }
+      else { with_file(all, file) catch { _ => all } }
     }
   }
+}
+
+// Adds the names of files that the text embeds from `i` on. Like `modules_in`, this only reads the tokens of lines that matter.
+fn embeds_in(text: Str, i: Int, out: List<Str>) -> List<Str> {
+  match text.find_text("embed", i) {
+    Some(at) => {
+      let next = code_start(text, at + 5)
+      let names = if text.has_at(next, "\"") {
+        embeds_of(lex(text.slice(line_start(text, at), line_end(text, next)), 0) catch { _ => [] }, out)
+      } else {
+        out
+      }
+      embeds_in(text, at + 5, names)
+    }
+    None => out
+  }
+}
+
+fn embeds_of(toks: List<Token>, previous: List<Str>) -> List<Str> {
+  for k in 1..toks.len() with out = previous {
+    match toks[k].tok {
+      TokStr(parts) => match plain(parts) {
+        Some(name) => if toks[k - 1].tok != TokLower("embed") || out.contains(name) { out } else { out.push(name) }
+        None => out
+      }
+      _ => out
+    }
+  }
+}
+
+// The first byte from `i` on that is neither blank nor in a comment.
+fn code_start(text: Str, i: Int) -> Int {
+  if i < text.size() && is_blank(text.byte(i)) {
+    code_start(text, i + 1)
+  } else if text.has_at(i, "//") {
+    code_start(text, line_end(text, i))
+  } else {
+    i
+  }
+}
+
+test "files that a text embeds" {
+  assert embeds_in("embed(\"no\") embed \"a\" ++ embed // why\n\n \"b\" ++ embed\"c\" ++ embed \"a\"", 0, []) == ["a", "b", "c"]
+  assert embeds_in("// embed \"no\"\n\"embed \\\"no\\\"\" embedded \"no\" embed \"\${no}\"", 0, []) == []
 }
 
 fn with_file(all: Map<Str, Str>, file: Str) -> Map<Str, Str> needs Files fails FileError {

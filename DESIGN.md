@@ -7,7 +7,7 @@ The site is one dive. A diving bell hangs on a cable, the sky is yellow, and the
 ## The sea
 
 [`site/descent.js`](site/descent.js) draws it with WebGL 2. On the front page each `.stop` is a figure in the sea, and the
-window follows the bell from one to the next. A figure is as deep as it says: a meter is a millisecond at 49 m, an input at
+window follows the bell from one to the next. A figure is as deep as it says: a meter is a millisecond at 31 m, an input at
 500 m and a byte at 5,579 m. The last stop is the bottom of the sea, where people start. So when a measurement changes, its
 stop does too. Every other page has its title at a depth of its own, which `data-depth` gives in stops, and the chapters of
 the guide go down one after the other.
