@@ -655,10 +655,48 @@ fn cache(under: Under) -> Int needs Console, Files, Process fails FileError {
   let empty = agua(under, args)?
   Files.remove(asset)?
   let missing = agua(under, args)?
-  done.failed + verdict("a damaged cache is ignored", ok && sound, built)
+  done.failed + embedding(under)? + verdict("a damaged cache is ignored", ok && sound, built)
     + verdict("a missing embed invalidates a cached empty file", empty.status == 0 && missing.status == 2 && has_text(missing.output, "error[cannot_embed]"), missing)
 }
 struct Edited { text: Str, failed: Int }
+
+// A new version of an embedded file is an edit of whatever embeds it. Each step writes one file and says what `agua run` prints.
+fn embedding(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let folder = "${under.folder}/embedding"
+  let _ = Process.run(["mkdir", "-p", "${folder}/web"])
+  let main = [
+    "struct Few { n: Int } where n < (embed \"limit.txt\").size()",
+    "fn plain() -> Str { embed \"body.txt\" }",
+    "fn any<T>(x: T) -> Str { embed \"any.txt\" }",
+    "fn checked(s: Str) -> Str requires s != embed \"contract.txt\" { s }",
+    "fn main() needs Console { Console.print(\"\${plain()} \${any(1)} \${checked(\"ok\")} \${Few { n: 2 }.n} \${web::page()}\") }",
+    "test \"own\" { assert plain() != embed \"test.txt\" }",
+  ].join("\n")
+  Files.write("${folder}/main.agua", main)?
+  Files.write("${folder}/web/web.agua", "pub fn page() -> Str { embed \"body.txt\" }")?
+  for name in ["limit", "body", "any", "contract", "test", "web/body"] { Files.write("${folder}/${name}.txt", "1234")? }
+  let steps = [
+    Use { file: "body", text: "1234", args: ["run"], output: "1234 1234 ok 2 1234\n" },
+    Use { file: "body", text: "five5", args: ["run"], output: "five5 1234 ok 2 1234\n" },
+    Use { file: "web/body", text: "page", args: ["run"], output: "five5 1234 ok 2 page\n" },
+    Use { file: "any", text: "", args: ["run"], output: "five5  ok 2 page\n" },
+    Use { file: "contract", text: "ok", args: ["run"], output: "trap: " },
+    Use { file: "contract", text: "no", args: ["run"], output: "five5  ok 2 page\n" },
+    Use { file: "limit", text: "12", args: ["run"], output: "trap: " },
+    Use { file: "limit", text: "123", args: ["run"], output: "five5  ok 2 page\n" },
+    Use { file: "test", text: "five5", args: ["test"], output: "FAIL" },
+    Use { file: "body", text: "six", args: ["test"], output: "ok    own" },
+  ]
+  for u in steps with failed = 0 {
+    Files.write("${folder}/${u.file}.txt", u.text)?
+    let ran = agua(under, u.args.push(folder))?
+    let built = agua(under, ["build", folder, "-o", "${folder}/with-cache"])?
+    let again = capture(under, ["build", folder, "-o", "${folder}/without-cache"], "")?
+    let same = built.status == 0 && again.status == 0 && Files.read_bytes("${folder}/with-cache")? == Files.read_bytes("${folder}/without-cache")?
+    let name = "the cache keeps up with embedded files: ${u.file} as `${u.text}`"
+    failed + verdict(name, same && has_text(ran.output, u.output), ran)
+  }
+}
 
 // The compiler builds itself, and the result compiles it to the same C.
 // Edits a program while it runs. It has to keep its state through all of it.

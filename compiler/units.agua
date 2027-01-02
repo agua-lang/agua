@@ -61,9 +61,9 @@ fn extent(item: Item) -> Extent {
   }
 }
 
-// Which items a name can stand for. `embed` stands for the item after the last one: all the embedded files.
+// Which items a name can stand for.
 fn owners_of(items: List<Item>, n: Int) -> Map<Str, List<Int>> {
-  for i in 0..n with owners = map().put("embed", [n]) {
+  for i in 0..n with owners = map() {
     match items[i] {
       FuncItem(f) => with_owner(owners, f.name, i)
       StructItem(name, _, _, _) => with_owner(owners, name.name, i)
@@ -89,7 +89,7 @@ fn named_in(text: Str, home: Str, shared: Int, i: Int, end: Int, owners: Map<Str
   } else if is_word(text.byte(i)) {
     let after = name_end(text, i)
     let word = text.slice(i, after)
-    let full = if home != "" && word != "embed" && owners.has(home ++ word) { home ++ word } else { word }
+    let full = if home != "" && owners.has(home ++ word) { home ++ word } else { word }
     let more = match owners.lookup(full) {
       Some(all) => for owner in all with found = found {
         if home != "" && home_of(full) == "" && owner < shared { found } else { found.put(owner, true) }
@@ -112,7 +112,8 @@ fn name_end(text: Str, i: Int) -> Int {
   }
 }
 
-// The marks of an item's text. Messages contain columns, so an item that moves sideways changes.
+// The marks of an item's text, with the files it embeds, so a new version of such a file is an edit of the item. Messages
+// contain columns, so an item that moves sideways changes.
 struct TextMarks { head: Mark, whole: Mark }
 
 // Callers may inline a small Option guard or a forwarding send. Its body and
@@ -179,8 +180,19 @@ fn text_marks(source: Source, item: Item) -> TextMarks {
     None => start.push_text(file.home)
   }
   let end = if body_in_head(item) { at.end } else { at.head }
-  let head = mark_of(seen.push_text(source.text.slice(at.start, end)))
-  TextMarks { head, whole: mark_of(empty_bytes().put_mark(head).push_text(source.text.slice(end, at.end))) }
+  let folder = folder_of(file.path, file.path.size())
+  let head = mark_of(put_source(seen, source.text.slice(at.start, end), folder, source.embedded))
+  TextMarks { head, whole: mark_of(put_source(empty_bytes().put_mark(head), source.text.slice(end, at.end), folder, source.embedded)) }
+}
+
+// A missing file differs from an empty one.
+fn put_source(b: Bytes, text: Str, folder: Str, embedded: Map<Str, Str>) -> Bytes {
+  for name in embeds_in(text, 0, []) with b = b.push_text(text) {
+    match embedded.lookup(folder ++ name) {
+      Some(content) => b.push_bytes(1, 1).put_mark(mark_of(empty_bytes().push_text(content)))
+      None => b.push_bytes(0, 1)
+    }
+  }
 }
 
 // The layers that an item provides. What only tests provide is not part of a program that does not test.
@@ -759,12 +771,8 @@ fn build_declared(
   let names = wheres.names
   let n = for item in items with n = 0 { if extent(item).start < source.user { n + 1 } else { n } }
   let texts = parallel for i in 0..n { text_marks(source, items[i]) }
-  let embedded = for name in source.embedded.keys() with b = empty_bytes() {
-    b.put_text(name).put_text(must(source.embedded.lookup(name)))
-  }
-  let files = mark_of(embedded)
   let given = empty_bytes().put_mark(compiler).put_text(target).push_bytes(if live != None { 1 } else if testing { 2 } else { 0 }, 1)
-  let paths = for f in source.files with b = given.put_mark(files) { b.put_text(f.path) }
+  let paths = for f in source.files with b = given { b.put_text(f.path) }
   let wanted = match live {
     Some(l) => put_wanted(paths, l)
     None => paths
@@ -787,7 +795,7 @@ fn build_declared(
   let w = Whole { target, live: live != None, names, items: changed, source, layered, cases, roots: 0, json_tests: testing && must(tests).json }
 
   let alike = steady && cache.base == base
-  let shape = mark_of(for t in texts with b = given.put_mark(files) { b.put_mark(t.head) })
+  let shape = mark_of(for t in texts with b = given { b.put_mark(t.head) })
   let before = match live {
     Some(l) => if l.live.heads == shape { l.marking } else { None }
     None => None
@@ -798,7 +806,7 @@ fn build_declared(
     let owners = owners_of(items, n)
     let shared = for i in 0..n with shared = 0 { if extent(items[i]).start < source.user { shared + 1 } else { shared } }
     let own = parallel for i in 0..n { outline(source, items[i], texts[i], shared, owners) }
-    Some(Marking { base, outlines: own.push(Outline { head: files, whole: files, heads: [], all: [] }), owners })
+    Some(Marking { base, outlines: own, owners })
   }
   let plan = if alike { quick_plan(items, texts, cache) } else { careful_plan(items, must(marking), n, cache) }
   let unsupported = layered.has("@") && (target == "wasm" || live != None)
