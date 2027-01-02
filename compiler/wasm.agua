@@ -224,7 +224,12 @@ layer Wasm(
   fn load_global(reg: Int, i: Int) { become code = w_set(w_load(w_small(code, 0), wasm_globals() + 8 * i), reg) }
   fn store_global(i: Int, reg: Int) { become code = w_store(w_get(w_small(code, 0), reg), wasm_globals() + 8 * i) }
   fn global_address(reg: Int, i: Int) { become code = w_set(w_number(code, wasm_globals() + 8 * i), reg) }
-  fn load_at(reg: Int, base: Int, offset: Int) { become code = w_set(w_load(w_place(code, base), offset), reg) }
+  // A load cannot reach backwards, where a layer keeps the services it needs, so step back first.
+  fn load_at(reg: Int, base: Int, offset: Int) {
+    become code = if offset >= 0 { w_set(w_load(w_place(code, base), offset), reg) } else {
+      w_set(w_load(w_op(w_op(w_number(w_get(code, base), offset), 124), 167), 0), reg)
+    }
+  }
   fn store_at(base: Int, offset: Int, reg: Int) { become code = w_store(w_get(w_place(code, base), reg), offset) }
   fn load_byte(offset: Int) {
     let near = offset >= 0

@@ -410,7 +410,15 @@ fn web(under: Under) -> Int needs Console, Files, Process fails FileError {
   let node = Under { ..under, agua: "node" }
   let wrong = "fn main() needs Console { let big = 9223372036854775807; Console.print(\"\${big - 1}\"); Console.print(\"\${big * 2}\") }"
   Files.write("${under.folder}/wrong.agua", wrong)?
-  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/numbers", "tests/random.agua", "tests/ui.agua", "${under.folder}/wrong.agua"]
+  let nested = [
+    "service Log { fn say(text: Str) }", "service Twice { fn twice(text: Str) -> Int }",
+    "layer Out(n: Int) for Log needs Console { fn say(text: Str) { become n = n + 1; Console.print(\"\${n} \${text}\") } }",
+    "layer Both(calls: Int) for Twice needs Log, Clock {",
+    "  fn twice(text: Str) -> Int { Log.say(text); Log.say(text); become calls = calls + 1; if Clock.now_ms() > 0 { calls } else { -1 } }", "}",
+    "fn main() needs Console, Clock {", "  provide Out(0) { provide Both(0) { Console.print(\"\${Twice.twice(\"a\") + Twice.twice(\"b\")}\") } }", "}",
+  ]
+  Files.write("${under.folder}/nested.agua", nested.join("\n"))?
+  let paths = ["examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "tests/memory.agua", "tests/numbers", "tests/random.agua", "tests/ui.agua", "${under.folder}/wrong.agua", "${under.folder}/nested.agua"]
   let failed = for path in paths with failed = 0 {
     let exe = "${under.folder}/program"
     let built = agua(under, ["build", path, "-o", "${exe}.wasm", "--target", "wasm"])?
