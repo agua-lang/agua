@@ -37,6 +37,15 @@ service Async {
   fn ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError
 }
 
+// A ticket that gets ready once this long has passed, for a limit on how long `Async.ready` waits.
+service Timer {
+  fn after(ms: Int) -> Ticket fails AsyncError
+  // Whether the time has passed. Only then the ticket is used up.
+  fn collect(ticket: Ticket) -> Bool fails AsyncError
+  // Uses up the ticket at once, whether or not the time has passed.
+  fn cancel(ticket: Ticket) fails AsyncError
+}
+
 struct FileHandle { id: Int }
 struct FileInfo { is_directory: Bool, is_link: Bool, size: Int, modified_ms: Int }
 enum FileRequest {

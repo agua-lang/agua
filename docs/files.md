@@ -60,6 +60,29 @@ Tickets and handles belong to this runtime. Keep the values it gives you rather 
 | `ReadChunk(handle, limit)` | `FileChunk(bytes)` with up to `limit` bytes, or `FileEnd`. A short read alone does not mean EOF. |
 | `WriteChunk(handle, bytes)` or `CloseFile(handle)` | `FileChanged`. A failed write can leave a prefix. Collect the close even after a read or write fails. |
 
+## Stop waiting after a while
+
+`Timer.after(ms)` returns a ticket that gets ready once that many milliseconds have passed. Put it last, so that work
+that has finished wins a tie:
+
+```agua
+// Runs a command for at most `ms` milliseconds. None says that it took longer and was stopped.
+fn run_for(command: List<Str>, ms: Int) -> Option<SubprocessOutput> needs Subprocess, Timer, Async fails SubprocessError {
+  let job = Subprocess.start([command], empty_bytes(), None)?
+  let timer = Timer.after(ms) catch { e => trap("no timer: ${e}") }
+  let first = Async.ready([job, timer], true) catch { e => trap("${e}") }
+  if first == Some(timer) { Subprocess.stop(job) catch { _ => () } }
+  Timer.cancel(timer) catch { e => trap("${e}") }
+  let _ = Async.ready([job], true) catch { e => trap("${e}") }
+  Subprocess.collect(job) catch { JobCancelled => None, e => fail e }
+}
+```
+
+A timeout only ends the wait. The work goes on until you stop or cancel it, and you still collect it. `Timer.collect`
+returns `false` while the time has not passed. `true` uses up the ticket, and so does `Timer.cancel` at any time. A timer
+takes one of the 64 shared tickets but no worker. Zero is ready at once. A negative time or one above 2,147,483,647 fails
+with `InvalidRequest`. Timers use the same clock as `Clock.monotonic_ms()`.
+
 ## Limits and failures
 
 The native runtime starts up to four file workers. A blocked system call occupies its worker. `cancel` prevents work

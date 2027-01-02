@@ -2497,7 +2497,7 @@ fn rt_process_loop(r: Int, polls: Int) -> Int {
     }
   }
   // Bound the wait for new submissions, stop requests and children that closed their pipes early.
-  if count == 0 { rt_listen(r, before) } else if rt_on("windows") { host_Clock_pause(1) } else if rt_on("macos") {
+  if count == 0 { rt_listen(r, before, -1) } else if rt_on("windows") { host_Clock_pause(1) } else if rt_on("macos") {
     let _ = rt_library("poll", polls, count, 1, 0, 0, 0)
   } else {
     rt_store(polls + 1536, 0)
