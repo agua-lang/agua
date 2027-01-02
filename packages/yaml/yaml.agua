@@ -1,0 +1,418 @@
+// YAML 1.2 with its core schema, for reading. A document keeps its source and an index of it, so that reading one setting
+// decodes only that setting. Tags are refused except for `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map`.
+
+// `Real` has the text of any other number, also of a whole one that is too large for an `Int`, and `.inf`, `-.inf` or `.nan`.
+pub enum Yaml { Nothing, Truth(Bool), Whole(Int), Real(Str), Text(Str), Items(List<Yaml>), Fields(Map<Str, Yaml>) }
+pub struct Document { source: Str, nodes: List<Int>, root: Int }
+// Lines and columns start at 1. A column counts bytes.
+pub struct Problem { line: Int, column: Int, why: Str }
+struct Bad { at: Int, why: Str }
+
+// The index has 5 numbers for each value:
+//   0 its kind, plus 16 times its tag
+//   1 a `span` of the source, or the first of the values in it, or for an alias what it stands for
+//   2 the next value in the same list or map, where each name comes before its value, or 0
+//   3 how many values are in a list or map, or the `style` of a block of text
+//   4 how many values there are once aliases are followed, times 256, plus how deep they go
+fn nothing() -> Int { 0 }
+fn simple() -> Int { 1 }   // without quotes, on one line
+fn folded() -> Int { 2 }   // without quotes, on many lines
+fn single() -> Int { 3 }
+fn double() -> Int { 4 }
+fn block() -> Int { 5 }
+fn seq() -> Int { 6 }
+fn fields() -> Int { 7 }
+fn alias() -> Int { 8 }
+
+fn deepest() -> Int { 64 }
+fn most() -> Int { 4000000 }
+
+fn span(from: Int, to: Int) -> Int { from * 2147483648 + to }
+fn start(span: Int) -> Int { shift_right(span, 31) }
+fn end(span: Int) -> Int { bit_and(span, 2147483647) }
+
+// The only document in a text. An empty one is `Nothing`.
+pub fn parse(source: Str) -> Document fails Problem {
+  let all = documents(source)?
+  if all.len() > 1 {
+    let second = all[1]
+    fail placed(second.source, Bad { at: second.nodes[1], why: "a second document starts here, which `documents` can read" })
+  }
+  if all == [] { Document { source, nodes: [0, 0, 0, 0, 256], root: 0 } } else { all[0] }
+}
+
+// All documents in a text, with `---` between them.
+pub fn documents(source: Str) -> List<Document> fails Problem {
+  if source.size() > 1073741823 { fail Problem { line: 1, column: 1, why: "a text cannot have more than 1 GiB" } }
+  let s = if source.find_text(return(), 0) == None { source } else { source.split(return() ++ "\n").join("\n").split(return()).join("\n") }
+  let from = if s.size() > 2 && s.byte(0) == 239 && s.byte(1) == 187 && s.byte(2) == 191 { 3 } else { 0 }
+  let _ = readable(s, from) catch { e => fail placed(s, e) }
+  stream(s, from, [], 0, empty_bytes().push_text(s).digest(0)) catch { e => fail placed(s, e) }
+}
+fn return() -> Str { empty_bytes().push_bytes(13, 1).copy_text(0, 1) }
+
+fn placed(s: Str, e: Bad) -> Problem {
+  let start = line_start(s, e.at)
+  let line = for i in 0..start with line = 1 { if s.byte(i) == 10 { line + 1 } else { line } }
+  Problem { line, column: e.at - start + 1, why: e.why }
+}
+
+// Checks that there is only text, and counts nothing.
+fn readable(s: Str, at: Int) -> Int fails Bad {
+  let i = s.scan_ascii("", at)
+  if i == s.size() { 0 } else {
+    let c = s.byte(i)
+    if c == 10 || c == 9 || c == 127 { readable(s, i + 1)? }
+    else if c < 32 { fail Bad { at: i, why: "a control character cannot be here" } }
+    else { readable(s, i + width(s, i)?)? }
+  }
+}
+fn width(s: Str, at: Int) -> Int fails Bad {
+  let c = s.byte(at)
+  let n = if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { 0 }
+  let d = peek(s, at + 1)
+  let good = n > 0 && at + n <= s.size() && d >= 128 && d < 192 && (c != 224 || d >= 160) && (c != 237 || d < 160) && (c != 240 || d >= 144) && (c != 244 || d < 144)
+    && (n < 3 || bit_and(s.byte(at + 2), 192) == 128) && (n < 4 || bit_and(s.byte(at + 3), 192) == 128)
+  if !good { fail Bad { at, why: "this is not UTF-8" } }
+  n
+}
+
+// ---- Lines and blanks ----
+
+fn peek(s: Str, at: Int) -> Int { if at < s.size() { s.byte(at) } else { -1 } }
+fn line_start(s: Str, at: Int) -> Int { if at == 0 || s.byte(at - 1) == 10 { at } else { line_start(s, at - 1) } }
+// Whether a line ends in this part. It looks no further back, since a line can be as long as the document.
+fn crossed(s: Str, from: Int, at: Int) -> Bool { at > from && (s.byte(at - 1) == 10 || crossed(s, from, at - 1)) }
+fn line_end(s: Str, at: Int) -> Int { if at >= s.size() || s.byte(at) == 10 { at } else { line_end(s, at + 1) } }
+fn blanks(s: Str, at: Int) -> Int { if at < s.size() && (s.byte(at) == 32 || s.byte(at) == 9) { blanks(s, at + 1) } else { at } }
+fn spaces(s: Str, at: Int) -> Int { if at < s.size() && s.byte(at) == 32 { spaces(s, at + 1) } else { at } }
+// A blank, a new line or the end.
+fn white(s: Str, at: Int) -> Bool { let c = peek(s, at); c == 32 || c == 10 || c == -1 || c == 9 }
+fn bracket(c: Int) -> Bool { c == 44 || c == 91 || c == 93 || c == 123 || c == 125 }
+
+// The next byte that is no blank, new line or comment.
+fn gap(s: Str, at: Int) -> Int {
+  let i = blanks(s, at)
+  let c = peek(s, i)
+  if c == 10 { gap(s, i + 1) }
+  else if c == 35 && (i == 0 || s.byte(i - 1) == 32 || s.byte(i - 1) == 10 || s.byte(i - 1) == 9) { gap(s, line_end(s, i)) }
+  else { i }
+}
+// How many spaces start the line of a byte.
+fn indent(s: Str, at: Int) -> Int { let start = line_start(s, at); spaces(s, start) - start }
+// The column of a byte that nothing but spaces, `-`, `?` and `:` comes before, or -1 if there is a tab.
+fn column(s: Str, at: Int) -> Int { let start = line_start(s, at); if tab_in(s, start, at) { -1 } else { at - start } }
+fn tab_in(s: Str, at: Int, end: Int) -> Bool { if at >= end { false } else { s.byte(at) == 9 || tab_in(s, at + 1, end) } }
+// `---` or `...` at the start of a line.
+fn marker(s: Str, at: Int) -> Bool { let c = peek(s, at); (c == 45 || c == 46) && (at == 0 || s.byte(at - 1) == 10) && peek(s, at + 1) == c && peek(s, at + 2) == c && white(s, at + 3) }
+fn over(s: Str, at: Int) -> Bool { at >= s.size() || marker(s, at) }
+
+// ---- Documents ----
+
+// What has been read. `at` is where the last value ends, and `node` is that value.
+struct Read { nodes: List<Int>, names: Map<Str, Int>, handles: Map<Str, Str>, at: Int, node: Int }
+
+fn stream(s: Str, from: Int, out: List<Document>, after: Int, seed: Int) -> List<Document> fails Bad {
+  let g = gap(s, from)
+  if g >= s.size() { out }
+  else if s.byte(g) == 46 && marker(s, g) { stream(s, line_over(s, g + 3)?, out, 0, seed)? }
+  else {
+    // Directives are only at the start and after `...`.
+    let d = if s.byte(g) == 37 && after == 0 && line_start(s, g) == g { directives(s, g, map(), false)? } else { Head { at: g, handles: map() } }
+    let marked = marker(s, d.at) && s.byte(d.at) == 45
+    if d.at != g && !marked { fail Bad { at: d.at, why: "`---` has to come after the lines with `%`" } }
+    let begin = if marked { d.at + 3 } else { d.at }
+    // The first value is none, and holds where the document starts and the seed for `remember`.
+    let r = value_at(s, Read { nodes: [0, d.at, 0, seed, 256], names: map(), handles: d.handles, at: begin, node: 0 }, begin, -1, !marked, false, 0)?
+    let next = gap(s, r.at)
+    if !over(s, next) { fail Bad { at: next, why: "this does not belong to what is above it" } }
+    stream(s, next, out.push(Document { source: s, nodes: r.nodes, root: r.node }), 1, seed)?
+  }
+}
+// After `...`, only a comment can be on the line.
+fn line_over(s: Str, at: Int) -> Int fails Bad {
+  let g = gap(s, at)
+  if g < s.size() && !crossed(s, at, g) { fail Bad { at: g, why: "nothing can come after `...`" } }
+  g
+}
+
+struct Head { at: Int, handles: Map<Str, Str> }
+fn directives(s: Str, at: Int, handles: Map<Str, Str>, version: Bool) -> Head fails Bad {
+  if peek(s, at) != 37 { Head { at, handles } } else {
+    let end = line_end(s, at)
+    let line = s.slice(at, end)
+    let words = for w in line.slice(0, line.find_text(" #", 0).or(line.size())).split("\t").join(" ").split(" ") with out = [] { if w == "" { out } else { out.push(w) } }
+    let next = gap(s, end)
+    if words[0] == "%YAML" {
+      if version { fail Bad { at, why: "there are two lines with `%YAML`" } }
+      if words.len() != 2 || !words[1].starts_with("1.") || words[1].slice(2, words[1].size()).parse_int() == None { fail Bad { at, why: "only YAML 1 can be read" } }
+      directives(s, next, handles, true)?
+    } else if words[0] == "%TAG" {
+      if words.len() != 3 || handles.has(words[1]) { fail Bad { at, why: "`%TAG` needs a new name and what it stands for" } }
+      directives(s, next, handles.put(words[1], words[2]), version)?
+    } else { directives(s, next, handles, version)? }
+  }
+}
+
+// ---- Values ----
+
+fn leaf(r: Read, kind: Int, span: Int, style: Int, at: Int) -> Read {
+  let node = r.nodes.len()
+  Read { ..r, nodes: r.nodes.push(kind).push(span).push(0).push(style).push(256), at, node }
+}
+fn empty(s: Str, r: Read, at: Int) -> Read { leaf(r, nothing(), 0, 0, at) }
+
+// The value after `from` of something in column `n`, or in none if that is -1. `own` says that a list or map can start on the
+// same line, as after `- `, and `dash` that a list can be in column `n` too, as after `name:`.
+fn value_at(s: Str, r: Read, from: Int, n: Int, own: Bool, dash: Bool, depth: Int) -> Read fails Bad {
+  if depth > deepest() { fail Bad { at: from, why: "values are more than ${deepest()} levels deep" } }
+  let g = gap(s, from)
+  if over(s, g) { empty(s, r, from) } else {
+    let moved = from == 0 || crossed(s, from, g)
+    let deep = if moved { indent(s, g) } else { 0 }
+    if moved && deep <= n && !(dash && deep == n && s.byte(g) == 45 && white(s, g + 1)) { empty(s, r, from) }
+    else { content(s, r, g, n, own || moved, dash, depth, 0, "")? }
+  }
+}
+
+// What starts at a byte, after a `tag` and an `anchor` if it has them.
+fn content(s: Str, r: Read, g: Int, n: Int, own: Bool, dash: Bool, depth: Int, tag: Int, anchor: Str) -> Read fails Bad {
+  let c = s.byte(g)
+  let spaced = white(s, g + 1)
+  if (c == 45 || c == 63) && spaced || key_end(s, g) >= 0 {
+    if !own { fail Bad { at: g, why: "a list or map has to start on a new line" } }
+    let col = column(s, g)
+    if col < 0 { fail Bad { at: g, why: "only spaces can come before this, and no tabs" } }
+    let first = r.nodes.len()
+    let made = if c == 45 && spaced { items_from(s, r, g, col, depth, 0, 0, 0, 0)? } else { entries_from(s, r, g, col, depth, 0, 0, 0, [], 0)? }
+    finished(s, made, g, tag, anchor)?
+  }
+  else if c == 38 || c == 33 {
+    let stop = mark_end(s, g, false)?
+    if c == 38 && anchor != "" || c == 33 && tag != 0 { fail Bad { at: g, why: "a value cannot have two of these" } }
+    let anchor = if c == 38 { named(s, g, stop)? } else { anchor }
+    let tag = if c == 33 { tagged(s, r.handles, g, stop)? } else { tag }
+    let next = gap(s, stop)
+    let moved = !over(s, next) && crossed(s, stop, next)
+    let out = over(s, next) || moved && indent(s, next) <= n && !(dash && indent(s, next) == n && s.byte(next) == 45 && white(s, next + 1))
+    if out { finished(s, empty(s, r, stop), g, tag, anchor)? }
+    else { content(s, r, next, n, moved, dash, depth, tag, anchor)? }
+  }
+  else if c == 42 {
+    if tag != 0 || anchor != "" { fail Bad { at: g, why: "an alias cannot have a tag or an anchor" } }
+    alone(s, alias_at(s, r, g, false)?)?
+  }
+  else if c == 124 || c == 62 { finished(s, block_at(s, r, g, n)?, g, tag, anchor)? }
+  else if c == 91 || c == 123 { finished(s, alone(s, flow(s, r, g, n, depth)?)?, g, tag, anchor)? }
+  else if c == 34 || c == 39 { finished(s, alone(s, quoted(s, r, g, n)?)?, g, tag, anchor)? }
+  else {
+    if !starts_plain(s, g, false) { fail Bad { at: g, why: "a text cannot start with this byte unless it has quotes" } }
+    finished(s, alone(s, plain(s, r, g, n, false))?, g, tag, anchor)?
+  }
+}
+
+// Only a comment can come after a value on its last line.
+fn alone(s: Str, r: Read) -> Read fails Bad {
+  let g = gap(s, r.at)
+  if g < s.size() && !crossed(s, r.at, g) && !(r.at > 0 && s.byte(r.at - 1) == 10) { fail Bad { at: g, why: "this cannot come after the value on this line" } }
+  r
+}
+
+// Adds a tag and an anchor to the last value.
+fn finished(s: Str, r: Read, at: Int, tag: Int, anchor: Str) -> Read fails Bad {
+  let tagged = if tag == 0 { r } else {
+    let kind = bit_and(r.nodes[r.node], 15)
+    let good = if tag == 6 { kind == fields() } else if tag == 7 { kind == seq() } else { kind < seq() && fits(tag, kind, if kind == simple() { s.slice(start(r.nodes[r.node + 1]), end(r.nodes[r.node + 1])) } else if kind == nothing() { "" } else { decoded(s, r.nodes, r.node) }) }
+    if !good { fail Bad { at, why: "the tag does not fit the value" } }
+    let node = r.node
+    Read { ..r, nodes: r.nodes.set(node, kind + tag * 16) }
+  }
+  if anchor == "" { tagged } else { let node = tagged.node; Read { ..tagged, names: tagged.names.put(anchor, node) } }
+}
+// Tags are 1 for a text, 2 to 5 for an int, float, bool and null, 6 for a map and 7 for a list.
+fn fits(tag: Int, kind: Int, text: Str) -> Bool {
+  if tag == 1 { true } else {
+    let v = resolved(text)
+    match v { Whole(_) => tag == 2 || tag == 3, Real(t) => tag == 3 || digits(t, if t.byte(0) == 45 || t.byte(0) == 43 { 1 } else { 0 }) == t.size() && tag == 2, Truth(_) => tag == 4, Nothing => tag == 5, _ => false }
+  }
+}
+
+// Where an anchor, alias or tag ends. None of them can have a bracket or comma, unless it is a tag in `<` and `>`.
+fn word_end(s: Str, at: Int) -> Int { if white(s, at) || bracket(s.byte(at)) { at } else { word_end(s, at + 1) } }
+fn mark_end(s: Str, at: Int, inside: Bool) -> Int fails Bad {
+  let stop = if s.has_at(at, "!<") { s.find_text(">", at).or(at) + 1 } else { word_end(s, at) }
+  if !white(s, stop) && !(inside && bracket(s.byte(stop))) { fail Bad { at: stop, why: "this cannot be in an anchor, alias or tag" } }
+  stop
+}
+fn named(s: Str, at: Int, stop: Int) -> Str fails Bad {
+  if stop == at + 1 { fail Bad { at, why: "a name has to come after this" } }
+  s.slice(at + 1, stop)
+}
+fn tagged(s: Str, handles: Map<Str, Str>, at: Int, stop: Int) -> Int fails Bad {
+  let t = s.slice(at, stop)
+  let full = if t == "!" { "!" } else if t.starts_with("!<") && t.ends_with(">") { t.slice(2, t.size() - 1) } else {
+    let second = match t.find_text("!", 1) { Some(i) => i + 1, None => 1 }
+    let handle = t.slice(0, second)
+    handles.lookup(handle).or(if handle == "!!" { "tag:yaml.org,2002:" } else { handle }) ++ t.slice(second, t.size())
+  }
+  let core = ["!", "tag:yaml.org,2002:str", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float", "tag:yaml.org,2002:bool", "tag:yaml.org,2002:null", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"]
+  let i = for i in 0..core.len() with found = -1 { if core[i] == full { i } else { found } }
+  if i < 0 { fail Bad { at, why: "only the tags of YAML itself can be read, such as `!!str`" } }
+  if i == 0 { 1 } else { i }
+}
+
+fn alias_at(s: Str, r: Read, at: Int, inside: Bool) -> Read fails Bad {
+  let stop = mark_end(s, at, inside)?
+  let name = named(s, at, stop)?
+  match r.names.lookup(name) {
+    Some(node) => { let size = r.nodes[node + 4]; let next = leaf(r, alias(), node, 0, stop); let here = next.node; Read { ..next, nodes: next.nodes.set(here + 4, size) } }
+    None => fail Bad { at, why: "there is no `&${name}` above" }
+  }
+}
+
+// ---- Lists and maps of lines ----
+
+// A list or map with its values, which are linked from `first` to `last`.
+fn container(r: Read, kind: Int, first: Int, count: Int, size: Int, at: Int) -> Read fails Bad {
+  let total = size / 256 + 1
+  let deep = bit_and(size, 255) + 1
+  if total > most() { fail Bad { at, why: "aliases make this more than ${most()} values" } }
+  if deep > deepest() { fail Bad { at, why: "values are more than ${deepest()} levels deep" } }
+  let node = r.nodes.len()
+  Read { ..r, nodes: r.nodes.push(kind).push(first).push(0).push(count).push(total * 256 + deep), node }
+}
+// The size of some values with one more.
+fn larger(size: Int, one: Int) -> Int {
+  let deep = if bit_and(size, 255) > bit_and(one, 255) { bit_and(size, 255) } else { bit_and(one, 255) }
+  (size / 256 + one / 256) * 256 + deep
+}
+fn linked(r: Read, last: Int) -> Read { if last == 0 { r } else { let node = r.node; Read { ..r, nodes: r.nodes.set(last + 2, node) } } }
+
+// Where the next line of a list or map in this column starts, or -1.
+fn next_line(s: Str, at: Int, col: Int) -> Int fails Bad {
+  let g = gap(s, at)
+  if over(s, g) { -1 } else {
+    let here = column(s, g)
+    if !crossed(s, at, g) && !(at > 0 && s.byte(at - 1) == 10) { fail Bad { at: g, why: "this cannot come after the value on this line" } }
+    if here < 0 && indent(s, g) >= col { fail Bad { at: g, why: "only spaces can come before this, and no tabs" } }
+    if here > col { fail Bad { at: g, why: "this line starts too far to the right" } }
+    if here == col { g } else { -1 }
+  }
+}
+
+fn items_from(s: Str, r: Read, g: Int, col: Int, depth: Int, first: Int, last: Int, size: Int, count: Int) -> Read fails Bad {
+  let one = linked(value_at(s, r, g + 1, col, true, false, depth + 1)?, last)
+  let node = one.node
+  let head = if first == 0 { node } else { first }
+  let sum = larger(size, one.nodes[node + 4])
+  let next = next_line(s, one.at, col)?
+  if next >= 0 && s.byte(next) == 45 && white(s, next + 1) { items_from(s, one, next, col, depth, head, node, sum, count + 1)? }
+  else { container(one, seq(), head, count + 1, sum, g)? }
+}
+
+// The lines of a map. `seen` has the names so far once there are more than 8, as `remember` keeps them.
+fn entries_from(s: Str, r: Read, g: Int, col: Int, depth: Int, first: Int, last: Int, size: Int, seen: List<Int>, count: Int) -> Read fails Bad {
+  let asks = s.byte(g) == 63 && white(s, g + 1)
+  let key = linked(if asks { value_at(s, r, g + 1, col, true, true, depth + 1)? } else { key_at(s, r, g)? }, last)
+  let name = key.node
+  let head = if first == 0 { name } else { first }
+  check_name(s, key.nodes, name, g)?
+  let seen = remember(s, key.nodes, head, name, count, seen, g)?
+  // After `? name`, the value is on a line of its own or not there.
+  let colon = if asks { next_line(s, key.at, col)? } else { blanks(s, key.at) }
+  let given = colon >= 0 && s.byte(colon) == 58 && white(s, colon + 1)
+  let v = linked(if given { value_at(s, key, colon + 1, col, asks, true, depth + 1)? } else { empty(s, key, key.at) }, name)
+  let node = v.node
+  let sum = larger(size, v.nodes[node + 4])
+  let next = next_line(s, v.at, col)?
+  if next < 0 { container(v, fields(), head, count + 1, sum, g)? }
+  else if s.byte(next) == 63 && white(s, next + 1) || key_end(s, next) >= 0 { entries_from(s, v, next, col, depth, head, node, sum, seen, count + 1)? }
+  else { fail Bad { at: next, why: "this line has no `name: value`" } }
+}
+
+// The name before `:`, all of it on one line.
+fn key_at(s: Str, r: Read, g: Int) -> Read fails Bad { key_with(s, r, g, 0, "")? }
+fn key_with(s: Str, r: Read, g: Int, tag: Int, anchor: Str) -> Read fails Bad {
+  let c = s.byte(g)
+  if c == 38 || c == 33 {
+    let stop = mark_end(s, g, false)?
+    if c == 38 && anchor != "" || c == 33 && tag != 0 { fail Bad { at: g, why: "a value cannot have two of these" } }
+    let anchor = if c == 38 { named(s, g, stop)? } else { anchor }
+    let tag = if c == 33 { tagged(s, r.handles, g, stop)? } else { tag }
+    key_with(s, r, blanks(s, stop), tag, anchor)?
+  }
+  else if c == 42 { if tag != 0 || anchor != "" { fail Bad { at: g, why: "an alias cannot have a tag or an anchor" } }; alias_at(s, r, g, false)? }
+  else if c == 58 && white(s, g + 1) { finished(s, empty(s, r, g), g, tag, anchor)? }
+  else if c == 34 || c == 39 { finished(s, quoted(s, r, g, -1)?, g, tag, anchor)? }
+  else if c == 91 || c == 123 { fail Bad { at: g, why: "a list or map cannot be a name here" } }
+  else {
+    if !starts_plain(s, g, false) { fail Bad { at: g, why: "a text cannot start with this byte unless it has quotes" } }
+    let stop = plain_line(s, g, false)
+    finished(s, leaf(r, simple(), span(g, stop), 0, stop), g, tag, anchor)?
+  }
+}
+
+// Where the `:` after a name on this line is, or -1 if there is none.
+fn key_end(s: Str, g: Int) -> Int {
+  let c = s.byte(g)
+  if c == 38 || c == 33 { let next = blanks(s, word_end(s, g)); if white(s, next) { -1 } else { key_end(s, next) } } else {
+    let stop = if c == 42 { word_end(s, g) }
+      else if c == 34 || c == 39 { quote_end(s, g + 1, c) }
+      else if c == 91 || c == 123 { flow_end(s, g, 0) }
+      else if c == 58 && white(s, g + 1) { g }
+      else if c == 35 || c == 124 || c == 62 || c == 37 || c == 64 || c == 96 { -1 }
+      else { plain_line(s, g, false) }
+    let at = if stop < 0 { s.size() } else { blanks(s, stop) }
+    if peek(s, at) == 58 && white(s, at + 1) { at } else { -1 }
+  }
+}
+// After the closing quote, if that is on the same line.
+fn quote_end(s: Str, at: Int, quote: Int) -> Int {
+  let c = peek(s, at)
+  if c == 10 || c == -1 { -1 }
+  else if c == quote { if quote == 39 && peek(s, at + 1) == 39 { quote_end(s, at + 2, quote) } else { at + 1 } }
+  else if c == 92 && quote == 34 && peek(s, at + 1) != 10 { quote_end(s, at + 2, quote) } else { quote_end(s, at + 1, quote) }
+}
+// After the bracket that closes the one here, if that is on the same line.
+fn flow_end(s: Str, at: Int, open: Int) -> Int {
+  let c = peek(s, at)
+  if c == 10 || c == -1 { -1 }
+  else if c == 34 || c == 39 { let next = quote_end(s, at + 1, c); if next < 0 { -1 } else { flow_end(s, next, open) } }
+  else if c == 91 || c == 123 { flow_end(s, at + 1, open + 1) }
+  else if c == 93 || c == 125 { if open == 1 { at + 1 } else { flow_end(s, at + 1, open - 1) } }
+  else { flow_end(s, at + 1, open) }
+}
+
+// A name is a text, number or other word, since a `Str` has to hold it.
+fn check_name(s: Str, n: List<Int>, key: Int, at: Int) -> Unit fails Bad {
+  let k = bit_and(n[key], 15)
+  let real = if k == alias() { n[key + 1] } else { key }
+  let kind = bit_and(n[real], 15)
+  if kind == seq() || kind == fields() { fail Bad { at, why: "a list or map cannot be a name here" } }
+  if kind == simple() && end(n[real + 1]) - start(n[real + 1]) == 2 && s.has_at(start(n[real + 1]), "<<") { fail Bad { at, why: "YAML 1.2 cannot merge maps with `<<`" } }
+}
+
+// Refuses a name that was there. Up to 8 names are compared one by one. After that, `seen` is a table of them with room for
+// twice as many, and the digest of a name says where to look.
+fn remember(s: Str, n: List<Int>, head: Int, key: Int, count: Int, seen: List<Int>, at: Int) -> List<Int> fails Bad {
+  let name = name_text(s, n, key)
+  if count < 8 { if among(s, n, head, key, name) { fail Bad { at, why: "the name `${name}` is there twice" } }; seen }
+  else {
+    let table = if seen.len() > 2 * count { seen } else { refill(s, n, head, key, for _ in 0..(if seen == [] { 32 } else { seen.len() * 2 }) with t = [] { t.push(0) }) }
+    let i = slot(s, n, table, name, bit_and(empty_bytes().push_text(name).digest(n[3]), table.len() - 1))
+    if table[i] != 0 { fail Bad { at, why: "the name `${name}` is there twice" } }
+    table.set(i, key)
+  }
+}
+fn among(s: Str, n: List<Int>, i: Int, key: Int, name: Str) -> Bool { if i == key { false } else { name_text(s, n, i) == name || among(s, n, n[n[i + 2] + 2], key, name) } }
+fn refill(s: Str, n: List<Int>, i: Int, key: Int, table: List<Int>) -> List<Int> {
+  if i == key { table } else {
+    let name = name_text(s, n, i)
+    let at = slot(s, n, table, name, bit_and(empty_bytes().push_text(name).digest(n[3]), table.len() - 1))
+    refill(s, n, n[n[i + 2] + 2], key, table.set(at, i))
+  }
+}
+fn slot(s: Str, n: List<Int>, table: List<Int>, name: Str, i: Int) -> Int {
+  if table[i] == 0 || name_text(s, n, table[i]) == name { i } else { slot(s, n, table, name, bit_and(i + 1, table.len() - 1)) }
+}
+fn name_text(s: Str, n: List<Int>, key: Int) -> Str { if bit_and(n[key], 15) == alias() { decoded(s, n, n[key + 1]) } else { decoded(s, n, key) } }

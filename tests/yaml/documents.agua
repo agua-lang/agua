@@ -1,0 +1,89 @@
+// The YAML test suite (LICENSE-yaml-test-suite), cases from the tests of Blood v0.0.30 pkg/yaml (LICENSE-Blood), and some of our own.
+
+fn document(s: Str) -> yaml::Document { yaml::parse(s) catch { e => trap("${s}: ${e}") } }
+fn read(s: Str) -> yaml::Yaml { yaml::value(document(s)) }
+fn all(s: Str) -> Str fails yaml::Problem { "${for d in yaml::documents(s)? with o = [] { o.push(yaml::value(d)) }}" }
+fn problem(s: Str) -> Str { refused(s) catch { e => "${e.line}:${e.column} ${e.why}" } }
+fn refused(s: Str) -> Str fails yaml::Problem { let _ = yaml::parse(s)?; "fine" }
+
+// The expected values are as Agua shows them, after a script compared them with the JSON of the suite. `refused.txt` has the
+// documents that are YAML but not for us: with tags of their own, with lists or maps as names, or with a name that is there twice.
+test "the YAML test suite" {
+  let valid = embed "valid.txt".split("\n=====\n")
+  assert valid.len() == 2 * 276
+  for i in 0..valid.len() / 2 { assert all(valid[2 * i]) catch { e => "${valid[2 * i]}: ${e}" } == valid[2 * i + 1] }
+  let invalid = embed "invalid.txt".split("\n=====\n")
+  let ours = embed "refused.txt".split("\n=====\n")
+  assert invalid.len() == 94 && ours.len() == 32
+  for s in invalid ++ ours { if all(s) catch { _ => "" } != "" { trap("this has to be refused: ${s}") } }
+}
+
+test "what a text without quotes means" {
+  for p in [["", "Nothing"], ["~", "Nothing"], ["null", "Nothing"], ["nULL", "Text(\"nULL\")"], ["true", "Truth(true)"], ["False", "Truth(false)"],
+    // Not booleans, dates or times, as they were in YAML 1.1.
+    ["no", "Text(\"no\")"], ["on", "Text(\"on\")"], ["12:30:45", "Text(\"12:30:45\")"], ["2026-01-02", "Text(\"2026-01-02\")"], ["1_000", "Text(\"1_000\")"],
+    ["0", "Whole(0)"], ["-12", "Whole(-12)"], ["+7", "Whole(7)"], ["012", "Whole(12)"], ["0o17", "Whole(15)"], ["0xfF", "Whole(255)"], ["0x", "Text(\"0x\")"], ["-0x1", "Text(\"-0x1\")"], ["0o8", "Text(\"0o8\")"],
+    ["9223372036854775807", "Whole(9223372036854775807)"], ["-9223372036854775808", "Whole(-9223372036854775808)"], ["9223372036854775808", "Real(\"9223372036854775808\")"],
+    ["0x7fffffffffffffff", "Whole(9223372036854775807)"], ["0x8000000000000000", "Text(\"0x8000000000000000\")"],
+    ["1.5", "Real(\"1.5\")"], [".5", "Real(\".5\")"], ["1.", "Real(\"1.\")"], ["-1e3", "Real(\"-1e3\")"], ["1e+3", "Real(\"1e+3\")"], ["1e", "Text(\"1e\")"], ["1.2.3", "Text(\"1.2.3\")"], [".", "Text(\".\")"], ["+", "Text(\"+\")"],
+    ["-.INF", "Real(\"-.inf\")"], [".NaN", "Real(\".nan\")"], ["-.nan", "Text(\"-.nan\")"], ["\"1\"", "Text(\"1\")"], ["!!str 1", "Text(\"1\")"], ["!!int \"1\"", "Whole(1)"], ["!!float 1", "Real(\"1\")"], ["! true", "Text(\"true\")"],
+  ] { assert "${read(p[0])}" == p[1] }
+}
+
+test "what is wrong, and where" {
+  for p in [
+    ["a: 1\nb: 2\na: 3", "3:1 the name `a` is there twice"],
+    ["{a: 1, \"a\": 2}", "1:8 the name `a` is there twice"],
+    ["a: b: c", "1:4 a list or map has to start on a new line"],
+    ["a:\n\tb: 1", "2:2 only spaces can come before this, and no tabs"],
+    ["a:\n  b: 1\n c: 2", "3:2 this line starts too far to the right"],
+    ["a: 1\nb", "2:1 this line has no `name: value`"],
+    ["a: \"b", "1:4 this quote is never closed"],
+    ["a: [b", "1:4 this bracket is never closed"],
+    ["a: \"\\q\"", "1:5 there is no such escape"],
+    ["\"\\ud800\"", "1:2 this escape is half a character"],
+    ["a: *b", "1:4 there is no `&b` above"],
+    ["&a [*a]", "1:5 there is no `&a` above"],
+    ["a: !!python/object:os.system x", "1:4 only the tags of YAML itself can be read, such as `!!str`"],
+    ["!!int x", "1:7 the tag does not fit the value"],
+    ["a: {b: 1}\nc:\n  <<: 1", "3:3 YAML 1.2 cannot merge maps with `<<`"],
+    ["? [a]\n: b", "1:1 a list or map cannot be a name here"],
+    ["a: @b", "1:4 a text cannot start with this byte unless it has quotes"],
+    ["a: 1\n---\nb: 2", "2:1 a second document starts here, which `documents` can read"],
+  ] { assert problem(p[0]) == p[1] }
+  let odd = empty_bytes().push_text("a: ").push_bytes(1, 1)
+  assert problem(odd.copy_text(0, 4)) == "1:4 a control character cannot be here"
+  let wrong = empty_bytes().push_text("a: ").push_bytes(255, 1)
+  assert problem(wrong.copy_text(0, 4)) == "1:4 this is not UTF-8"
+}
+
+test "one setting at a time" {
+  let d = document("name: shop\nport: 8080\nopen: yes\nlive: true\nbase: &b {size: 2, tags: [x, 'y']}\nother: *b\n")
+  assert yaml::text_field(d, "name") == Some("shop") && yaml::int_field(d, "port") == Some(8080) && yaml::bool_field(d, "open") == None && yaml::bool_field(d, "live") == Some(true)
+  assert yaml::text_field(d, "port") == None && yaml::int_field(d, "name") == None && yaml::field(d, "nope") == None && yaml::count(d) == Some(6) && yaml::text_field(d, "base") == None
+  let other = yaml::field(d, "other").or(d)
+  assert yaml::int_field(other, "size") == Some(2) && yaml::value(other) == yaml::value(yaml::field(d, "base").or(d))
+  let tags = yaml::items(yaml::field(other, "tags").or(d)).or([])
+  assert tags.len() == 2 && yaml::value(tags[1]) == yaml::Text("y") && yaml::items(d) == None && yaml::count(tags[0]) == None
+  assert read("") == yaml::Nothing && yaml::count(document("")) == None
+}
+
+test "names are found among many" {
+  let many = for i in 0..3000 with b = empty_bytes() { b.push_text("k${i}: ${i}\n") }
+  let s = many.copy_text(0, many.byte_count())
+  assert yaml::count(document(s)) == Some(3000) && yaml::int_field(document(s), "k2999") == Some(2999)
+  assert problem(s ++ "k1234: 0") == "3001:1 the name `k1234` is there twice"
+}
+
+// Each of these once made a parser stop, take all memory or take minutes.
+test "documents that attack" {
+  let many = times("&a ", 50000)
+  assert problem(many) == "1:4 a value cannot have two of these"
+  assert problem(times("[", 50000)) == "1:66 values are more than 64 levels deep" && problem(times("- ", 50000)) == "1:130 values are more than 64 levels deep"
+  let laughs = for i in 1..12 with s = "a0: &a0 [x]\n" { s ++ "a${i}: &a${i} [" ++ times("*a${i - 1},", 9) ++ "]\n" }
+  assert problem(laughs).ends_with("aliases make this more than 4000000 values")
+  let chain = for i in 1..100 with s = "a0: &a0 [x]\n" { s ++ "a${i}: &a${i} [*a${i - 1}]\n" }
+  assert problem(chain).ends_with("values are more than 64 levels deep")
+  assert read(times("a\n", 50000)) == yaml::Text(times("a ", 50000).slice(0, 99999))
+}
+fn times(s: Str, n: Int) -> Str { let b = for _ in 0..n with b = empty_bytes() { b.push_text(s) }; b.copy_text(0, b.byte_count()) }

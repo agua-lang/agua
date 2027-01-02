@@ -1,0 +1,178 @@
+// What is in a document. `None` says that there is no such value, or one of another type.
+
+fn real_node(d: Document, i: Int) -> Int { if bit_and(d.nodes[i], 15) == alias() { d.nodes[i + 1] } else { i } }
+
+// How many values a list or map has.
+pub fn count(d: Document) -> Option<Int> {
+  let i = real_node(d, d.root)
+  let k = bit_and(d.nodes[i], 15)
+  if k == seq() || k == fields() { Some(d.nodes[i + 3]) } else { None }
+}
+
+// Where the value with a name is, or 0.
+fn find(d: Document, name: Str) -> Int {
+  let i = real_node(d, d.root)
+  if bit_and(d.nodes[i], 15) != fields() { 0 } else { look(d, d.nodes[i + 1], d.nodes[i + 3], name) }
+}
+fn look(d: Document, i: Int, left: Int, name: Str) -> Int {
+  if left == 0 { 0 } else {
+    let v = d.nodes[i + 2]
+    if name_text(d.source, d.nodes, i) == name { real_node(d, v) } else { look(d, d.nodes[v + 2], left - 1, name) }
+  }
+}
+
+pub fn field(d: Document, name: Str) -> Option<Document> { let i = find(d, name); if i == 0 { None } else { Some(Document { ..d, root: i }) } }
+pub fn text_field(d: Document, name: Str) -> Option<Str> { let i = find(d, name); if i == 0 { None } else { match scalar(d, i) { Text(s) => Some(s), _ => None } } }
+pub fn int_field(d: Document, name: Str) -> Option<Int> { let i = find(d, name); if i == 0 { None } else { match scalar(d, i) { Whole(n) => Some(n), _ => None } } }
+pub fn bool_field(d: Document, name: Str) -> Option<Bool> { let i = find(d, name); if i == 0 { None } else { match scalar(d, i) { Truth(b) => Some(b), _ => None } } }
+
+pub fn items(d: Document) -> Option<List<Document>> {
+  let i = real_node(d, d.root)
+  if bit_and(d.nodes[i], 15) == seq() { Some(listed(d, d.nodes[i + 1], [])) } else { None }
+}
+fn listed(d: Document, i: Int, out: List<Document>) -> List<Document> { if i == 0 { out } else { let next = d.nodes[i + 2]; listed(d, next, out.push(Document { ..d, root: i })) } }
+
+// Everything in this value.
+pub fn value(d: Document) -> Yaml { built(d, d.root) }
+fn built(d: Document, i: Int) -> Yaml {
+  let k = bit_and(d.nodes[i], 15)
+  if k == alias() { built(d, d.nodes[i + 1]) }
+  else if k == seq() { Items(all_items(d, d.nodes[i + 1], [])) }
+  else if k == fields() { Fields(all_fields(d, d.nodes[i + 1], map())) }
+  else { scalar(d, i) }
+}
+fn all_items(d: Document, i: Int, out: List<Yaml>) -> List<Yaml> { if i == 0 { out } else { all_items(d, d.nodes[i + 2], out.push(built(d, i))) } }
+fn all_fields(d: Document, i: Int, out: Map<Str, Yaml>) -> Map<Str, Yaml> {
+  if i == 0 { out } else { let v = d.nodes[i + 2]; all_fields(d, d.nodes[v + 2], out.put(name_text(d.source, d.nodes, i), built(d, v))) }
+}
+
+// A value that is no list or map. Only a text without quotes and a tag can be anything else than a text.
+fn scalar(d: Document, i: Int) -> Yaml {
+  let n = d.nodes[i]
+  let tag = shift_right(n, 4)
+  let k = bit_and(n, 15)
+  if k >= seq() { Items([]) }
+  else if tag == 1 || tag == 0 && k > simple() { Text(decoded(d.source, d.nodes, i)) }
+  else {
+    let s = decoded(d.source, d.nodes, i)
+    match resolved(s) { Whole(n) => if tag == 3 { Real(s) } else { Whole(n) }, v => v }
+  }
+}
+
+fn digits(s: Str, at: Int) -> Int { if at < s.size() && s.byte(at) >= 48 && s.byte(at) <= 57 { digits(s, at + 1) } else { at } }
+
+// What a text without quotes means in the core schema of YAML 1.2, where `no` is a text and `0o17` a number.
+fn resolved(s: Str) -> Yaml {
+  let c = if s == "" { 0 } else { s.byte(0) }
+  if c == 0 || c == 126 && s.size() == 1 || c == 110 && s == "null" || c == 78 && (s == "Null" || s == "NULL") { Nothing }
+  else if c == 116 && s == "true" || c == 84 && (s == "True" || s == "TRUE") { Truth(true) }
+  else if c == 102 && s == "false" || c == 70 && (s == "False" || s == "FALSE") { Truth(false) }
+  else if c >= 48 && c <= 57 || c == 43 || c == 45 || c == 46 { number(s) }
+  else { Text(s) }
+}
+fn number(s: Str) -> Yaml {
+  let n = s.size()
+  let from = if s.byte(0) == 43 || s.byte(0) == 45 { 1 } else { 0 }
+  let whole = digits(s, from)
+  if s.byte(0) == 48 && n > 2 && (s.byte(1) == 120 || s.byte(1) == 111) { based(s, 2, if s.byte(1) == 120 { 16 } else { 8 }, 0) }
+  else if whole == n && n > from { match (if s.byte(0) == 43 { s.slice(1, n) } else { s }).parse_int() { Some(i) => Whole(i), None => Real(s) } }
+  else {
+    let rest = s.slice(from, n)
+    if rest == ".inf" || rest == ".Inf" || rest == ".INF" { Real(if s.byte(0) == 45 { "-.inf" } else { ".inf" }) }
+    else if s == ".nan" || s == ".NaN" || s == ".NAN" { Real(".nan") }
+    else {
+      let part = if whole < n && s.byte(whole) == 46 { digits(s, whole + 1) } else { whole }
+      let any = whole > from || part > whole + 1
+      let sign = if part < n && (s.byte(part) == 101 || s.byte(part) == 69) { if part + 1 < n && (s.byte(part + 1) == 43 || s.byte(part + 1) == 45) { part + 2 } else { part + 1 } } else { -1 }
+      if any && (part == n || sign > 0 && sign < n && digits(s, sign) == n) { Real(s) } else { Text(s) }
+    }
+  }
+}
+// One that is too large for an `Int` stays a text.
+fn based(s: Str, at: Int, base: Int, n: Int) -> Yaml {
+  if at == s.size() { Whole(n) } else {
+    let d = hex_digit(s.byte(at))
+    if d < 0 || d >= base || n >= shift_left(1, 63 - (if base == 16 { 4 } else { 3 })) { Text(s) } else { based(s, at + 1, base, n * base + d) }
+  }
+}
+
+// ---- Decoding ----
+
+fn decoded(s: Str, n: List<Int>, i: Int) -> Str {
+  let k = bit_and(n[i], 15)
+  let from = start(n[i + 1])
+  let to = end(n[i + 1])
+  if k == simple() { s.slice(from, to) }
+  else if k == nothing() { "" }
+  else if k == block() { lines_of(s, from, to, n[i + 3]) }
+  else if k == single() && !special(s, from, to, 39) || k == double() && !special(s, from, to, 92) { s.slice(from, to) }
+  else { let out = folding(s, from, to, k, empty_bytes()); out.copy_text(0, out.byte_count()) }
+}
+fn special(s: Str, at: Int, to: Int, c: Int) -> Bool { if at >= to { false } else { s.byte(at) == c || s.byte(at) == 10 || special(s, at + 1, to, c) } }
+
+// Joins lines: one new line is a space, and each empty line a new line.
+fn folding(s: Str, at: Int, to: Int, kind: Int, out: Bytes) -> Bytes {
+  if at >= to { out } else {
+    let c = s.byte(at)
+    if c == 39 && kind == single() { folding(s, at + 2, to, kind, out.push_bytes(39, 1)) }
+    else if c == 92 && kind == double() {
+      let e = s.byte(at + 1)
+      if e == 10 { let next = lines_over(s, at + 1); let stop = if next > to { to } else { next }; folding(s, stop, to, kind, new_lines(out, breaks(s, at + 2, stop, 0))) }
+      else if e == 120 || e == 117 || e == 85 {
+        let size = if e == 120 { 2 } else if e == 117 { 4 } else { 8 }
+        let code = hex(s, at + 2, size, 0)
+        if code >= 55296 && code < 57344 { folding(s, at + 12, to, kind, out.push_text(character(65536 + (code - 55296) * 1024 + hex(s, at + 8, 4, 0) - 56320))) }
+        else { folding(s, at + 2 + size, to, kind, out.push_text(character(code))) }
+      }
+      else { folding(s, at + 2, to, kind, out.push_text(character(letter_escape(e)))) }
+    }
+    else if c == 32 || c == 9 || c == 10 {
+      let next = blanks(s, at)
+      if next >= to { out.push_text(s.slice(at, to)) }
+      else if s.byte(next) != 10 { folding(s, next, to, kind, out.push_text(s.slice(at, next))) }
+      else {
+        let past = lines_over(s, next)
+        let stop = if past > to { to } else { past }
+        let n = breaks(s, next + 1, stop, 0)
+        folding(s, stop, to, kind, if n == 0 { out.push_bytes(32, 1) } else { new_lines(out, n) })
+      }
+    }
+    else { folding(s, at + 1, to, kind, out.push_bytes(c, 1)) }
+  }
+}
+fn breaks(s: Str, at: Int, to: Int, n: Int) -> Int { if at >= to { n } else { breaks(s, at + 1, to, if s.byte(at) == 10 { n + 1 } else { n }) } }
+fn new_lines(out: Bytes, n: Int) -> Bytes { if n <= 0 { out } else { new_lines(out.push_bytes(10, 1), n - 1) } }
+
+fn character(c: Int) -> Str {
+  let b = empty_bytes()
+  let out = if c < 128 { b.push_bytes(c, 1) }
+    else if c < 2048 { b.push_bytes(192 + c / 64, 1).push_bytes(128 + c % 64, 1) }
+    else if c < 65536 { b.push_bytes(224 + c / 4096, 1).push_bytes(128 + c / 64 % 64, 1).push_bytes(128 + c % 64, 1) }
+    else { b.push_bytes(240 + c / 262144, 1).push_bytes(128 + c / 4096 % 64, 1).push_bytes(128 + c / 64 % 64, 1).push_bytes(128 + c % 64, 1) }
+  out.copy_text(0, out.byte_count())
+}
+
+// The text of a block. `>` joins its lines, except for those that start with a blank and the ones around them.
+fn lines_of(s: Str, from: Int, to: Int, style: Int) -> Str {
+  let out = block_lines(s, from, to, style / 8, bit_and(style, 1) == 1, empty_bytes(), 0, true)
+  // `+` keeps all new lines at the end, `-` none, and nothing but a `|` or `>` one.
+  let n = if bit_and(style, 4) == 4 { out.empty } else if bit_and(style, 2) == 2 || out.bytes.byte_count() == 0 { 0 } else { 1 }
+  let b = new_lines(out.bytes, n)
+  b.copy_text(0, b.byte_count())
+}
+struct Lines { bytes: Bytes, empty: Int }
+// `empty` counts the new lines since the last text, and `loose` says that they stay, since a line next to them starts with a blank.
+fn block_lines(s: Str, at: Int, to: Int, col: Int, fold: Bool, out: Bytes, empty: Int, loose: Bool) -> Lines {
+  if at >= to { Lines { bytes: out, empty } } else {
+    let e = line_end(s, at)
+    let i = spaces(s, at)
+    let first = if i - at > col { at + col } else { i }
+    if first >= e { block_lines(s, e + 1, to, col, fold, out, empty + 1, loose) } else {
+      let apart = s.byte(first) == 32 || s.byte(first) == 9
+      let n = if !fold || loose || apart { empty } else { empty - 1 }
+      let out = new_lines(out, n)
+      let out = if fold && !loose && !apart && empty == 1 { out.push_bytes(32, 1) } else { out }
+      block_lines(s, e + 1, to, col, fold, out.push_text(s.slice(first, e)), 1, apart)
+    }
+  }
+}

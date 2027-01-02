@@ -1,0 +1,227 @@
+// Texts, and lists and maps in brackets.
+
+// Whether a text without quotes can start here.
+fn starts_plain(s: Str, at: Int, inside: Bool) -> Bool {
+  let c = peek(s, at)
+  if c == 45 || c == 63 || c == 58 { !white(s, at + 1) && !(inside && bracket(peek(s, at + 1))) }
+  else { !(bracket(c) || c == 35 || c == 38 || c == 42 || c == 33 || c == 124 || c == 62 || c == 39 || c == 34 || c == 37 || c == 64 || c == 96 || c == -1) }
+}
+
+// Where a text without quotes ends on this line, without blanks.
+fn plain_line(s: Str, at: Int, inside: Bool) -> Int { plain_from(s, at, at, inside) }
+fn plain_from(s: Str, at: Int, last: Int, inside: Bool) -> Int {
+  let c = peek(s, at)
+  if c > 63 && c != 91 && c != 93 && c != 123 && c != 125 { plain_from(s, at + 1, at + 1, inside) }
+  else if c == 32 || c == 9 { if peek(s, at + 1) == 35 { last } else { plain_from(s, at + 1, last, inside) } }
+  else if c == 10 || c == -1 { last }
+  else if c == 58 && (white(s, at + 1) || inside && bracket(peek(s, at + 1))) { last }
+  else if inside && bracket(c) { last }
+  else { plain_from(s, at + 1, at + 1, inside) }
+}
+
+fn plain(s: Str, r: Read, g: Int, n: Int, inside: Bool) -> Read {
+  let first = plain_line(s, g, inside)
+  let stop = plain_lines(s, first, n, inside)
+  leaf(r, if stop == first { simple() } else { folded() }, span(g, stop), 0, stop)
+}
+// Goes on with the lines that belong to a text. A comment ends it.
+fn plain_lines(s: Str, stop: Int, n: Int, inside: Bool) -> Int {
+  let at = blanks(s, stop)
+  if peek(s, at) != 10 { stop } else {
+    let next = lines_over(s, at)
+    if over(s, next) || indent(s, next) <= n || s.byte(next) == 35 || inside && (bracket(s.byte(next)) || s.byte(next) == 58 && !starts_plain(s, next, true)) { stop }
+    else if s.byte(next) == 58 && white(s, next + 1) { stop }
+    else { plain_lines(s, plain_line(s, next, inside), n, inside) }
+  }
+}
+// The first byte after blanks and new lines.
+fn lines_over(s: Str, at: Int) -> Int { let i = blanks(s, at); if peek(s, i) == 10 { lines_over(s, i + 1) } else { i } }
+
+// ---- Quotes ----
+
+fn quoted(s: Str, r: Read, g: Int, n: Int) -> Read fails Bad {
+  let quote = s.byte(g)
+  let stop = closing(s, g, g + 1, n, quote)?
+  leaf(r, if quote == 39 { single() } else { double() }, span(g + 1, stop - 1), 0, stop)
+}
+fn closing(s: Str, open: Int, at: Int, n: Int, quote: Int) -> Int fails Bad {
+  let c = peek(s, at)
+  if c == -1 { fail Bad { at: open, why: "this quote is never closed" } }
+  else if c == quote { if quote == 39 && peek(s, at + 1) == 39 { closing(s, open, at + 2, n, quote)? } else { at + 1 } }
+  else if c == 10 {
+    let next = lines_over(s, at)
+    if over(s, next) { fail Bad { at: open, why: "this quote is never closed" } }
+    if indent(s, next) <= n { fail Bad { at: next, why: "this line has to start further to the right, as part of the text in quotes" } }
+    closing(s, open, next, n, quote)?
+  }
+  else if c == 92 && quote == 34 { closing(s, open, escape(s, at)?, n, quote)? }
+  else { closing(s, open, at + 1, n, quote)? }
+}
+// After an escape, which has to be one that there is.
+fn escape(s: Str, at: Int) -> Int fails Bad {
+  let c = peek(s, at + 1)
+  let size = if c == 120 { 2 } else if c == 117 { 4 } else if c == 85 { 8 } else { 0 }
+  if c == 10 { at + 1 }
+  else if size > 0 {
+    let code = hex(s, at + 2, size, 0)
+    if code < 0 || code > 1114111 { fail Bad { at, why: "this escape stands for no character" } }
+    if code >= 55296 && code < 57344 {
+      // JSON writes some characters as two halves.
+      let low = if size == 4 && code < 56320 && peek(s, at + 6) == 92 && peek(s, at + 7) == 117 { hex(s, at + 8, 4, 0) } else { -1 }
+      if low < 56320 || low >= 57344 { fail Bad { at, why: "this escape is half a character" } }
+      at + 12
+    } else { at + 2 + size }
+  }
+  else if letter_escape(c) < 0 { fail Bad { at, why: "there is no such escape" } }
+  else { at + 2 }
+}
+fn hex(s: Str, at: Int, size: Int, n: Int) -> Int {
+  if size == 0 { n } else { let d = hex_digit(peek(s, at)); if d < 0 { -1 } else { hex(s, at + 1, size - 1, n * 16 + d) } }
+}
+fn hex_digit(c: Int) -> Int { if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 } }
+fn letter_escape(c: Int) -> Int {
+  match c {
+    48 => 0, 97 => 7, 98 => 8, 116 => 9, 9 => 9, 110 => 10, 118 => 11, 102 => 12, 114 => 13, 101 => 27, 32 => 32, 34 => 34, 47 => 47, 92 => 92
+    78 => 133, 95 => 160, 76 => 8232, 80 => 8233, _ => -1
+  }
+}
+
+// ---- Blocks after `|` and `>` ----
+
+// The style is 1 for `>`, plus 2 for `-` and 4 for `+`, plus 8 times the column of the text.
+fn block_at(s: Str, r: Read, g: Int, n: Int) -> Read fails Bad {
+  let a = peek(s, g + 1)
+  let b = peek(s, g + 2)
+  // One of the two, or both in any order.
+  let ahead = a >= 49 && a <= 57
+  let sign = if a == 45 || a == 43 { a } else if ahead && (b == 45 || b == 43) { b } else { 0 }
+  let digit = if ahead { a - 48 } else if sign != 0 && b >= 49 && b <= 57 { b - 48 } else { 0 }
+  let after = g + 1 + (if sign != 0 { 1 } else { 0 }) + (if digit != 0 { 1 } else { 0 })
+  let past = blanks(s, after)
+  let stop = line_end(s, past)
+  if stop > past && !(s.byte(past) == 35 && past > after) { fail Bad { at: after, why: "only `+`, `-`, a digit from 1 to 9 and a comment can come after `|` or `>`" } }
+  let from = if stop < s.size() { stop + 1 } else { stop }
+  let floor = if n < 0 { 0 } else { n + 1 }
+  let col = if digit != 0 { (if n < 0 { 0 } else { n }) + digit } else { block_column(s, from, floor, 0)? }
+  let end = block_end(s, from, col)?
+  leaf(r, block(), span(from, end), (if s.byte(g) == 62 { 1 } else { 0 }) + (if sign == 45 { 2 } else if sign == 43 { 4 } else { 0 }) + 8 * col, end)
+}
+// The column of the first line that is not empty. Empty ones before it cannot have more spaces.
+fn block_column(s: Str, at: Int, floor: Int, most: Int) -> Int fails Bad {
+  let i = spaces(s, at)
+  let wide = if i - at > most { i - at } else { most }
+  if peek(s, i) == 10 { block_column(s, i + 1, floor, wide)? }
+  else if i >= s.size() { if wide > floor { wide } else { floor } }
+  else {
+    let col = i - at
+    if col < floor || marker(s, at) { if most > floor { most } else { floor } }
+    else if most > col { fail Bad { at, why: "the empty lines before this one have more spaces than it" } }
+    else { col }
+  }
+}
+fn block_end(s: Str, at: Int, col: Int) -> Int fails Bad {
+  if at >= s.size() { s.size() } else {
+    let i = spaces(s, at)
+    let c = peek(s, i)
+    if c == -1 { s.size() }
+    else if c == 10 { block_end(s, i + 1, col)? }
+    else if i - at < col || marker(s, at) {
+      if c == 9 && peek(s, blanks(s, i)) == 10 { fail Bad { at: i, why: "a tab cannot stand for the spaces of a text after `|` or `>`" } }
+      at
+    }
+    else { let e = line_end(s, i); if e >= s.size() { e } else { block_end(s, e + 1, col)? } }
+  }
+}
+
+// ---- Brackets ----
+
+// The next byte inside brackets. Every line has to start to the right of what they belong to, except for one that closes them.
+fn inner(s: Str, at: Int, open: Int, n: Int) -> Int fails Bad {
+  let g = gap(s, at)
+  if over(s, g) { fail Bad { at: open, why: "this bracket is never closed" } }
+  if crossed(s, at, g) && indent(s, g) <= n && !(indent(s, g) == n && (s.byte(g) == 93 || s.byte(g) == 125)) { fail Bad { at: g, why: "this line has to start further to the right, as it is inside brackets" } }
+  g
+}
+
+fn flow(s: Str, r: Read, g: Int, n: Int, depth: Int) -> Read fails Bad {
+  if depth > deepest() { fail Bad { at: g, why: "values are more than ${deepest()} levels deep" } }
+  if s.byte(g) == 91 { flow_items(s, r, g, inner(s, g + 1, g, n)?, n, depth, 0, 0, 0, 0)? } else { flow_fields(s, r, g, inner(s, g + 1, g, n)?, n, depth, 0, 0, 0, 0, [])? }
+}
+
+fn closed(r: Read, at: Int) -> Read { Read { ..r, at } }
+
+fn flow_items(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int, first: Int, last: Int, size: Int, count: Int) -> Read fails Bad {
+  if s.byte(g) == 93 { closed(container(r, seq(), first, count, size, open)?, g + 1) } else {
+    let one = linked(flow_item(s, r, open, g, n, depth + 1)?, last)
+    let node = one.node
+    let sum = larger(size, one.nodes[node + 4])
+    let next = inner(s, one.at, open, n)?
+    let c = s.byte(next)
+    if c != 44 && c != 93 { fail Bad { at: next, why: "`,` or `]` has to come here" } }
+    flow_items(s, one, open, if c == 44 { inner(s, next + 1, open, n)? } else { next }, n, depth, if first == 0 { node } else { first }, node, sum, count + 1)?
+  }
+}
+
+// A value, or `name: value` as a map of its own.
+fn flow_item(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int) -> Read fails Bad {
+  let asks = s.byte(g) == 63 && white(s, g + 1)
+  let key = if asks { flow_key(s, r, open, inner(s, g + 1, open, n)?, n, depth + 1)? } else { flow_key(s, r, open, g, n, depth)? }
+  let next = inner(s, key.at, open, n)?
+  let tight = tight_at(s, key)
+  let colon = s.byte(next) == 58 && (tight || white(s, next + 1) || bracket(peek(s, next + 1)))
+  if !asks && !colon { if key.at == g { fail Bad { at: g, why: "a value has to come before this" } }; key }
+  else {
+    if !asks && crossed(s, g, next) { fail Bad { at: next, why: "a name and its `:` have to be on one line here" } }
+    let name = key.node
+    check_name(s, key.nodes, name, g)?
+    let v = linked(if colon { flow_value(s, key, open, inner(s, next + 1, open, n)?, n, depth + 1)? } else { empty(s, key, key.at) }, name)
+    let size = v.nodes[v.node + 4]
+    container(v, fields(), name, 1, size, g)?
+  }
+}
+// `:` can come right after quotes and brackets, as in JSON.
+fn tight_at(s: Str, r: Read) -> Bool { let k = bit_and(r.nodes[r.node], 15); k == single() || k == double() || k == seq() || k == fields() }
+
+fn flow_fields(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int, first: Int, last: Int, size: Int, count: Int, seen: List<Int>) -> Read fails Bad {
+  if s.byte(g) == 125 { closed(container(r, fields(), first, count, size, open)?, g + 1) } else {
+    let asks = s.byte(g) == 63 && white(s, g + 1)
+    let key = linked(flow_key(s, r, open, if asks { inner(s, g + 1, open, n)? } else { g }, n, depth + 1)?, last)
+    let name = key.node
+    let head = if first == 0 { name } else { first }
+    let next = inner(s, key.at, open, n)?
+    let colon = s.byte(next) == 58 && (tight_at(s, key) || white(s, next + 1) || bracket(peek(s, next + 1)))
+    if !asks && !colon && key.at == g { fail Bad { at: g, why: "a name has to come before this" } }
+    check_name(s, key.nodes, name, g)?
+    let seen = remember(s, key.nodes, head, name, count, seen, g)?
+    let v = linked(if colon { flow_value(s, key, open, inner(s, next + 1, open, n)?, n, depth + 1)? } else { empty(s, key, key.at) }, name)
+    let node = v.node
+    let sum = larger(size, v.nodes[node + 4])
+    let after = inner(s, v.at, open, n)?
+    let c = s.byte(after)
+    if c != 44 && c != 125 { fail Bad { at: after, why: "`,` or `}` has to come here" } }
+    flow_fields(s, v, open, if c == 44 { inner(s, after + 1, open, n)? } else { after }, n, depth, head, node, sum, count + 1, seen)?
+  }
+}
+
+fn flow_key(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int) -> Read fails Bad { flow_with(s, r, open, g, n, depth, 0, "")? }
+fn flow_value(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int) -> Read fails Bad { flow_with(s, r, open, g, n, depth, 0, "")? }
+fn flow_with(s: Str, r: Read, open: Int, g: Int, n: Int, depth: Int, tag: Int, anchor: Str) -> Read fails Bad {
+  let c = s.byte(g)
+  if c == 38 || c == 33 {
+    let stop = mark_end(s, g, true)?
+    if c == 38 && anchor != "" || c == 33 && tag != 0 { fail Bad { at: g, why: "a value cannot have two of these" } }
+    let anchor = if c == 38 { named(s, g, stop)? } else { anchor }
+    let tag = if c == 33 { tagged(s, r.handles, g, stop)? } else { tag }
+    let next = inner(s, stop, open, n)?
+    if s.byte(next) == 44 || s.byte(next) == 93 || s.byte(next) == 125 || s.byte(next) == 58 && !starts_plain(s, next, true) { finished(s, empty(s, r, stop), g, tag, anchor)? }
+    else { flow_with(s, r, open, next, n, depth, tag, anchor)? }
+  }
+  else if c == 42 { if tag != 0 || anchor != "" { fail Bad { at: g, why: "an alias cannot have a tag or an anchor" } }; alias_at(s, r, g, true)? }
+  else if c == 91 || c == 123 { finished(s, flow(s, r, g, n, depth)?, g, tag, anchor)? }
+  else if c == 34 || c == 39 { finished(s, quoted(s, r, g, n)?, g, tag, anchor)? }
+  else if c == 44 || c == 93 || c == 125 || c == 58 && !starts_plain(s, g, true) { empty(s, r, g) }
+  else {
+    if !starts_plain(s, g, true) { fail Bad { at: g, why: "a text cannot start with this byte unless it has quotes" } }
+    finished(s, plain(s, r, g, n, true), g, tag, anchor)?
+  }
+}

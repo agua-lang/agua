@@ -1,0 +1,2305 @@
+-
+  name: Mark McGwire
+  hr:   65
+  avg:  0.278
+-
+  name: Sammy Sosa
+  hr:   63
+  avg:  0.288
+
+=====
+[Items([Fields({"name": Text("Mark McGwire"), "hr": Whole(65), "avg": Real("0.278")}), Fields({"name": Text("Sammy Sosa"), "hr": Whole(63), "avg": Real("0.288")})])]
+=====
+"top1" : 
+  "key1" : &alias1 scalar1
+'top2' : 
+  'key2' : &alias2 scalar2
+top3: &node3 
+  *alias1 : scalar3
+top4: 
+  *alias2 : scalar4
+top5   :    
+  scalar5
+top6: 
+  &anchor6 'key6' : scalar6
+
+=====
+[Fields({"top1": Fields({"key1": Text("scalar1")}), "top2": Fields({"key2": Text("scalar2")}), "top3": Fields({"scalar1": Text("scalar3")}), "top4": Fields({"scalar2": Text("scalar4")}), "top5": Text("scalar5"), "top6": Fields({"key6": Text("scalar6")})})]
+=====
+%YAML 1.2
+--- text
+
+=====
+[Text("text")]
+=====
+ - !!str a
+ - b
+ - !!int 42
+ - d
+
+=====
+[Items([Text("a"), Text("b"), Whole(42), Text("d")])]
+=====
+a!"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~: safe
+?foo: safe question mark
+:foo: safe colon
+-foo: safe dash
+this is#not: a comment
+
+=====
+[Fields({"a!\"#\$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~": Text("safe"), "?foo": Text("safe question mark"), ":foo": Text("safe colon"), "-foo": Text("safe dash"), "this is#not": Text("a comment")})]
+=====
+--- |1-
+=====
+[Text("")]
+=====
+--- |1+
+=====
+[Text("")]
+=====
+%FOO  bar baz # Should be ignored
+              # with a warning.
+---
+"foo"
+
+=====
+[Text("foo")]
+=====
+&a: key: &a value
+foo:
+  *a:
+
+=====
+[Fields({"key": Text("value"), "foo": Text("key")})]
+=====
+---
+- !!int 1
+- !!int -2
+- !!int 33
+
+=====
+[Items([Whole(1), Whole(-2), Whole(33)])]
+=====
+--- !!map
+? a
+: b
+--- !!seq
+- !!str c
+--- !!str
+d
+e
+
+=====
+[Fields({"a": Text("b")}), Items([Text("c")]), Text("d e")]
+=====
+---
+plain: a
+ b
+
+ c
+
+=====
+[Fields({"plain": Text("a b\nc")})]
+=====
+- - s1_i1
+  - s1_i2
+- s2
+
+=====
+[Items([Items([Text("s1_i1"), Text("s1_i2")]), Text("s2")])]
+=====
+First occurrence: &anchor Foo
+Second occurrence: *anchor
+Override anchor: &anchor Bar
+Reuse anchor: *anchor
+
+=====
+[Fields({"First occurrence": Text("Foo"), "Second occurrence": Text("Foo"), "Override anchor": Text("Bar"), "Reuse anchor": Text("Bar")})]
+=====
+---
+k:#foo
+ &a !t s
+
+=====
+[Text("k:#foo &a !t s")]
+=====
+&sequence
+- a
+
+=====
+[Items([Text("a")])]
+=====
+"1 leading
+    \ttab"
+
+=====
+[Text("1 leading \ttab")]
+=====
+"2 leading
+    \	tab"
+
+=====
+[Text("2 leading \ttab")]
+=====
+"3 leading
+    	tab"
+
+=====
+[Text("3 leading tab")]
+=====
+"4 leading
+    \t  tab"
+
+=====
+[Text("4 leading \t  tab")]
+=====
+"5 leading
+    \	  tab"
+
+=====
+[Text("5 leading \t  tab")]
+=====
+"6 leading
+    	  tab"
+
+=====
+[Text("6 leading tab")]
+=====
+escaped slash: "a\/b"
+
+=====
+[Fields({"escaped slash": Text("a/b")})]
+=====
+{
+unquoted : "separate",
+http://foo.com,
+omitted value:,
+}
+
+=====
+[Fields({"unquoted": Text("separate"), "http://foo.com": Nothing, "omitted value": Nothing})]
+=====
+plain:
+  This unquoted scalar
+  spans many lines.
+
+quoted: "So does this
+  quoted scalar.\n"
+
+=====
+[Fields({"plain": Text("This unquoted scalar spans many lines."), "quoted": Text("So does this quoted scalar.\n")})]
+=====
+'here''s to "quotes"'
+
+=====
+[Text("here's to \"quotes\"")]
+=====
+{"foo"
+: "bar"}
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+{"foo"
+: bar}
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+{foo
+: bar}
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+--- >
+ ab
+ cd
+ 
+ ef
+
+
+ gh
+
+=====
+[Text("ab cd\nef\n\ngh\n")]
+=====
+- |
+ detected
+- >
+ 
+  
+  # detected
+- |1
+  explicit
+- >
+ detected
+
+=====
+[Items([Text("detected\n"), Text("\n\n# detected\n"), Text(" explicit\n"), Text("detected\n")])]
+=====
+  [1, 2, 3]  
+  
+=====
+[Items([Whole(1), Whole(2), Whole(3)])]
+=====
+"foo: bar\": baz"
+
+=====
+[Text("foo: bar\": baz")]
+=====
+---
+plain\value\with\backslashes
+
+=====
+[Text("plain\\value\\with\\backslashes")]
+=====
+- aaa: |2
+    xxx
+  bbb: |
+    xxx
+
+=====
+[Items([Fields({"aaa": Text("xxx\n"), "bbb": Text("xxx\n")})])]
+=====
+plain: text
+  lines
+quoted: "text
+  	lines"
+block: |
+  text
+   	lines
+
+=====
+[Fields({"plain": Text("text lines"), "quoted": Text("text lines"), "block": Text("text\n \tlines\n")})]
+=====
+---
+! a
+
+=====
+[Text("a")]
+=====
+{foo: you, bar: far}
+
+=====
+[Fields({"foo": Text("you"), "bar": Text("far")})]
+=====
+sequence: !!seq
+- entry
+- !!seq
+ - nested
+mapping: !!map
+ foo: bar
+
+=====
+[Fields({"sequence": Items([Text("entry"), Items([Text("nested")])]), "mapping": Fields({"foo": Text("bar")})})]
+=====
+{x: :x}
+
+=====
+[Fields({"x": Text(":x")})]
+=====
+literal: |
+  some
+  text
+folded: >
+  some
+  text
+
+=====
+[Fields({"literal": Text("some\ntext\n"), "folded": Text("some text\n")})]
+=====
+- { one : two , three: four , }
+- {five: six,seven : eight}
+
+=====
+[Items([Fields({"one": Text("two"), "three": Text("four")}), Fields({"five": Text("six"), "seven": Text("eight")})])]
+=====
+Folding:
+  "Empty line
+   	
+  as a line feed"
+Chomping: |
+  Clipped empty lines
+ 
+
+
+=====
+[Fields({"Folding": Text("Empty line\nas a line feed"), "Chomping": Text("Clipped empty lines\n")})]
+=====
+- [ one, two, ]
+- [three ,four]
+
+=====
+[Items([Items([Text("one"), Text("two")]), Items([Text("three"), Text("four")])])]
+=====
+---
+{ "foo"
+  :bar }
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+key:    # Comment
+  value
+
+=====
+[Fields({"key": Text("value")})]
+=====
+- { "key":value }
+- { "key"::value }
+
+=====
+[Items([Fields({"key": Text("value")}), Fields({"key": Text(":value")})])]
+=====
+? explicit key # Empty value
+? |
+  block key
+: - one # Explicit compact
+  - two # block value
+
+=====
+[Fields({"explicit key": Nothing, "block key\n": Items([Text("one"), Text("two")])})]
+=====
+{ ?foo: bar,
+bar: 42
+}
+
+=====
+[Fields({"?foo": Text("bar"), "bar": Whole(42)})]
+=====
+- foo
+
+=====
+[Items([Text("foo")])]
+=====
+- foo:	 bar
+- - baz
+  -	baz
+
+=====
+[Items([Fields({"foo": Text("bar")}), Items([Text("baz"), Text("baz")])])]
+=====
+	[
+	]
+
+=====
+[Items([])]
+=====
+--- |+
+ ab
+ 
+  
+...
+
+=====
+[Text("ab\n\n \n")]
+=====
+'foo: bar\': baz'
+
+=====
+[Fields({"foo: bar\\": Text("baz'")})]
+=====
+  # Leading comment line spaces are
+   # neither content nor indentation.
+    
+Not indented:
+ By one space: |
+    By four
+      spaces
+ Flow style: [    # Leading spaces
+   By two,        # in flow style
+  Also by two,    # are neither
+  	Still by two   # content nor
+    ]             # indentation.
+
+=====
+[Fields({"Not indented": Fields({"By one space": Text("By four\n  spaces\n"), "Flow style": Items([Text("By two"), Text("Also by two"), Text("Still by two")])})})]
+=====
+# ASCII Art
+--- |
+  \//||\/||
+  // ||  ||__
+
+=====
+[Text("\\//||\\/||\n// ||  ||__\n")]
+=====
+foo: !!seq
+  - !!str a
+  - !!map
+    key: !!str value
+
+=====
+[Fields({"foo": Items([Text("a"), Fields({"key": Text("value")})])})]
+=====
+---
+a: &anchor
+b: *anchor
+
+=====
+[Fields({"a": Nothing, "b": Nothing})]
+=====
+%FOO  bar baz # Should be ignored
+              # with a warning.
+--- "foo"
+
+=====
+[Text("foo")]
+=====
+? &a a
+: &b b
+: *a
+
+=====
+[Fields({"a": Text("b"), "": Text("a")})]
+=====
+"foo\nbar:baz\tx \\$%^&*()x": 23
+'x\ny:z\tx $%^&*()x': 24
+
+=====
+[Fields({"foo\nbar:baz\tx \\\$%^&*()x": Whole(23), "x\\ny:z\\tx \$%^&*()x": Whole(24)})]
+=====
+>
+ Sammy Sosa completed another
+ fine season with great stats.
+
+   63 Home Runs
+   0.288 Batting Average
+
+ What a year!
+
+=====
+[Text("Sammy Sosa completed another fine season with great stats.\n\n  63 Home Runs\n  0.288 Batting Average\n\nWhat a year!\n")]
+=====
+---
+"
+  foo 
+ 
+    bar
+
+  baz
+"
+
+=====
+[Text(" foo\nbar\nbaz ")]
+=====
+---
+---
+
+=====
+[Nothing, Nothing]
+=====
+Document
+---
+# Empty
+...
+%YAML 1.2
+---
+matches %: 20
+
+=====
+[Text("Document"), Nothing, Fields({"matches %": Whole(20)})]
+=====
+-
+  "flow in block"
+- >
+ Block scalar
+- !!map # Block collection
+  foo : bar
+
+=====
+[Items([Text("flow in block"), Text("Block scalar\n"), Fields({"foo": Text("bar")})])]
+=====
+!!str a: b
+c: !!int 42
+e: !!str f
+g: h
+!!str 23: !!bool false
+
+=====
+[Fields({"a": Text("b"), "c": Whole(42), "e": Text("f"), "g": Text("h"), "23": Truth(false)})]
+=====
+--- |-
+ ab
+ 
+ 
+...
+
+=====
+[Text("ab")]
+=====
+" 1st non-empty
+
+ 2nd non-empty 
+	3rd non-empty "
+
+=====
+[Text(" 1st non-empty\n2nd non-empty 3rd non-empty ")]
+=====
+---
+top1: &node1
+  &k1 key1: one
+top2: &node2 # comment
+  key2: two
+top3:
+  &k3 key3: three
+top4: &node4
+  &k4 key4: four
+top5: &node5
+  key5: five
+top6: &val6
+  six
+top7:
+  &val7 seven
+
+=====
+[Fields({"top1": Fields({"key1": Text("one")}), "top2": Fields({"key2": Text("two")}), "top3": Fields({"key3": Text("three")}), "top4": Fields({"key4": Text("four")}), "top5": Fields({"key5": Text("five")}), "top6": Text("six"), "top7": Text("seven")})]
+=====
+---
+hr:
+  - Mark McGwire
+  # Following node labeled SS
+  - &SS Sammy Sosa
+rbi:
+  - *SS # Subsequent occurrence
+  - Ken Griffey
+
+=====
+[Fields({"hr": Items([Text("Mark McGwire"), Text("Sammy Sosa")]), "rbi": Items([Text("Sammy Sosa"), Text("Ken Griffey")])})]
+=====
+>
+
+ folded
+ line
+
+ next
+ line
+   * bullet
+
+   * list
+   * lines
+
+ last
+ line
+
+# Comment
+
+=====
+[Text("\nfolded line\nnext line\n  * bullet\n\n  * list\n  * lines\n\nlast line\n")]
+=====
+---
+[ word1
+# comment
+, word2]
+
+=====
+[Items([Text("word1"), Text("word2")])]
+=====
+? a
+? b
+c:
+
+=====
+[Fields({"a": Nothing, "b": Nothing, "c": Nothing})]
+=====
+---
+scalar1
+...
+key: value
+
+=====
+[Text("scalar1"), Fields({"key": Text("value")})]
+=====
+---
+nested sequences:
+- - - []
+- - - {}
+key1: []
+key2: {}
+
+=====
+[Fields({"nested sequences": Items([Items([Items([Items([])])]), Items([Items([Fields({})])])]), "key1": Items([]), "key2": Fields({})})]
+=====
+---word1
+word2
+
+=====
+[Text("---word1 word2")]
+=====
+'implicit block key' : [
+  'implicit flow key' : value,
+ ]
+
+=====
+[Fields({"implicit block key": Items([Fields({"implicit flow key": Text("value")})])})]
+=====
+---
+key ends with two colons::: value
+
+=====
+[Fields({"key ends with two colons::": Text("value")})]
+=====
+  # Comment
+   
+
+
+
+=====
+[]
+=====
+---
+- { single line, a: b}
+- { multi
+  line, a: b}
+
+=====
+[Items([Fields({"single line": Nothing, "a": Text("b")}), Fields({"multi line": Nothing, "a": Text("b")})])]
+=====
+! a
+
+=====
+[Text("a")]
+=====
+key:
+ - item1
+ - item2
+
+=====
+[Fields({"key": Items([Text("item1"), Text("item2")])})]
+=====
+[
+"double
+ quoted", 'single
+           quoted',
+plain
+ text, [ nested ],
+single: pair,
+]
+
+=====
+[Items([Text("double quoted"), Text("single quoted"), Text("plain text"), Items([Text("nested")]), Fields({"single": Text("pair")})])]
+=====
+---
+- &😁 unicode anchor
+
+=====
+[Items([Text("unicode anchor")])]
+=====
+ - key: value
+   key2: value2
+ -
+   key3: value3
+
+=====
+[Items([Fields({"key": Text("value"), "key2": Text("value2")}), Fields({"key3": Text("value3")})])]
+=====
+--- >-
+  trimmed
+  
+ 
+
+  as
+  space
+
+=====
+[Text("trimmed\n\n\nas space")]
+=====
+--- >
+  Mark McGwire's
+  year was crippled
+  by a knee injury.
+
+=====
+[Text("Mark McGwire's year was crippled by a knee injury.\n")]
+=====
+foo: |-
+ 	bar
+
+=====
+[Fields({"foo": Text("\tbar")})]
+=====
+foo: |-
+ 	bar
+=====
+[Fields({"foo": Text("\tbar")})]
+=====
+# Comment only.
+
+=====
+[]
+=====
+---
+- { "single line", a: b}
+- { "multi
+  line", a: b}
+
+=====
+[Items([Fields({"single line": Nothing, "a": Text("b")}), Fields({"multi line": Nothing, "a": Text("b")})])]
+=====
+Mapping: Document
+---
+# Empty
+...
+%YAML 1.2
+---
+matches %: 20
+
+=====
+[Fields({"Mapping": Text("Document")}), Nothing, Fields({"matches %": Whole(20)})]
+=====
+a:
+  b:
+    c: d
+  e:
+    f: g
+h: i
+
+=====
+[Fields({"a": Fields({"b": Fields({"c": Text("d")}), "e": Fields({"f": Text("g")})}), "h": Text("i")})]
+=====
+foo:
+  bar: baz
+
+=====
+[Fields({"foo": Fields({"bar": Text("baz")})})]
+=====
+---
+&a1
+!!str
+scalar1
+---
+!!str
+&a2
+scalar2
+---
+&a3
+!!str scalar3
+---
+&a4 !!map
+&a5 !!str key5: value4
+---
+a6: 1
+&anchor6 b6: 2
+---
+!!map
+&a8 !!str key8: value7
+---
+!!map
+!!str &a10 key10: value9
+---
+!!str &a11
+value11
+
+=====
+[Text("scalar1"), Text("scalar2"), Text("scalar3"), Fields({"key5": Text("value4")}), Fields({"a6": Whole(1), "b6": Whole(2)}), Fields({"key8": Text("value7")}), Fields({"key10": Text("value9")}), Text("value11")]
+=====
+--- "a
+...x
+b"
+
+=====
+[Text("a ...x b")]
+=====
+---
+- { "single line": value}
+- { "multi
+  line": value}
+
+=====
+[Items([Fields({"single line": Text("value")}), Fields({"multi line": Text("value")})])]
+=====
+single: 'text'
+double: "text"
+
+=====
+[Fields({"single": Text("text"), "double": Text("text")})]
+=====
+---
+" 1st non-empty
+
+ 2nd non-empty 
+ 3rd non-empty "
+
+=====
+[Text(" 1st non-empty\n2nd non-empty 3rd non-empty ")]
+=====
+---
+# Products purchased
+- item    : Super Hoop
+  quantity: 1
+- item    : Basketball
+  quantity: 4
+- item    : Big Shoes
+  quantity: 1
+
+=====
+[Items([Fields({"item": Text("Super Hoop"), "quantity": Whole(1)}), Fields({"item": Text("Basketball"), "quantity": Whole(4)}), Fields({"item": Text("Big Shoes"), "quantity": Whole(1)})])]
+=====
+a
+b  
+  c
+d
+
+e
+
+=====
+[Text("a b c d\ne")]
+=====
+? a
+: -	b
+  -  -	c
+     - d
+
+=====
+[Fields({"a": Items([Text("b"), Items([Text("c"), Text("d")])])})]
+=====
+strip: |-
+  text
+clip: |
+  text
+keep: |+
+  text
+
+=====
+[Fields({"strip": Text("text"), "clip": Text("text\n"), "keep": Text("text\n")})]
+=====
+a: b
+ c
+d:
+ e
+  f
+
+=====
+[Fields({"a": Text("b c"), "d": Text("e f")})]
+=====
+- single multiline
+ - sequence entry
+
+=====
+[Items([Text("single multiline - sequence entry")])]
+=====
+
+=====
+[]
+=====
+one:
+- 2
+- 3
+four: 5
+
+=====
+[Fields({"one": Items([Whole(2), Whole(3)]), "four": Whole(5)})]
+=====
+- bla"keks: foo
+- bla]keks: foo
+
+=====
+[Items([Fields({"bla\"keks": Text("foo")}), Fields({"bla]keks": Text("foo")})])]
+=====
+--- >
+ folded
+ text
+
+
+
+=====
+[Text("folded text\n")]
+=====
+%YAML 1.3 # Attempt parsing
+          # with a warning
+---
+"foo"
+
+=====
+[Text("foo")]
+=====
+key: &anchor
+ !!map
+  a: b
+
+=====
+[Fields({"key": Fields({"a": Text("b")})})]
+=====
+{
+"adjacent":value,
+"readable": value,
+"empty":
+}
+
+=====
+[Fields({"adjacent": Text("value"), "readable": Text("value"), "empty": Nothing})]
+=====
+- [ : empty key ]
+- [: another empty key]
+
+=====
+[Items([Items([Fields({"": Text("empty key")})]), Items([Fields({"": Text("another empty key")})])])]
+=====
+&flowseq [
+ a: b,
+ &c c: d,
+ { &e e: f },
+ &g { g: h }
+]
+
+=====
+[Items([Fields({"a": Text("b")}), Fields({"c": Text("d")}), Fields({"e": Text("f")}), Fields({"g": Text("h")})])]
+=====
+---
+tab: "\tstring"
+
+=====
+[Fields({"tab": Text("\tstring")})]
+=====
+[
+? foo
+ bar : baz
+]
+
+=====
+[Items([Fields({"foo bar": Text("baz")})])]
+=====
+- |2-
+  explicit indent and chomp
+- |-2
+  chomp and explicit indent
+
+=====
+[Items([Text("explicit indent and chomp"), Text("chomp and explicit indent")])]
+=====
+a: [b, c]
+
+=====
+[Fields({"a": Items([Text("b"), Text("c")])})]
+=====
+foo: bar
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+# Outside flow collection:
+- ::vector
+- ": - ()"
+- Up, up, and away!
+- -123
+- http://example.com/foo#bar
+# Inside flow collection:
+- [ ::vector,
+  ": - ()",
+  "Up, up and away!",
+  -123,
+  http://example.com/foo#bar ]
+
+=====
+[Items([Text("::vector"), Text(": - ()"), Text("Up, up, and away!"), Whole(-123), Text("http://example.com/foo#bar"), Items([Text("::vector"), Text(": - ()"), Text("Up, up and away!"), Whole(-123), Text("http://example.com/foo#bar")])])]
+=====
+a: b	
+seq:	
+ - a	
+c: d	#X
+
+=====
+[Fields({"a": Text("b"), "seq": Items([Text("a")]), "c": Text("d")})]
+=====
+"1 trailing\t
+    tab"
+
+=====
+[Text("1 trailing\t tab")]
+=====
+"2 trailing\t  
+    tab"
+
+=====
+[Text("2 trailing\t tab")]
+=====
+"3 trailing\	
+    tab"
+
+=====
+[Text("3 trailing\t tab")]
+=====
+"4 trailing\	  
+    tab"
+
+=====
+[Text("4 trailing\t tab")]
+=====
+"5 trailing	
+    tab"
+
+=====
+[Text("5 trailing tab")]
+=====
+"6 trailing	  
+    tab"
+
+=====
+[Text("6 trailing tab")]
+=====
+{
+? explicit: entry,
+implicit: entry,
+?
+}
+
+=====
+[Fields({"explicit": Text("entry"), "implicit": Text("entry"), "": Nothing})]
+=====
+[foo, bar, 42]
+
+=====
+[Items([Text("foo"), Text("bar"), Whole(42)])]
+=====
+--- >
+line1
+# no comment
+line3
+
+=====
+[Text("line1 # no comment line3\n")]
+=====
+foo:
+ 	bar
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+foo: "bar
+  	baz"
+
+=====
+[Fields({"foo": Text("bar baz")})]
+=====
+ 	
+foo: 1
+
+=====
+[Fields({"foo": Whole(1)})]
+=====
+foo: 1
+	
+bar: 2
+
+=====
+[Fields({"foo": Whole(1), "bar": Whole(2)})]
+=====
+foo: 1
+ 	
+bar: 2
+
+=====
+[Fields({"foo": Whole(1), "bar": Whole(2)})]
+=====
+%YAML 1.2
+	
+---
+
+=====
+[Nothing]
+=====
+foo: "bar
+ 	 	 baz 	 	 "
+
+=====
+[Fields({"foo": Text("bar baz \t \t ")})]
+=====
+|
+ 
+  
+  literal
+   
+  
+  text
+
+ # Comment
+
+=====
+[Text("\n\nliteral\n \n\ntext\n")]
+=====
+&a a: &b b
+*b : *a
+
+=====
+[Fields({"a": Text("b"), "b": Text("a")})]
+=====
+!!map {
+  k: !!seq
+  [ a, !!str b]
+}
+
+=====
+[Fields({"k": Items([Text("a"), Text("b")])})]
+=====
+---
+a
+b  
+  c
+d
+
+e
+
+=====
+[Text("a b c d\ne")]
+=====
+---
+---word1
+word2
+
+=====
+[Text("---word1 word2")]
+=====
+ - &a !!str a
+ - !!int 2
+ - !!int &c 4
+ - &d d
+
+=====
+[Items([Text("a"), Whole(2), Whole(4), Text("d")])]
+=====
+---
+{ a: [b, c, { d: [e, f] } ] }
+
+=====
+[Fields({"a": Items([Text("b"), Text("c"), Fields({"d": Items([Text("e"), Text("f")])})])})]
+=====
+---
+a: >2
+   more indented
+  regular
+b: >2
+
+
+   more indented
+  regular
+
+=====
+[Fields({"a": Text(" more indented\nregular\n"), "b": Text("\n\n more indented\nregular\n")})]
+=====
+ # Strip
+  # Comments:
+strip: |-
+  # text
+  
+ # Clip
+  # comments:
+
+clip: |
+  # text
+ 
+ # Keep
+  # comments:
+
+keep: |+
+  # text
+
+ # Trail
+  # comments.
+
+=====
+[Fields({"strip": Text("# text"), "clip": Text("# text\n"), "keep": Text("# text\n\n")})]
+=====
+safe: a!"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~
+     !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~
+safe question mark: ?foo
+safe colon: :foo
+safe dash: -foo
+
+=====
+[Fields({"safe": Text("a!\"#\$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ !\"#\$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~"), "safe question mark": Text("?foo"), "safe colon": Text(":foo"), "safe dash": Text("-foo")})]
+=====
+- !!str
+-
+  !!null : a
+  b: !!str
+- !!str : !!null
+
+=====
+[Items([Text(""), Fields({"": Text("a"), "b": Text("")}), Fields({"": Nothing})])]
+=====
+--- >
+line1
+line2
+line3
+
+=====
+[Text("line1 line2 line3\n")]
+=====
+- Mark McGwire
+- Sammy Sosa
+- Ken Griffey
+
+=====
+[Items([Text("Mark McGwire"), Text("Sammy Sosa"), Text("Ken Griffey")])]
+=====
+{
+  ? foo :,
+  : bar,
+}
+
+=====
+[Fields({"foo": Nothing, "": Text("bar")})]
+=====
+--- &sequence
+- a
+
+=====
+[Items([Text("a")])]
+=====
+[a, [b, c]]
+
+=====
+[Items([Text("a"), Items([Text("b"), Text("c")])])]
+=====
+unicode: "Sosa did fine.\u263A"
+control: "\b1998\t1999\t2000\n"
+hex esc: "\x0d\x0a is \r\n"
+
+single: '"Howdy!" he cried.'
+quoted: ' # Not a ''comment''.'
+tie-fighter: '|\-*-/|'
+
+=====
+[Fields({"unicode": Text("Sosa did fine.☺"), "control": Text("1998\t1999\t2000\n"), "hex esc": Text("\n is \n"), "single": Text("\"Howdy!\" he cried."), "quoted": Text(" # Not a 'comment'."), "tie-fighter": Text("|\\-*-/|")})]
+=====
+>
+ folded
+ text
+
+
+
+=====
+[Text("folded text\n")]
+=====
+? a
+: 1.3
+fifteen: d
+
+=====
+[Fields({"a": Real("1.3"), "fifteen": Text("d")})]
+=====
+foo: 1
+
+bar: 2
+    
+text: |
+  a
+    
+  b
+
+  c
+ 
+  d
+
+=====
+[Fields({"foo": Whole(1), "bar": Whole(2), "text": Text("a\n  \nb\n\nc\n\nd\n")})]
+=====
+---
+wanted: love ♥ and peace ☮
+
+=====
+[Fields({"wanted": Text("love ♥ and peace ☮")})]
+=====
+[:x]
+
+=====
+[Items([Text(":x")])]
+=====
+[?x]
+
+=====
+[Items([Text("?x")])]
+=====
+name: Mark McGwire
+accomplishment: >
+  Mark set a major league
+  home run record in 1998.
+stats: |
+  65 Home Runs
+  0.278 Batting Average
+
+=====
+[Fields({"name": Text("Mark McGwire"), "accomplishment": Text("Mark set a major league home run record in 1998.\n"), "stats": Text("65 Home Runs\n0.278 Batting Average\n")})]
+=====
+!!str &a1 "foo":
+  !!str bar
+&a2 baz : *a1
+
+=====
+[Fields({"foo": Text("bar"), "baz": Text("foo")})]
+=====
+1st non-empty
+
+ 2nd non-empty 
+	3rd non-empty
+
+=====
+[Text("1st non-empty\n2nd non-empty 3rd non-empty")]
+=====
+...
+
+=====
+[]
+=====
+# Tabs and spaces
+quoted: "Quoted 	"
+block:	|
+  void main() {
+  	printf("Hello, world!\n");
+  }
+
+=====
+[Fields({"quoted": Text("Quoted \t"), "block": Text("void main() {\n\tprintf(\"Hello, world!\\n\");\n}\n")})]
+=====
+foo: blue
+bar: arrr
+baz: jazz
+
+=====
+[Fields({"foo": Text("blue"), "bar": Text("arrr"), "baz": Text("jazz")})]
+=====
+one: 2
+
+
+three: 4
+
+=====
+[Fields({"one": Whole(2), "three": Whole(4)})]
+=====
+---
+hr: # 1998 hr ranking
+  - Mark McGwire
+  - Sammy Sosa
+rbi:
+  # 1998 rbi ranking
+  - Sammy Sosa
+  - Ken Griffey
+
+=====
+[Fields({"hr": Items([Text("Mark McGwire"), Text("Sammy Sosa")]), "rbi": Items([Text("Sammy Sosa"), Text("Ken Griffey")])})]
+=====
+- |+
+
+
+
+=====
+[Items([Text("\n\n")])]
+=====
+- |+
+   
+
+=====
+[Items([Text("\n")])]
+=====
+- |+
+   
+=====
+[Items([Text("\n")])]
+=====
+# Ranking of 1998 home runs
+---
+- Mark McGwire
+- Sammy Sosa
+- Ken Griffey
+
+# Team ranking
+---
+- Chicago Cubs
+- St Louis Cardinals
+
+=====
+[Items([Text("Mark McGwire"), Text("Sammy Sosa"), Text("Ken Griffey")]), Items([Text("Chicago Cubs"), Text("St Louis Cardinals")])]
+=====
+block sequence:
+  - one
+  - two : three
+
+=====
+[Fields({"block sequence": Items([Text("one"), Fields({"two": Text("three")})])})]
+=====
+- a?string
+- another ? string
+- key: value?
+- [a?string]
+- [another ? string]
+- {key: value? }
+- {key: value?}
+- {key?: value }
+
+=====
+[Items([Text("a?string"), Text("another ? string"), Fields({"key": Text("value?")}), Items([Text("a?string")]), Items([Text("another ? string")]), Fields({"key": Text("value?")}), Fields({"key": Text("value?")}), Fields({"key?": Text("value")})])]
+=====
+First occurrence: &anchor Value
+Second occurrence: *anchor
+
+=====
+[Fields({"First occurrence": Text("Value"), "Second occurrence": Text("Value")})]
+=====
+? a
+  true
+: null
+  d
+? e
+  42
+
+=====
+[Fields({"a true": Text("null d"), "e 42": Nothing})]
+=====
+---
+{ "foo" # comment
+  :bar }
+
+=====
+[Fields({"foo": Text("bar")})]
+=====
+- foo
+- bar
+- 42
+
+=====
+[Items([Text("foo"), Text("bar"), Whole(42)])]
+=====
+>-
+  trimmed
+  
+ 
+
+  as
+  space
+
+=====
+[Text("trimmed\n\n\nas space")]
+=====
+---	scalar
+
+=====
+[Text("scalar")]
+=====
+strip: >-
+
+clip: >
+
+keep: |+
+
+
+=====
+[Fields({"strip": Text(""), "clip": Text(""), "keep": Text("\n")})]
+=====
+"1 inline\ttab"
+
+=====
+[Text("1 inline\ttab")]
+=====
+"2 inline\	tab"
+
+=====
+[Text("2 inline\ttab")]
+=====
+"3 inline	tab"
+
+=====
+[Text("3 inline\ttab")]
+=====
+foo:
+  bar: 1
+baz: 2
+
+=====
+[Fields({"foo": Fields({"bar": Whole(1)}), "baz": Whole(2)})]
+=====
+--- "quoted
+string"
+--- &node foo
+
+=====
+[Text("quoted string"), Text("foo")]
+=====
+foo: |
+  x
+   
+
+=====
+[Fields({"foo": Text("x\n \n")})]
+=====
+foo: |
+  x
+   
+=====
+[Fields({"foo": Text("x\n \n")})]
+=====
+--- foo  # comment
+--- foo  # comment
+
+=====
+[Text("foo"), Text("foo")]
+=====
+? !!str a
+: !!int 47
+? c
+: !!str d
+
+=====
+[Fields({"a": Whole(47), "c": Text("d")})]
+=====
+implicit block key : [
+  implicit flow key : value,
+ ]
+
+=====
+[Fields({"implicit block key": Items([Fields({"implicit flow key": Text("value")})])})]
+=====
+- !!str "a"
+- 'b'
+- &anchor "c"
+- *anchor
+- !!str
+
+=====
+[Items([Text("a"), Text("b"), Text("c"), Text("c"), Text("")])]
+=====
+- [a, b , c ]
+- { "a"  : b
+   , c : 'd' ,
+   e   : "f"
+  }
+- [      ]
+
+=====
+[Items([Items([Text("a"), Text("b"), Text("c")]), Fields({"a": Text("b"), "c": Text("d"), "e": Text("f")}), Items([])])]
+=====
+"implicit block key" : [
+  "implicit flow key" : value,
+ ]
+
+=====
+[Fields({"implicit block key": Items([Fields({"implicit flow key": Text("value")})])})]
+=====
+a: |
+ ab
+ 
+ cd
+ ef
+ 
+
+...
+
+=====
+[Fields({"a": Text("ab\n\ncd\nef\n")})]
+=====
+- |
+ x
+-
+ foo: bar
+-
+ - 42
+
+=====
+[Items([Text("x\n"), Fields({"foo": Text("bar")}), Items([Whole(42)])])]
+=====
+Bare
+document
+...
+# No document
+...
+|
+%!PS-Adobe-2.0 # Not the first line
+
+=====
+[Text("Bare document"), Text("%!PS-Adobe-2.0 # Not the first line\n")]
+=====
+---
+{
+ a: [
+  b, c, {
+   d: [e, f]
+  }
+ ]
+}
+
+=====
+[Fields({"a": Items([Text("b"), Text("c"), Fields({"d": Items([Text("e"), Text("f")])})])})]
+=====
+|
+ literal
+ 	text
+
+
+
+=====
+[Text("literal\n\ttext\n")]
+=====
+>
+  foo 
+ 
+  	 bar
+
+  baz
+
+=====
+[Text("foo \n\n\t bar\n\nbaz\n")]
+=====
+%YAML  1.1
+---
+
+=====
+[Nothing]
+=====
+%YAML 	 1.1
+---
+
+=====
+[Nothing]
+=====
+%YAML 1.1  # comment
+---
+
+=====
+[Nothing]
+=====
+%YAM 1.1
+---
+
+=====
+[Nothing]
+=====
+%YAMLL 1.1
+---
+
+=====
+[Nothing]
+=====
+- {a: b}
+
+=====
+[Items([Fields({"a": Text("b")})])]
+=====
+|-
+ ab
+ 
+ 
+...
+
+=====
+[Text("ab")]
+=====
+- plain
+- "double quoted"
+- 'single quoted'
+- >
+  block
+- plain again
+
+=====
+[Items([Text("plain"), Text("double quoted"), Text("single quoted"), Text("block\n"), Text("plain again")])]
+=====
+---
+a: '
+  '
+b: '  
+  '
+c: "
+  "
+d: "  
+  "
+e: '
+
+  '
+f: "
+
+  "
+g: '
+
+
+  '
+h: "
+
+
+  "
+
+=====
+[Fields({"a": Text(" "), "b": Text(" "), "c": Text(" "), "d": Text(" "), "e": Text("\n"), "f": Text("\n"), "g": Text("\n\n"), "h": Text("\n\n")})]
+=====
+key:
+  value
+  with
+  	
+  tabs
+
+=====
+[Fields({"key": Text("value with\ntabs")})]
+=====
+:
+
+
+
+=====
+[Fields({"": Nothing})]
+=====
+---
+- { single line: value}
+- { multi
+  line: value}
+
+=====
+[Items([Fields({"single line": Text("value")}), Fields({"multi line": Text("value")})])]
+=====
+---
+key: value
+: empty key
+---
+{
+ key: value, : empty key
+}
+---
+# empty key and value
+:
+---
+# empty key and value
+{ : }
+
+=====
+[Fields({"key": Text("value"), "": Text("empty key")}), Fields({"key": Text("value"), "": Text("empty key")}), Fields({"": Nothing}), Fields({"": Nothing})]
+=====
+"folded 
+to a space,	
+ 
+to a line feed, or 	\
+ \ 	non-content"
+
+=====
+[Text("folded to a space,\nto a line feed, or \t \tnon-content")]
+=====
+- | # Empty header↓
+ literal
+- >1 # Indentation indicator↓
+  folded
+- |+ # Chomping indicator↓
+ keep
+
+- >1- # Both indicators↓
+  strip
+
+=====
+[Items([Text("literal\n"), Text(" folded\n"), Text("keep\n\n"), Text(" strip")])]
+=====
+key:    # Comment
+        # lines
+  value
+
+
+
+=====
+[Fields({"key": Text("value")})]
+=====
+american:
+  - Boston Red Sox
+  - Detroit Tigers
+  - New York Yankees
+national:
+  - New York Mets
+  - Chicago Cubs
+  - Atlanta Braves
+
+=====
+[Fields({"american": Items([Text("Boston Red Sox"), Text("Detroit Tigers"), Text("New York Yankees")]), "national": Items([Text("New York Mets"), Text("Chicago Cubs"), Text("Atlanta Braves")])})]
+=====
+' 1st non-empty
+
+ 2nd non-empty 
+	3rd non-empty '
+
+=====
+[Text(" 1st non-empty\n2nd non-empty 3rd non-empty ")]
+=====
+---
+a: b
+---
+
+=====
+[Fields({"a": Text("b")}), Nothing]
+=====
+- &a
+- a
+-
+  &a : a
+  b: &b
+-
+  &c : &a
+-
+  ? &d
+-
+  ? &e
+  : &a
+
+=====
+[Items([Nothing, Text("a"), Fields({"": Text("a"), "b": Nothing}), Fields({"": Nothing}), Fields({"": Nothing}), Fields({"": Nothing})])]
+=====
+	{}
+
+=====
+[Fields({})]
+=====
+- [ a, b ]
+- { a: b }
+- "a"
+- 'b'
+- c
+
+=====
+[Items([Items([Text("a"), Text("b")]), Fields({"a": Text("b")}), Text("a"), Text("b"), Text("c")])]
+=====
+---
+"folded 
+to a space,
+ 
+to a line feed, or 	\
+ \ 	non-content"
+
+=====
+[Text("folded to a space,\nto a line feed, or \t \tnon-content")]
+=====
+[
+foo: bar
+]
+
+=====
+[Items([Fields({"foo": Text("bar")})])]
+=====
+# comment
+...
+
+=====
+[]
+=====
+- |
+ detected
+- >
+ 
+  
+  # detected
+- |1
+  explicit
+- >
+ 	
+ detected
+
+=====
+[Items([Text("detected\n"), Text("\n\n# detected\n"), Text(" explicit\n"), Text("\t\ndetected\n")])]
+=====
+---
+{ top1: [item1, {key2: value2}, item3], top2: value2 }
+
+=====
+[Fields({"top1": Items([Text("item1"), Fields({"key2": Text("value2")}), Text("item3")]), "top2": Text("value2")})]
+=====
+foo:
+- 42
+bar:
+  - 44
+
+=====
+[Fields({"foo": Items([Whole(42)]), "bar": Items([Whole(44)])})]
+=====
+a: 4.2
+? d
+: 23
+
+=====
+[Fields({"a": Real("4.2"), "d": Whole(23)})]
+=====
+%YAML 1.2
+---
+Document
+... # Suffix
+
+=====
+[Text("Document")]
+=====
+---
+Time: 2001-11-23 15:01:42 -5
+User: ed
+Warning:
+  This is an error message
+  for the log file
+---
+Time: 2001-11-23 15:02:31 -5
+User: ed
+Warning:
+  A slightly different error
+  message.
+---
+Date: 2001-11-23 15:03:17 -5
+User: ed
+Fatal:
+  Unknown variable "bar"
+Stack:
+  - file: TopClass.py
+    line: 23
+    code: |
+      x = MoreObject("345\n")
+  - file: MoreClass.py
+    line: 58
+    code: |-
+      foo = bar
+
+=====
+[Fields({"Time": Text("2001-11-23 15:01:42 -5"), "User": Text("ed"), "Warning": Text("This is an error message for the log file")}), Fields({"Time": Text("2001-11-23 15:02:31 -5"), "User": Text("ed"), "Warning": Text("A slightly different error message.")}), Fields({"Date": Text("2001-11-23 15:03:17 -5"), "User": Text("ed"), "Fatal": Text("Unknown variable \"bar\""), "Stack": Items([Fields({"file": Text("TopClass.py"), "line": Whole(23), "code": Text("x = MoreObject(\"345\\n\")\n")}), Fields({"file": Text("MoreClass.py"), "line": Whole(58), "code": Text("foo = bar")})])})]
+=====
+plain key: in-line value
+: # Both empty
+"quoted key":
+- entry
+
+=====
+[Fields({"plain key": Text("in-line value"), "": Nothing, "quoted key": Items([Text("entry")])})]
+=====
+# Assuming conventional resolution:
+- "12"
+- 12
+- ! 12
+
+=====
+[Items([Text("12"), Whole(12), Text("12")])]
+=====
+aaa: bbb
+...
+
+=====
+[Fields({"aaa": Text("bbb")})]
+=====
+---
+- :,
+
+=====
+[Items([Text(":,")])]
+=====
+sequence:
+- one
+- two
+mapping:
+  ? sky
+  : blue
+  sea : green
+
+=====
+[Fields({"sequence": Items([Text("one"), Text("two")]), "mapping": Fields({"sky": Text("blue"), "sea": Text("green")})})]
+=====
+---
+seq:
+ &anchor
+- a
+- b
+
+=====
+[Fields({"seq": Items([Text("a"), Text("b")])})]
+=====
+-
+=====
+[Items([Nothing])]
+=====
+:
+=====
+[Fields({"": Nothing})]
+=====
+---
+'here''s to "quotes"'
+
+=====
+[Text("here's to \"quotes\"")]
+=====
+hr:  65    # Home runs
+avg: 0.278 # Batting average
+rbi: 147   # Runs Batted In
+
+=====
+[Fields({"hr": Whole(65), "avg": Real("0.278"), "rbi": Whole(147)})]
+=====
+--- |
+ 
+  
+  literal
+   
+  
+  text
+
+ # Comment
+
+=====
+[Text("\n\nliteral\n \n\ntext\n")]
+=====
+---
+' 1st non-empty
+
+ 2nd non-empty 
+ 3rd non-empty '
+
+=====
+[Text(" 1st non-empty\n2nd non-empty 3rd non-empty ")]
+=====
+--- |
+ literal
+ 	text
+
+
+
+=====
+[Text("literal\n\ttext\n")]
+=====
+block mapping:
+ key: value
+
+=====
+[Fields({"block mapping": Fields({"key": Text("value")})})]
+=====
+"
+  foo 
+ 
+  	 bar
+
+  baz
+"
+
+=====
+[Text(" foo\nbar\nbaz ")]
+=====
+>
+ ab
+ cd
+ 
+ ef
+
+
+ gh
+
+=====
+[Text("ab cd\nef\n\ngh\n")]
+=====
+%TAG !yaml! tag:yaml.org,2002:
+---
+!yaml!str "foo"
+
+=====
+[Text("foo")]
+=====
+---
+top1: &node1
+  &k1 key1: one
+top2: &node2 # comment
+  key2: two
+top3:
+  &k3 key3: three
+top4:
+  &node4
+  &k4 key4: four
+top5:
+  &node5
+  key5: five
+top6: &val6
+  six
+top7:
+  &val7 seven
+
+=====
+[Fields({"top1": Fields({"key1": Text("one")}), "top2": Fields({"key2": Text("two")}), "top3": Fields({"key3": Text("three")}), "top4": Fields({"key4": Text("four")}), "top5": Fields({"key5": Text("five")}), "top6": Text("six"), "top7": Text("seven")})]
+=====
+---
+time: 20:03:20
+player: Sammy Sosa
+action: strike (miss)
+...
+---
+time: 20:03:47
+player: Sammy Sosa
+action: grand slam
+...
+
+=====
+[Fields({"time": Text("20:03:20"), "player": Text("Sammy Sosa"), "action": Text("strike (miss)")}), Fields({"time": Text("20:03:47"), "player": Text("Sammy Sosa"), "action": Text("grand slam")})]
+=====
+- { url: http://example.org }
+
+=====
+[Items([Fields({"url": Text("http://example.org")})])]
+=====
+sequence: [ one, two, ]
+mapping: { sky: blue, sea: green }
+
+=====
+[Fields({"sequence": Items([Text("one"), Text("two")]), "mapping": Fields({"sky": Text("blue"), "sea": Text("green")})})]
+=====
+- :
+
+=====
+[Items([Fields({"": Nothing})])]
+=====
+::
+
+=====
+[Fields({":": Nothing})]
+=====
+!
+
+=====
+[Text("")]
+=====
+---
+{ matches
+% : 20 }
+...
+---
+# Empty
+...
+
+=====
+[Fields({"matches %": Whole(20)}), Nothing]
+=====
+x:
+ - x
+  	x
+
+=====
+[Fields({"x": Items([Text("x x")])})]
+=====
+- &a a
+- &b b
+- *a
+- *b
+
+=====
+[Items([Text("a"), Text("b"), Text("a"), Text("b")])]
+=====
+k: {
+ k
+ :
+ v
+ }
+
+=====
+[Fields({"k": Fields({"k": Text("v")})})]
+=====
+- # Empty
+- |
+ block node
+- - one # Compact
+  - two # sequence
+- one: two # Compact mapping
+
+=====
+[Items([Nothing, Text("block node\n"), Items([Text("one"), Text("two")]), Fields({"one": Text("two")})])]
+=====
+%YAML 1.2
+--- |
+%!PS-Adobe-2.0
+...
+%YAML 1.2
+---
+# Empty
+...
+
+=====
+[Text("%!PS-Adobe-2.0\n"), Nothing]
+=====
+a: &:@*!$"<foo>: scalar a
+b: *:@*!$"<foo>:
+
+=====
+[Fields({"a": Text("scalar a"), "b": Text("scalar a")})]
+=====
+{
+  foo : !!str,
+  !!str : bar,
+}
+
+=====
+[Fields({"foo": Text(""), "": Text("bar")})]
+=====
+---
+? key
+# comment
+: value
+
+=====
+[Fields({"key": Text("value")})]
+=====
+---
+scalar
+%YAML 1.2
+
+=====
+[Text("scalar %YAML 1.2")]
+=====
+Folding:
+  "Empty line
+
+  as a line feed"
+Chomping: |
+  Clipped empty lines
+ 
+
+
+=====
+[Fields({"Folding": Text("Empty line\nas a line feed"), "Chomping": Text("Clipped empty lines\n")})]
+=====
+---
+key: &an:chor value
+
+=====
+[Fields({"key": Text("value")})]
+=====
+foo: |
+ 	
+bar: 1
+
+=====
+[Fields({"foo": Text("\t\n"), "bar": Whole(1)})]
+=====
+- [
+	
+ foo
+ ]
+
+=====
+[Items([Items([Text("foo")])])]
+=====
+-	-1
+
+=====
+[Items([Whole(-1)])]
+=====
+- [name        , hr, avg  ]
+- [Mark McGwire, 65, 0.278]
+- [Sammy Sosa  , 63, 0.288]
+
+=====
+[Items([Items([Text("name"), Text("hr"), Text("avg")]), Items([Text("Mark McGwire"), Whole(65), Real("0.278")]), Items([Text("Sammy Sosa"), Whole(63), Real("0.288")])])]
+=====
+Mark McGwire: {hr: 65, avg: 0.278}
+Sammy Sosa: {
+    hr: 63,
+    avg: 0.288
+  }
+
+=====
+[Fields({"Mark McGwire": Fields({"hr": Whole(65), "avg": Real("0.278")}), "Sammy Sosa": Fields({"hr": Whole(63), "avg": Real("0.288")})})]
+=====
+&a a: b
+c: &d d
+
+=====
+[Fields({"a": Text("b"), "c": Text("d")})]
+=====
+{ key: [[[
+  value
+ ]]]
+}
+
+=====
+[Fields({"key": Items([Items([Items([Text("value")])])])})]
+=====
+---
+a: 1
+? b
+&anchor c: 3
+
+=====
+[Fields({"a": Whole(1), "b": Nothing, "c": Whole(3)})]
