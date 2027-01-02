@@ -60,7 +60,7 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   `ui.agua` is the module `ui`: views, layout, touch, and the drawing that every GPU has to match. `gpu.agua` is the part of it
   that draws with a GPU and opens windows, through Metal and AppKit in `macos.agua`; `tests/gpu.agua` compares the two drawings on a Mac.
   `with_window` in `compiler/main.agua` adds the `main` of a program with a window.
-  [`DESIGN.md`](DESIGN.md) says how its pages and those of `registry/` look.
+  [`DESIGN.md`](DESIGN.md) says how its pages and those of `registry/` look. `tools/assets.sh` makes the pages of the guide from `docs/language.md`.
 - `./build.sh` builds `build/agua` and checks that it reproduces itself. `build/agua run tests/run.agua build/agua` runs
   every check. Run both after changing the compiler or runtime.
 - The sources must compile with the checked-in `bootstrap/agua.c`. Add a language feature, run `./build.sh --seed`, and

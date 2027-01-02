@@ -1,214 +1,273 @@
 /* Agua's design system, which DESIGN.md describes. The registry of gotas uses it too. */
 :root {
   color-scheme: light;
-  --deck: #fff; --ink: #0d1f63; --soft: #475890; --cobalt: #1437b8; --night: #0a228a;
-  --aqua: #8fdbe2; --shallow: #e3f5f6; --joint: #c5e6e9; --red: #c2300f; --yellow: #ffc61a;
-  --side: clamp(20px, 5vw, 72px); --gap: clamp(88px, 12vw, 152px);
+  --sky: #ffce28; --sun: #ff5a1f; --foam: #fff1cf; --paper: #fffaec; --ink: #041e5c; --soft: #3d5284; --line: #e6d6a8;
+  --aqua: #28d6cc; --blue: #0054a0; --deep: #041e5c; --abyss: #020a2c; --red: #b3260a;
+  --side: clamp(18px, 5vw, 72px); --gap: clamp(72px, 10vw, 128px); --round: clamp(18px, 2.4vw, 32px);
   --mono: "Sometype Mono", ui-monospace, Menlo, Consolas, monospace;
+  --top: 64px; --sea: calc(100svh - var(--top));
+  --fat: Shrikhand, "Cooper Black", Georgia, serif;
 }
 * { box-sizing: border-box; margin: 0 }
 [hidden] { display: none !important }
-html { background: var(--deck); color: var(--ink); font: 450 18px/1.55 "National Park", system-ui, sans-serif; -webkit-text-size-adjust: 100%; accent-color: var(--cobalt); scrollbar-color: var(--cobalt) var(--shallow) }
+html { background: var(--paper); color: var(--ink); font: 450 18px/1.55 Archivo, system-ui, sans-serif; -webkit-text-size-adjust: 100%; accent-color: var(--sun); scroll-padding-top: 84px }
 body { overflow-x: clip; min-height: 100svh; display: flex; flex-direction: column }
-::selection { background: var(--yellow); color: var(--ink) }
-a { color: var(--cobalt); text-underline-offset: .18em; text-decoration-thickness: 1.5px }
+::selection { background: var(--sky); color: var(--ink) }
+a { color: var(--blue); text-underline-offset: .18em; text-decoration-thickness: 1.5px }
 a:hover { text-decoration-thickness: 3px }
-:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; box-shadow: 0 0 0 2px var(--ink); border-radius: 4px }
-h1, h2, h3 { font-weight: 700; letter-spacing: -.02em; line-height: 1.06; text-wrap: balance; overflow-wrap: anywhere }
-h1 { font-size: clamp(38px, 4.9vw, 68px) }
-h2 { font-size: clamp(28px, 3.3vw, 44px) }
-h3 { font-size: 22px; letter-spacing: -.01em; line-height: 1.2 }
-p { max-width: 62ch; text-wrap: pretty }
+:focus-visible { outline: 3px solid var(--sky); outline-offset: 2px; box-shadow: 0 0 0 2px var(--ink); border-radius: 6px }
+h1, h2, h3 { line-height: 1.08; text-wrap: balance; overflow-wrap: anywhere }
+h1, h2 { font-family: var(--fat); font-weight: 400 }
+h1 { font-size: clamp(42px, 6.2vw, 92px) }
+h2 { font-size: clamp(29px, 3.6vw, 50px) }
+h3 { font-size: 22px; font-weight: 750; line-height: 1.2 }
+p { max-width: 64ch; text-wrap: pretty }
 code, pre, samp, kbd { font-family: var(--mono) }
-code, samp { font-size: .92em; font-weight: 500 }
+code, samp { font-size: .94em; font-weight: 500 }
 pre { font-size: clamp(13.5px, 1.05vw, 15px); line-height: 1.6; overflow-x: auto }
 pre code { font-size: 1em; font-weight: inherit }
-pre b { font-weight: 700; color: var(--cobalt) }
-.language-agua .keyword { color: var(--cobalt); font-weight: 700 }
-.language-agua .type { color: #67349a }
-.language-agua .call { color: var(--night); font-weight: 700 }
-.language-agua .string { color: #006352 }
-.language-agua .number { color: #994015 }
-.language-agua .comment { color: var(--soft) }
 .soft { color: var(--soft) }
 .whole { white-space: nowrap }
+.deck { width: 100%; padding-inline: var(--side); max-width: calc(1180px + 2 * var(--side)); margin-inline: auto }
+main { flex: 1; width: 100% }
+
+/* Code lies in the dark, where its colors glow. */
+.panel { background: var(--deep); color: var(--foam); border-radius: 14px; padding: 20px 22px }
+.panel b, .language-agua .keyword { color: var(--sky); font-weight: 700 }
+.language-agua .type { color: #74e8df }
+.language-agua .call { color: #fff; font-weight: 700 }
+.language-agua .string, .language-agua .number { color: #ffae88 }
+.language-agua .comment { color: #a9bce6 }
+:not(pre) > .language-agua * { color: inherit }
+.term { background: var(--abyss); color: var(--foam); border-radius: 14px; padding: 18px 20px; white-space: pre-wrap; overflow-wrap: anywhere }
+.term i { font-style: normal; color: #a9bce6 }
+.term b { color: var(--aqua) }
+.term .bad { color: #ff8a5c }
+.term span { display: block }
+
+button, .button { display: inline-block; font: inherit; font-weight: 700; line-height: 1.2; color: var(--ink); background: var(--sky); border: 0; border-radius: 99px; padding: 13px 24px; cursor: pointer; text-decoration: none }
+button:hover, .button:hover { background: var(--ink); color: var(--sky) }
+button:disabled { opacity: .55; cursor: default }
 
 /* Rows of things with a name. */
 .rows { width: 100%; border-collapse: collapse; margin-top: 28px }
-.rows th, .rows td { text-align: left; vertical-align: baseline; padding: 14px 24px 14px 0; border-top: 1.5px solid var(--joint) }
-.rows th { font-size: 22px; font-weight: 650; width: 30% }
+.rows th, .rows td { text-align: left; vertical-align: baseline; padding: 14px 24px 14px 0; border-top: 1.5px solid var(--line) }
+.rows th { font-size: 21px; font-weight: 700; width: 30% }
 .rows td:last-child { padding-right: 0; text-align: right }
 
-/* The edge of the pool: the way around. */
-.top { display: flex; align-items: center; gap: 8px 28px; min-height: 68px; padding: 10px max(var(--side), calc((100vw - 1180px) / 2)); font-weight: 600 }
-.top nav { display: flex; flex-wrap: wrap; gap: 4px 26px; align-items: center }
-.top nav:last-child { margin-left: auto }
-.top a { text-decoration: none; padding: 6px 0 }
+/* The sky over the sea: the way around, which stays in reach. */
+/* It is not quite opaque, and neither is code over the sea, because Chrome without a graphics card cuts their shape out of the
+   sea in the wrong place. */
+.top { position: sticky; top: 0; z-index: 5; background: var(--sky); color: var(--ink); opacity: .999 }
+.top .deck { display: flex; align-items: center; justify-content: space-between; gap: 20px; height: var(--top) }
+.top a { color: inherit; text-decoration: none }
+.brand { font: 400 34px/1 var(--fat); padding: 4px 0 8px }
+.top nav { display: flex; gap: clamp(14px, 2.6vw, 34px); font-weight: 650 }
+.top nav a { padding: 8px 0 }
 .top a:hover, .top a[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: .35em }
-.brand svg { display: block; width: 86px; height: 28px; fill: var(--cobalt) }
 
-/* Dry tiles behind a part of a page, always whole ones. What people read there lies on a slab of the deck. */
-.tiled { background: var(--aqua) url(/tiles.svg) 50% 0 / 720px 60px repeat round; padding-block: 60px }
-.tiled { position: relative; isolation: isolate }
-.wet { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none }
-.slab { background: var(--deck); border-radius: 6px; padding: clamp(20px, 3vw, 40px) }
+/* The sea. A script draws it over the color that the style sheet gives to the water. */
+.sea { display: block; pointer-events: none }
+.title .sea { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1 }
+.title { position: relative; isolation: isolate; overflow: hidden; display: grid; align-content: end; min-height: clamp(300px, 34vw, 430px); padding-block: 40px; color: var(--foam); background: linear-gradient(#0a7fb4, #0054a0 40%, #041e5c) }
+.title h1, .title p { max-width: min(100%, 13em) }
+.title p { margin-top: 14px; font-weight: 600 }
+.title a { color: inherit }
 
-main { flex: 1; width: 100% }
-.deck { padding-inline: var(--side); max-width: calc(1180px + 2 * var(--side)); margin-inline: auto }
-.panel { background: var(--shallow); border-radius: 6px; padding: 20px 22px }
+.foot { background: var(--abyss); color: var(--foam); font-size: 16px }
+.foot .deck { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 48px; padding-block: 34px 40px }
+.foot nav { display: flex; flex-wrap: wrap; gap: 6px 24px }
+.foot a { color: inherit }
+main + .foot { margin-top: var(--gap) }
 
-button, .button { display: inline-block; font: inherit; font-weight: 650; line-height: 1.2; color: #fff; background: var(--cobalt); border: 0; border-radius: 6px; padding: 12px 20px; cursor: pointer; text-decoration: none }
-button:hover, .button:hover { background: var(--night) }
-button:disabled { opacity: .55; cursor: default }
+/* ---- The front page, which is one dive ---- */
+body > .sea { position: fixed; top: var(--top); left: 0; width: 100%; height: calc(100% - var(--top)); z-index: -1 }
+body:has(.stop) { background: linear-gradient(#0a93ae, #0078a8 12%, #0054a0 34%, #041e5c 62%, #010414); color: var(--foam) }
+.deep body:has(.stop) { background: none }
+body:has(.stop) > .foot { margin-top: 0 }
+.stop { position: relative; min-height: max(var(--sea), 560px); display: grid; align-content: center; padding-inline: max(6vw, 20px) }
+.stop .figure { font: 400 clamp(72px, 17vw, 260px)/1 var(--fat); white-space: nowrap }
+.solid .stop .figure { visibility: hidden }
+.stop .said { width: min(100%, 31em); font-size: clamp(18px, 1.55vw, 22px); font-weight: 600; line-height: 1.4 }
+.stop h1 { font: 750 clamp(25px, 2.5vw, 38px)/1.12 Archivo, sans-serif }
+.stop .said > * + * { margin-top: 12px }
+/* Fish swim behind the words. */
+.deep .stop { text-shadow: 0 0 5px #063a78, 0 0 14px #063a78, 0 0 26px #063a78 }
+.deep .stop:first-child { color: var(--ink); text-shadow: none }
+.stop .button { text-shadow: none }
+.stop a:not(.button) { color: inherit }
+.stop .fine { font-size: 15px; font-weight: 500 }
+.stop:nth-child(even of .stop) { justify-items: end; text-align: right }
+.install { display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 20px; min-height: 56px; border-radius: 99px; background: var(--ink); color: var(--foam); text-align: left }
+.install code { flex: 1; min-width: 0; font-size: clamp(13.5px, 1.2vw, 16px); overflow-wrap: anywhere }
+.install button { padding: 12px 20px; font-size: 16px }
+.install button:hover { background: #fff; color: var(--ink) }
+/* Solid figures stand in the middle of the window, so the words go right below them. */
+@media (orientation: landscape) {
+  .solid .stop { align-content: start }
+  .solid .stop .figure { height: max(calc(var(--sea) * .56), 330px); font-size: 0 }
+  .stop .said { max-width: 33vw }
+}
+/* On a phone that lies on its side there is no room below, so the words go to the other side of the bell. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .solid .stop { min-height: max(var(--sea), 290px); align-content: center; justify-items: end; text-align: left }
+  .solid .stop:nth-child(even of .stop) { justify-items: start }
+  .solid .stop .figure { display: none }
+  .stop .said, .solid .stop:first-child .said { font-size: 15.5px }
+  .stop h1 { font-size: 22px }
+  .stop .fine { font-size: 13px }
+  .install { min-height: 44px; padding-left: 14px }
+  .install code { font-size: 12px }
+  .install button { padding: 8px 12px; font-size: 14px }
+}
+@media (orientation: portrait) {
+  .solid .stop { align-content: end; padding-bottom: 4svh }
+  .solid .stop:first-child .said { font-size: 17px }
+  .solid .stop .figure { display: none }
+  .stop:nth-child(even of .stop) { justify-items: start; text-align: left }
+}
 
-@media (max-width: 480px) { .top { gap: 4px 14px !important } .top nav { gap: 2px 12px !important; font-size: 15px } }
+/* What there is to read on the way down. */
+.plate { width: min(1180px, 100% - 2 * clamp(10px, 4vw, 56px)); margin: 0 auto var(--gap); padding: clamp(24px, 4.4vw, 64px); border-radius: var(--round); background: var(--foam); color: var(--ink) }
+.plate h2 + p, .plate p + p { margin-top: 16px }
+.night { background: var(--deep); color: var(--foam) }
+.night .soft { color: #c3d0ef }
+.warm { background: var(--sun); color: var(--abyss) }
+.warm .button { background: var(--abyss); color: var(--foam) }
+.warm .button:hover { background: var(--sky); color: var(--ink) }
 
-/* ---- The front page ---- */
-.pool { position: relative; height: clamp(230px, min(41vw, 58svh), 780px); background: var(--aqua); overflow: hidden }
-.pool canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y }
-.pool svg { position: absolute; inset: 0; margin: auto; width: 84%; height: 74%; fill: var(--cobalt) }
-.lead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px clamp(32px, 6vw, 80px); padding-block: clamp(28px, 3.4vw, 48px) clamp(56px, 6vw, 88px) }
-.lead h1 { grid-column: 1 / -1; font-size: clamp(38px, 4.35vw, 62px) }
-.install { display: flex; align-items: center; gap: 14px; margin: 4px 0 8px; padding: 8px 8px 8px 20px; min-height: 60px; border-radius: 6px; background: var(--cobalt); color: #fff }
-.install code { flex: 1; min-width: 0; font-size: clamp(14px, 1.25vw, 17px); overflow-wrap: anywhere }
-.install button { background: #fff; color: var(--cobalt); min-width: 92px; text-align: center }
-.install button:hover { background: var(--yellow); color: var(--ink) }
-.lead .soft { font-size: 16px }
-
-.story { margin-top: var(--gap) }
-.band { padding-block: clamp(64px, 8vw, 112px) }
-.shallow { background: var(--shallow) }
-.deep { background: var(--cobalt); color: #fff }
-.story h2 + p, .band h2 + p { margin-top: 16px }
+.plate pre { opacity: .999 }
 
 /* Code, and what Agua says about it. */
-.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr); gap: 28px clamp(20px, 2.6vw, 36px); margin-top: 40px; align-items: start }
-.pair .panel { background: var(--deck) }
-.pair mark, .live ins { background: var(--yellow); color: var(--ink); text-decoration: none; padding: 2px 0 }
-.pair mark button { font: inherit; color: inherit; background: none; padding: 2px 5px; margin: -2px 0; border-radius: 4px; box-shadow: 0 0 0 2px var(--ink) }
-.pair mark button:hover { background: var(--ink); color: var(--yellow) }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr); gap: 28px clamp(20px, 2.6vw, 36px); margin-top: 36px; align-items: start }
+.pair mark, .live ins { background: var(--sky); color: var(--ink); text-decoration: none; padding: 2px 0; border-radius: 4px }
+.pair mark button { font: inherit; color: inherit; background: none; padding: 2px 7px; margin: -2px 0; border-radius: 6px; box-shadow: 0 0 0 2px var(--foam) }
+.pair mark button:hover { background: var(--foam); color: var(--ink) }
 .pair .taken mark { background: none }
-.pair .taken mark button { color: var(--soft); text-decoration: line-through; box-shadow: inset 0 0 0 1.5px var(--soft) }
-.pair .taken mark button:hover { background: var(--shallow); color: var(--ink) }
+.pair .taken mark button { color: #a9bce6; text-decoration: line-through; box-shadow: inset 0 0 0 1.5px #a9bce6 }
+.pair .taken mark button:hover { background: var(--foam); color: var(--ink) }
 .hint { margin-top: 12px; font-size: 16px; color: var(--soft) }
 .run { display: grid; gap: 28px; align-content: start }
 .run div p { margin-bottom: 10px }
-.term { background: var(--night); color: #fff; border-radius: 6px; padding: 20px 22px; white-space: pre-wrap; overflow-wrap: anywhere }
-.term i { font-style: normal; color: var(--aqua) }
-.term b { color: var(--aqua) }
-.term .bad { color: var(--yellow) }
-.term span { display: block }
+.run .after { margin: 14px 0 0 }
 [data-try].on .term span { animation: printed .5s steps(4) backwards }
 @keyframes printed { from { clip-path: inset(0 0 100%) } to { clip-path: inset(0) } }
 [data-try].on:not(.fixed) .right, [data-try].on.fixed .wrong { display: none }
 
-/* A running program is a lane rope that never ends. Edits float on its left, and what it prints is on its right. */
-.deep { padding: 0 }
-.deep .deck { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 92px }
-.said { grid-area: 1 / 1; padding-top: clamp(64px, 8vw, 112px) }
-.live { grid-area: 1 / 1 / 2 / 3; list-style: none; padding: clamp(64px, 8vw, 112px) 0; position: relative; pointer-events: none }
+/* A running program hangs on a cable, as the bell does. Edits come from its left, and what it prints is on its right. */
+.session { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 72px; padding-block: 0 }
+.session > div { grid-area: 1 / 1; padding-top: clamp(40px, 5.4vw, 72px) }
+.live { grid-area: 1 / 1 / 2 / 3; list-style: none; padding: clamp(40px, 5.4vw, 72px) 0; position: relative; pointer-events: none }
 .live > * > * { pointer-events: auto }
+.live::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(50% - 2px); width: 4px; background: var(--abyss) }
+.live li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 72px }
 .live li:first-child { min-height: 300px; align-content: start }
-.live .asked { color: var(--aqua) }
-.live::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(50% - 9px); width: 18px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='27'%3E%3Cpath fill='%238fdbe2' d='M8 0h2v27H8z'/%3E%3Crect y='1.5' width='18' height='24' rx='5' fill='%23fff'/%3E%3C/svg%3E") 0 0 / 18px 27px }
-.live li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 92px }
 .live li > div { grid-column: 2 }
-.live span { display: block; height: 27px; font: 500 clamp(13.5px, 1.15vw, 16.5px)/27px var(--mono); white-space: pre }
-.live pre { justify-self: end; font-size: clamp(13.5px, 1.15vw, 16.5px); align-self: start; background: var(--deck); color: var(--ink); border-radius: 6px; padding: 14px 18px; margin-top: -12px; max-width: 100% }
-.live i { position: absolute; left: calc(50% - 13px); top: 0; width: 26px; height: 27px; border-radius: 7px; background: var(--yellow); box-shadow: 0 0 0 3px var(--cobalt) }
-.live .refused i { background: #f0432a }
-.live b { color: var(--yellow) }
-.live .refused b { color: #ffc9bd }
-.said button { margin-top: 22px; background: #fff; color: var(--cobalt); pointer-events: auto }
-.said button:hover { background: var(--yellow); color: var(--ink) }
-/* While it plays, a bead goes down the rope with the output, and each edit comes in from the left. */
+.live span { display: block; height: 27px; font: 500 clamp(13.5px, 1.15vw, 16px)/27px var(--mono); white-space: pre }
+.live .asked { color: var(--aqua) }
+.live pre { justify-self: end; align-self: start; font-size: clamp(13.5px, 1.15vw, 16px); background: var(--foam); color: var(--ink); border-radius: 14px; padding: 14px 18px; margin-top: -12px; max-width: 100% }
+.live i { position: absolute; left: calc(50% - 13px); top: 27px; width: 26px; height: 26px; border-radius: 50%; background: var(--sky); box-shadow: 0 0 0 4px var(--abyss); z-index: 1 }
+.live .edit { padding-top: 27px }
+.live b { color: var(--sky) }
+.live .refused i { background: var(--sun) }
+.live .refused b { color: #ff9d78 }
+.session button { margin-top: 22px; position: relative; z-index: 1 }
+.session button:hover { background: #fff; color: var(--ink) }
 .live pre, .live i { transition: opacity .25s, transform .45s cubic-bezier(.16, 1, .3, 1) }
-.live i { z-index: 1 }
 .playing :is(pre, span):not(.seen), .playing .edit:not(:has(span.seen)) i { opacity: 0 }
 .playing pre:not(.seen) { transform: translateX(-56px) }
 .playing .edit:not(:has(span.seen)) i { transform: scale(.2) }
-.playing:has(.seen)::after { content: ""; position: absolute; top: 0; left: calc(50% - 9px); width: 18px; height: 24px; border-radius: 5px; background: var(--aqua); box-shadow: 0 0 0 3px var(--cobalt); transform: translateY(var(--at, 0)); transition: transform .3s cubic-bezier(.16, 1, .3, 1) }
-.live .edit { padding-top: 27px }
-.live .edit i { top: 27px }
+.playing:has(.seen)::after { content: ""; position: absolute; top: 0; left: calc(50% - 10px); width: 20px; height: 24px; border-radius: 9px; background: var(--sun); box-shadow: 0 0 0 4px var(--abyss); transform: translateY(var(--at, 0)); transition: transform .3s cubic-bezier(.16, 1, .3, 1) }
 
-.wall { position: relative; margin-top: 44px; cursor: crosshair }
-.wall canvas, .wall { display: block; width: 100%; aspect-ratio: 68 / 12; background-color: var(--aqua) }
-.wall canvas { image-rendering: pixelated }
-.wall::after, .foot::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, #dff3f3 1.5px, transparent 0) 0 0 / calc(100% / var(--across, 68)) 100%, linear-gradient(#dff3f3 1.5px, transparent 0) 0 0 / 100% calc(100% / var(--down, 12)) }
-.wall i { position: absolute; left: calc(100% / var(--across, 68) * var(--x, 9)); top: calc(100% / var(--down, 12) * var(--y, 4)); width: calc(100% / var(--across, 68)); height: calc(100% / var(--down, 12)); background: var(--yellow); box-shadow: 0 0 0 3px var(--ink); z-index: 1; pointer-events: none }
-.under { margin-top: 28px }
-.told { font-size: clamp(20px, 2.1vw, 28px); font-weight: 600; line-height: 1.35; max-width: none; min-height: 1.35em; font-variant-numeric: tabular-nums }
-.told code { font-weight: 600 }
-.told + p { margin-top: 10px; max-width: 74ch }
+/* Every function of the compiler is a dot. */
+.wall { position: relative; margin-top: 36px; width: 100%; aspect-ratio: var(--across, 86) / var(--down, 12); cursor: crosshair; touch-action: pan-y }
+.wall canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; mask: radial-gradient(closest-side, #000 74%, #0000 84%) 0 0 / calc(100% / var(--across, 86)) calc(100% / var(--down, 12)) }
+.wall i { position: absolute; left: calc(100% / var(--across, 86) * var(--x, 0)); top: calc(100% / var(--down, 12) * var(--y, 0)); width: calc(100% / var(--across, 86)); aspect-ratio: 1; border-radius: 50%; scale: 1.9; background: var(--foam); box-shadow: 0 0 0 3px var(--abyss); pointer-events: none }
+.told { margin-top: 26px; font-size: clamp(20px, 2.1vw, 28px); font-weight: 650; line-height: 1.35; max-width: none; min-height: 1.35em; font-variant-numeric: tabular-nums }
+.told code { font-weight: 650 }
+.told + p { max-width: 74ch }
 
-.scale { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 7fr); gap: 36px clamp(32px, 6vw, 96px); align-items: start }
-.scale p { margin-top: 16px }
-.squares { display: flex; align-items: end; gap: clamp(20px, 3vw, 40px); --tile: clamp(18px, 4.6vw, 30px) }
-.squares div { font-size: 16px; line-height: 1.35 }
-.squares i { display: block; margin-bottom: 14px; width: calc(var(--n) * var(--tile)); aspect-ratio: 1; background: linear-gradient(90deg, #fff 2px, transparent 0) -1px 0 / var(--tile) 100%, linear-gradient(#fff 2px, transparent 0) 0 -1px / 100% var(--tile), var(--glaze) }
-.laying i { transform: scaleY(-1); mask: linear-gradient(#000 0 0) 0 0 / 100% calc(var(--full) * var(--tile)) no-repeat, linear-gradient(#000 0 0) 0 calc(var(--full) * var(--tile)) / calc(var(--part) * var(--tile)) var(--tile) no-repeat }
-.squares strong { display: block; font-size: 20px }
-
-.close { margin-top: var(--gap) }
-.close .slab { max-width: 640px }
-.close p { margin-top: 16px }
-
-.foot { --across: 96; --down: 8; position: relative; margin-top: var(--gap); background: var(--cobalt); color: #fff }
-.foot::before { background-size: calc(100vw / var(--across)) 100%, 100% calc(100vw / var(--across)); opacity: .16 }
-.foot div { position: relative; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 40px; padding-block: 34px 38px; font-size: 16px }
-.foot a { color: inherit }
-main:has(> .close) + .foot { margin-top: 0 }
-.lost p { margin-top: 20px }
-
-/* ---- The changelog ---- */
-.title { display: grid; align-content: center; min-height: 180px }
-.title .deck { width: 100% }
+/* ---- Pages to read ---- */
 .updates { list-style: none; padding: 0 }
 .updates li, .update { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 8px 40px }
-.updates li { padding-block: 32px; border-bottom: 1.5px solid var(--joint) }
-.updates h2 { font-size: clamp(23px, 2.3vw, 30px) }
-.updates h2 a { text-decoration-color: transparent }
-.updates h2 a:hover { text-decoration-color: inherit }
+.updates li { padding-block: 30px; border-bottom: 1.5px solid var(--line) }
+.updates h2, .contents h2 { font: 750 clamp(22px, 2.1vw, 28px)/1.2 Archivo, sans-serif }
+.updates h2 a, .contents h2 a { text-decoration-color: transparent }
+.updates h2 a:hover, .contents h2 a:hover { text-decoration-color: inherit }
 .updates h2 + p { margin-top: 8px }
 .dated { display: grid; gap: 2px; align-content: start; font-size: 16px; font-variant-numeric: tabular-nums; padding-top: 4px }
 .dated time { color: var(--soft) }
-.pages { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; margin-top: 32px; font-weight: 600 }
+.pages { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 28px; margin-top: 44px; font-weight: 700 }
 .pages span { color: var(--soft); font-weight: 450 }
+.pages [rel=next]:only-child { margin-left: auto }
 .update { padding-top: 48px }
-.update > div > * + * { margin-top: 18px }
-.update > div > pre { max-width: 760px }
-.update h2 { font-size: clamp(23px, 2.3vw, 30px); padding-top: 22px }
-.update h2 + * { margin-top: 10px !important }
+.update > div > * + *, .reading > * + * { margin-top: 18px }
+.update > div > pre, .reading > pre { max-width: 820px }
+.update h2, .reading > h2 { font-size: clamp(25px, 2.5vw, 34px); padding-top: 26px }
+.reading > h2:first-child { padding-top: 0 }
+.reading { min-width: 0; padding-top: 44px }
+.reading > ul { padding-left: 1.2em; max-width: 68ch }
+.reading li + li { margin-top: 8px }
+.reading li::marker { color: var(--sun) }
+.reading .install { max-width: 560px }
+.reading :not(pre, .install) > code { background: var(--foam); border-radius: 5px; padding: .08em .3em; overflow-wrap: anywhere }
+.table { overflow-x: auto }
+.table table { border-collapse: collapse; width: 100%; font-size: 16px; line-height: 1.5 }
+.table th, .table td { text-align: left; vertical-align: top; padding: 11px 20px 11px 0; border-bottom: 1.5px solid var(--line); min-width: 9em }
+.guide { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0 56px }
+.guide > article { grid-column: 2; grid-row: 1 }
+.chapters { position: sticky; top: var(--top); align-self: start; max-height: var(--sea); overflow-y: auto; padding-block: 44px 24px; font-size: 16px; line-height: 1.3 }
+.chapters ol { list-style: none; padding: 0 }
+.chapters a { display: block; padding: 6px 0; text-decoration-color: transparent }
+.chapters a:hover { text-decoration-color: inherit }
+.chapters [aria-current] { color: var(--ink); font-weight: 750 }
+.contents { list-style: none; padding: 0; margin-top: 36px; columns: 2; column-gap: 64px }
+.contents > li { break-inside: avoid; padding-block: 14px; border-top: 1.5px solid var(--line) }
+.contents h2 { font-size: 22px }
+.contents ul { padding: 6px 0 0; list-style: none; font-size: 16px }
+
+/* ---- The playground ---- */
+.editor { padding-top: 40px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px 32px; align-items: start }
+.editor > p { grid-column: 1 / -1 }
+.editor textarea { display: block; width: 100%; min-height: 520px; resize: vertical; border: 0; border-radius: 14px; background: var(--deep); color: var(--foam); caret-color: var(--sky); padding: 20px 22px; margin-top: 4px; font: 500 16px/1.6 var(--mono); tab-size: 2; white-space: pre; overflow: auto }
+.controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end }
+.controls label { display: grid; gap: 4px; flex: 1 1 150px }
+.editor select { font: inherit; color: inherit; height: 48px; width: 100%; border: 2px solid var(--ink); border-radius: 12px; background: #fff; padding: 0 12px }
+.editor output { display: block; margin-top: 18px }
+.editor output .term { min-height: 120px }
+.editor output p { margin-top: 12px }
 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important } }
 @media print { .playing * { opacity: 1 !important } }
 @media (max-width: 820px) {
-  .lead, .pair, .scale { grid-template-columns: minmax(0, 1fr) }
-  .top { gap: 4px 20px }
-  .top nav { gap: 2px 18px }
-  .brand svg { width: 74px; height: 24px }
+  .pair, .editor, .guide { grid-template-columns: minmax(0, 1fr) }
   .panel, .term { padding: 16px }
-  .install { padding-left: 14px; gap: 8px }
-  .install button { min-width: 0; padding-inline: 14px }
   .told { min-height: 2.7em }
-  .pool { height: min(58vw, 60svh) }
-  .deep .deck { display: block }
-  .live { margin-top: 36px; padding: 28px 0 56px }
+  :root { --top: 56px }
+  .top .deck { gap: 12px }
+  .title { min-height: 300px; padding-block: 205px 28px }
+  .session { display: block }
+  .session > div { padding-top: 32px }
+  .live { padding: 36px 0 }
   .live li:first-child { min-height: 0 }
-  .live::before, .playing:has(.seen)::after { left: 0 }
+  .live::before { left: 8px }
+  .playing:has(.seen)::after { left: 0 }
   .live li { display: block; padding-left: 40px }
-  .live i { left: -4px }
-  .live pre { margin: 0 0 12px; width: fit-content; justify-self: start }
-  .wall, .wall canvas { aspect-ratio: 34 / 24 }
-  .wall { --across: 34; --down: 24 }
+  .live i { left: -3px }
+  .live pre { margin: 0 0 12px; width: fit-content }
   .rows th { width: auto; font-size: 19px }
-  .rows tr { display: grid; grid-template-columns: 1fr auto; border-top: 1.5px solid var(--joint); padding: 12px 0 }
+  .rows tr { display: grid; grid-template-columns: 1fr auto; border-top: 1.5px solid var(--line); padding: 12px 0 }
   .rows th, .rows td { border: 0; padding: 0 }
   .rows td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; padding-top: 2px }
-  .foot { --across: 40 }
-  .title { min-height: 140px }
   .updates li, .update { grid-template-columns: minmax(0, 1fr) }
   .updates li { padding-block: 24px }
-  .update { padding-top: 32px }
+  .update, .reading { padding-top: 32px }
   .dated { display: flex; gap: 16px; padding-top: 0 }
+  .guide > article { grid-column: 1 }
+  .chapters { position: static; max-height: none; grid-row: 2; border-top: 1.5px solid var(--line); margin-top: 44px; padding-top: 24px }
+  .chapters ol { columns: 2 }
+  .contents { columns: 1 }
+  .editor textarea { min-height: 340px; padding: 16px }
 }
+@media (max-width: 480px) { .top .deck { padding-inline: 16px } .top nav { gap: 13px; font-size: 15px } .brand { font-size: 27px } .install { padding-left: 16px; gap: 8px } .install code { font-size: 12.5px } .install button { padding: 11px 14px; font-size: 15px } }
+@media (max-width: 350px) { .top nav { gap: 9px; font-size: 13.5px } }

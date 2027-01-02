@@ -136,7 +136,7 @@ notices if anything before it changes.
 
 ```sh
 agua build registry --worker -o build/registry
-sh tools/highlight.sh
+sh tools/assets.sh
 cd build/registry
 cp -r ../../registry/migrations migrations
 npx wrangler d1 migrations apply registry --local
@@ -146,9 +146,10 @@ npx wrangler dev
 The site is a gota of the registry that may use no services, so nothing in it can reach accounts or releases. After a change to
 it, run `agua lock registry`.
 
-`sh tools/highlight.sh` uses `build/agua` and `jq` to build the Wasm lexer and the 1200×630 PNGs for shared links.
-Add each new public page to `cards` in `site/preview.agua` and use its card in the page head. Cloudflare serves the files
-before the Worker runs. Organizations and packages come from the database, so the Worker draws those on request.
+`sh tools/assets.sh` uses `build/agua` and `jq` to build the files that Cloudflare serves before the Worker runs: the pages of
+the guide from `docs/language.md`, the sitemap, the Wasm lexer, the compiler for the playground and the 1200×630 PNGs for shared
+links. Run it again after changing `site/` too, since the guide names the style sheet by what is in it. Add each new public page
+to `cards` in `site/preview.agua`, use its card in the page head, and add its path to `sitemap` in `site/guide.agua`. Organizations and packages come from the database, so the Worker draws those on request.
 
 In changelog entries, wrap escaped Agua source in `<code class="language-agua">` inside a `<pre class="panel" tabindex="0">`
 or inline. The text stays readable without JavaScript. Leave shell commands and output unmarked.

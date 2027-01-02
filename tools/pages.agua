@@ -1,0 +1,9 @@
+// Writes what Cloudflare serves before it runs the Worker: the guide and the pictures for links.
+fn main() needs Files fails FileError {
+  let document = Files.read("docs/language.md")?
+  for f in site::guide_files(document) { Files.write("build/registry/assets/${f.path}", f.text)? }
+  for c in for c in site::guide_cards(document) with all = site::cards() { all.push(c) } {
+    let data = titled_card(c.title, c.label)
+    Files.write("build/registry/assets/gotas/image/${c.file}", data.copy_text(0, data.byte_count()))?
+  }
+}

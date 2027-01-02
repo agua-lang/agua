@@ -4,23 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="{about}">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#ffce28">
 <title>{title}</title>
 {head}
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/font.css?{version}">
 <link rel="stylesheet" href="/style.css?{version}">
-<script src="/pool.js?{version}" defer></script>
+<script src="/page.js?{version}" defer></script>
+<script src="/descent.js?{version}" defer></script>
 </head>
 <body>
-{wordmark}
-<header class="top">
-<a class="brand" href="/" aria-label="Agua, home"><svg viewBox="0 0 440 141" aria-hidden="true"><use href="#agua"/></svg></a>
-<nav><a href="/gotas">Gotas</a><a href="/changelog">Changelog</a><a href="https://github.com/agua-lang/agua/blob/main/docs/language.md">Guide</a><a href="https://github.com/agua-lang/agua">Source</a></nav>
-</header>
+{top}
 <main>
 {body}
 </main>
-<footer class="foot"><div class="deck"><p>A program written in Agua serves this page.</p><p>Agua is an experiment, so expect everything to change.</p></div></footer>
+{foot}
 </body>
 </html>

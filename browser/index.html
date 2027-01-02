@@ -8,10 +8,10 @@
 <link rel="stylesheet" href="style.css">
 <style>
   h1, main { width: min(840px, 100% - 2 * var(--side)); margin: auto }
-  .tiled { padding-block: 40px }
+  header { background: var(--sky); padding-block: 40px }
   main { padding-block: 28px }
-  textarea, select { font: 500 16px/1.6 var(--mono); color: inherit; border: 1.5px solid var(--aqua); border-radius: 6px }
-  textarea { display: block; width: 100%; padding: 16px; margin: 8px 0 18px; background: var(--shallow); resize: vertical }
+  textarea, select { font: 500 16px/1.6 var(--mono); color: inherit; border: 2px solid var(--ink); border-radius: 12px }
+  textarea { display: block; width: 100%; padding: 16px; margin: 8px 0 18px; background: var(--foam); resize: vertical }
   @media (max-width: 440px) { textarea { padding: 8px; font-size: 15px } }
   select { background: white; padding: 9px }
   div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
@@ -20,7 +20,7 @@
   output { display: block; margin-top: 20px }
   p { margin-bottom: 20px }
 </style>
-<header class="tiled"><h1>Build Agua in your browser</h1></header>
+<header><h1>Build Agua in your browser</h1></header>
 <main>
   <p>Edit one file and choose a target. Your code stays in this tab. The compiler builds the binary without running it.</p>
   <label for="source"><code>main.agua</code></label>

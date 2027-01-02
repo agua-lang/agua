@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "new-site", title: "Read the guide and run Agua in your browser", date: "2027-01-02", version: "0.36.0",
+      summary: "The language guide has a page for each chapter, and a playground compiles and runs your program in the tab.",
+      body: embed "changelog/new-site.html",
+    },
+    Update {
       slug: "http-pool", title: "Share HTTP connections between calls", date: "2027-01-02", version: "0.35.0",
       summary: "Separate HTTP and HTTPS calls reuse idle connections from a pool that you provide, each with its own consumer and deadline.",
       body: embed "changelog/http-pool.html",
@@ -273,21 +278,19 @@ fn changelog(number: Int) -> Page requires number >= 1 {
   let around = if page_count() == 1 { "" } else { "<nav class=\"pages\" aria-label=\"Pages\">${newer}<span>Page ${number} of ${page_count()}</span>${older}</nav>" }
   let about = "What is new in Agua, the programming language for coding agents."
   let card = contents_card(number)
-  Page { title: card.title, about, head: preview(card, about), body: "${tiled_title("Changelog")}<div class=\"deck\"><ol class=\"updates\">\n${rows}</ol>\n${around}</div>" }
+  Page { here: "/changelog", title: card.title, about, head: preview(card, about), body: "${deep_title("Changelog", 21)}<div class=\"deck\"><ol class=\"updates\">\n${rows}</ol>\n${around}</div>" }
 }
 
 fn page_link(number: Int) -> Str { if number == 1 { "/changelog" } else { "/changelog?page=${number}" } }
 
 fn update_page(u: Update) -> Page {
   let article = "<article class=\"deck update\">${dated(u)}<div>${u.body}<p><a href=\"/changelog\">All updates</a></p></div></article>"
-  Page { title: u.title, about: u.summary, head: preview(update_card(u), u.summary), body: "${tiled_title(u.title)}${article}" }
+  Page { here: "/changelog", title: u.title, about: u.summary, head: preview(update_card(u), u.summary), body: "${deep_title(u.title, 27)}${article}" }
 }
 
 fn dated(u: Update) -> Str {
   "<p class=\"dated\"><time datetime=\"${u.date}\">${u.date}</time><a href=\"https://github.com/agua-lang/agua/releases/tag/${u.version}\">Agua ${u.version}</a></p>"
 }
-
-fn tiled_title(title: Str) -> Str { "<div class=\"tiled title\"><div class=\"deck\"><h1>${escaped(title)}</h1></div></div>\n" }
 
 test "updates can be listed, linked and shared" {
   let all = updates()

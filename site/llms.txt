@@ -1,0 +1,22 @@
+# Agua
+
+> A pure, compiled programming language for coding agents, written in itself. Signatures state effects, failures and contracts. `agua test` searches for inputs that break a contract, and `agua prove` tries to show that none can.
+
+Install on Linux and Apple silicon with `mise use -g github:agua-lang/agua`. Check a program with `agua check FILE`, run it with `agua run FILE`, test it with `agua test FILE`, and edit it while it runs with `agua dev FILE`.
+
+## Docs
+
+- [Language guide](https://agua-lang.org/guide.md): everything that works today, in one Markdown file
+- [Processes](https://raw.githubusercontent.com/agua-lang/agua/main/docs/processes.md): concurrency, restarts and schedule search
+- [Hot reloading](https://raw.githubusercontent.com/agua-lang/agua/main/docs/reloading.md): how `agua dev` loads edits
+- [Registry](https://raw.githubusercontent.com/agua-lang/agua/main/docs/registry.md): how to publish a package, which is called a gota
+
+## Examples
+
+- [A bank](https://raw.githubusercontent.com/agua-lang/agua/main/examples/bank.agua): contracts, typed failures and tests
+
+## Optional
+
+- [Gotas](https://agua-lang.org/gotas): packages
+- [Changelog](https://agua-lang.org/changelog): what is new
+- [Roadmap](https://raw.githubusercontent.com/agua-lang/agua/main/docs/roadmap.md): plans, which do not work yet

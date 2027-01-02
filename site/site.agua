@@ -1,8 +1,9 @@
 // Agua's own site, a server in Agua. `agua build site --worker -o build/site` makes it a Worker of its own. The registry of
 // gotas, in registry/, uses it as a gota, so that one Worker answers for all of https://agua-lang.org.
 
-// `about` is the description that search engines show, and `head` is for those who show links to the page.
-struct Page { title: Str, about: Str, head: Str, body: Str }
+// `here` is the link at the top that leads here, if one does. `about` is the description that search engines show, and `head` is for those
+// who show links to the page.
+struct Page { here: Str, title: Str, about: Str, head: Str, body: Str }
 
 fn about() -> Str { "Agua is a programming language for coding agents: pure, compiled and written in itself." }
 
@@ -17,16 +18,22 @@ pub fn respond(request: Request) -> Response {
     file("image/svg+xml", embed "icon.svg")
   } else if request.path == "/functions.txt" {
     file("text/plain", embed "functions.txt")
-  } else if request.path == "/tiles.svg" {
-    file("image/svg+xml", embed "tiles.svg")
-  } else if request.path == "/pool.js" {
-    file("text/javascript", embed "pool.js")
+  } else if request.path == "/llms.txt" {
+    file("text/plain", embed "llms.txt")
+  } else if request.path == "/robots.txt" {
+    file("text/plain", "User-agent: *\nAllow: /\nSitemap: https://agua-lang.org/sitemap.xml\n")
+  } else if request.path == "/page.js" {
+    file("text/javascript", embed "page.js")
+  } else if request.path == "/descent.js" {
+    file("text/javascript", embed "descent.js")
+  } else if request.path == "/playground.js" {
+    file("text/javascript", embed "playground.js")
   } else if request.path == "/highlight.js" {
     file("text/javascript", embed "highlight.js")
   } else {
     match page(request.path, request.query) {
       Some(found) => shown(200, found)
-      None => shown(404, Page { title: "Not found", about: about(), head: "", body: "<div class=\"tiled\"><div class=\"deck\"><div class=\"slab lost\"><h1>Nothing here</h1>\n<p>There is no page at <code>${escaped(request.path)}</code>. <a href=\"/\">Go to the front page</a>.</p></div></div></div>" })
+      None => shown(404, Page { here: "", title: "Nothing here", about: about(), head: "", body: "${deep_title("Nothing here", 37)}<div class=\"deck reading\"><p>There is no page at <code>${escaped(request.path)}</code>. <a href=\"/\">Go to the front page</a>.</p></div>" })
     }
   }
 }
@@ -37,18 +44,28 @@ fn file(kind: Str, body: Str) -> Response requires kind.find_text("\n", 0) == No
 
 // Browsers and Cloudflare keep files for hours, so a page asks for them by what is in them, and is itself never kept unasked.
 pub fn version() -> Int {
-  empty_bytes().push_text(embed "style.css").push_text(embed "font.css").push_text(embed "pool.js").push_text(embed "highlight.js").push_text(embed "functions.txt").digest(1)
+  empty_bytes().push_text(embed "style.css").push_text(embed "font.css").push_text(embed "page.js").push_text(embed "descent.js").push_text(embed "playground.js").push_text(embed "highlight.js").push_text(embed "functions.txt").digest(1)
 }
 
-// The drawing of the word `agua`, which a page uses as `#agua`.
-pub fn wordmark() -> Str { embed "wordmark.html" }
+// The way around, which is the same on every page but for the link that leads `here`.
+pub fn top(here: Str) -> Str {
+  let link = "href=\"${here}\""
+  (embed "top.html").split(link).join("${link} aria-current=\"true\"")
+}
 
-// The word in tiles: rows of `#` and `.`.
-pub fn mosaic() -> Str { embed "mosaic.txt" }
+pub fn foot() -> Str { embed "foot.html" }
+
+// The title of a page in the sea, which is as many tenths of a stop deep as it says. The front page has five stops.
+fn deep_title(title: Str, tenths: Int) -> Str requires tenths >= 0 {
+  "<div class=\"title\" data-depth=\"${tenths / 10}.${tenths % 10}\"><div class=\"deck\"><h1>${escaped(title)}</h1></div></div>\n"
+}
 
 fn page(path: Str, query: Str) -> Option<Page> {
   if path == "/" {
-    Some(Page { title: "Agua", about: about(), head: preview(front(), about()), body: (embed "home.html").split("{mosaic}").join(mosaic()).split("{version}").join("${version()}") })
+    Some(Page { here: "", title: "Agua", about: about(), head: preview(front(), about()), body: (embed "home.html").split("{version}").join("${version()}") })
+  } else if path == "/playground" {
+    let about = "Write a program in Agua, then run it in this tab or build it for Linux, macOS, Windows, phones or WebAssembly."
+    Some(Page { here: "/playground", title: "Playground", about, head: preview(playground_card(), about), body: deep_title("Playground", 15) ++ (embed "playground.html").split("{version}").join("${version()}") })
   } else if path == "/changelog" {
     let number = page_asked(query)
     if number == 0 { None } else { Some(changelog(number)) }
@@ -63,12 +80,16 @@ fn page(path: Str, query: Str) -> Option<Page> {
 }
 
 fn shown(status: Int, p: Page) -> Response requires status >= 200 && status <= 599 {
+  Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: framed(p) }
+}
+
+fn framed(p: Page) -> Str {
   let title = if p.title == "Agua" { "Agua" } else { "${escaped(p.title)} · Agua" }
   let head = if p.body.find_text("language-agua", 0) == None { p.head } else {
-    p.head ++ "<script type=\"module\" src=\"/highlight.js?{version}\"></script>\n"
+    p.head ++ "<script type=\"module\" src=\"/highlight.js?${version()}\"></script>\n"
   }
-  let html = (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(head).split("{version}").join("${version()}").split("{wordmark}").join(wordmark()).split("{body}").join(p.body)
-  Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }, Header { name: "cache-control", value: "no-cache" }], body: html }
+  // The body goes in last, so that nothing in it is taken for a place to fill in.
+  (embed "layout.html").split("{title}").join(title).split("{about}").join(escaped(p.about)).split("{head}\n").join(head).split("{version}").join("${version()}").split("{top}").join(top(p.here)).split("{foot}").join(foot()).split("{body}").join(p.body)
 }
 
 // Text that a browser shows as it is.
@@ -82,10 +103,11 @@ fn asked(path: Str) -> Request { Request { method: "GET", path, query: "", heade
 
 test "pages" {
   assert respond(asked("/")).status == 200
-  assert respond(asked("/pool.js")).headers.contains(Header { name: "content-type", value: "text/javascript; charset=utf-8" })
+  assert respond(asked("/descent.js")).headers.contains(Header { name: "content-type", value: "text/javascript; charset=utf-8" })
   assert respond(asked("/font.css")).status == 200
   assert respond(asked("/icon.svg")).status == 200
-  assert respond(asked("/tiles.svg")).status == 200
+  assert respond(asked("/llms.txt")).status == 200
+  assert respond(asked("/playground")).status == 200
   assert respond(asked("/nothing")).status == 404
   assert respond(asked("/changelog")).status == 200
   assert respond(Request { ..asked("/changelog"), query: "page=0" }).status == 404

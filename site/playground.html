@@ -1,0 +1,38 @@
+<div class="deck editor">
+<p>The Agua compiler is written in Agua, and runs here as WebAssembly. Your code stays in this tab. Contracts are checked while a program runs, but <code>agua test</code> and <code>agua prove</code> need <a href="/">Agua on your machine</a>.</p>
+<div>
+<label for="source"><code>main.agua</code></label>
+<textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off">enum BankError { Overdrawn(Int) }
+
+fn withdraw(balance: Int, amount: Int) -> Int
+  fails BankError
+  requires amount > 0
+  ensures result == balance - amount
+{
+  if amount > balance {
+    fail Overdrawn(amount - balance)
+  }
+  balance - amount
+}
+
+fn told(amount: Int) -> Str {
+  let left = withdraw(50, amount) catch {
+    Overdrawn(missing) => -missing
+  }
+  "take ${amount}: ${left}"
+}
+
+fn main() needs Console {
+  for amount in [30, 80] { Console.print(told(amount)) }
+}
+</textarea>
+</div>
+<div>
+<div class="controls">
+<label>What to do<select id="target"><option value="">Run it here</option></select></label>
+<button id="go" disabled>Run</button>
+</div>
+<output aria-live="polite"><noscript><p>Turn on JavaScript to load the compiler.</p></noscript></output>
+</div>
+</div>
+<script type="module" src="/playground.js?{version}"></script>

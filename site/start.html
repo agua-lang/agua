@@ -1,0 +1,19 @@
+<h2>Start here</h2>
+<p>Install Agua on Linux or Apple silicon with <a href="https://mise.jdx.dev">mise</a>. On Windows x64, <a href="/changelog/windows-host">unzip it</a>. Or use the <a href="/playground">playground</a>, which needs nothing.</p>
+<div class="install"><code>mise use -g github:agua-lang/agua</code><button hidden>Copy</button></div>
+<p>Write a program into <code>hello.agua</code>. Its contract says that what it returns is never shorter than the name:</p>
+<pre class="panel" tabindex="0"><code class="language-agua">fn greeting(name: Str) -&gt; Str
+  ensures result.size() &gt;= name.size()
+{
+  "hello, ${name}"
+}
+
+fn main() needs Console { Console.print(greeting("water")) }
+</code></pre>
+<p>Run it, and let Agua look for an input that breaks the contract:</p>
+<pre class="term" tabindex="0"><i>$ agua run hello.agua</i>
+hello, water
+<i>$ agua test hello.agua</i>
+<b>ok</b>    greeting: held for 500 inputs
+</pre>
+<p>Then read about <a href="/guide/functions">functions</a>, <a href="/guide/failures">failures</a>, <a href="/guide/contracts">contracts</a> and <a href="/guide/services">services</a>, which set Agua apart. The guide describes only what works today. Agents can read <a href="/guide.md">all of it in one file</a>.</p>

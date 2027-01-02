@@ -1,7 +1,0 @@
-// Cloudflare serves these files before running the Worker.
-fn main() needs Files fails FileError {
-  for c in site::cards() {
-    let data = titled_card(c.title, c.label)
-    Files.write("build/registry/assets/gotas/image/${c.file}", data.copy_text(0, data.byte_count()))?
-  }
-}

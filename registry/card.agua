@@ -11,7 +11,7 @@ struct Shape { edges: List<Edge>, red: Int, green: Int, blue: Int, top: Int, bot
 struct Glyph { width: Int, outlines: List<List<Point>> }
 
 // Each line of glyphs.txt is a character, its width and its outlines, in 1/1000 of the size of the text. They are those of
-// National Park at weight 800, of which site/font.css says more.
+// Shrikhand, of which site/font.css says more.
 fn glyphs() -> Map<Str, Str> {
   for line in (embed "glyphs.txt").split("\n") with all = map() { if line == "" { all } else { all.put(line.slice(0, 1), line.slice(2, line.size())) } }
 }
@@ -27,9 +27,9 @@ fn glyph(all: Map<Str, Str>, name: Str) -> Glyph {
   Glyph { width: parts[0].parse_int().or(0), outlines }
 }
 
-// Tight tracking for the large type. Measuring a line needs only the advance, not the outlines.
+// Measuring a line needs only the advance, not the outlines.
 fn write_width(all: Map<Str, Str>, text: Str) -> Int {
-  for c in text.chars() with sum = 0 { sum + all.lookup(c).or("500 ").split(" ")[0].parse_int().or(0) - 36 }
+  for c in text.chars() with sum = 0 { sum + all.lookup(c).or("500 ").split(" ")[0].parse_int().or(0) }
 }
 
 // The text at that size in pixels, but smaller if it would be wider than `room`.
@@ -39,7 +39,7 @@ fn written(all: Map<Str, Str>, text: Str, x: Int, y: Int, size: Int, room: Int, 
   let end = for c in text.chars() with s = (Pen { edges: [], x: x * 256 }) {
     let g = glyph(all, c)
     let edges = for outline in g.outlines with edges = s.edges { with_outline(edges, for p in outline with ps = [] { ps.push(Point { x: s.x + p.x * right * 256 / 1000, y: y * 256 + p.y * right * 256 / 1000 }) }) }
-    Pen { edges, x: s.x + (g.width - 36) * right * 256 / 1000 }
+    Pen { edges, x: s.x + g.width * right * 256 / 1000 }
   }
   shape(end.edges, color)
 }
@@ -127,22 +127,43 @@ fn mix(a: Int, b: Int, part: Int, whole: Int) -> Int
 
 // ---- The picture ----
 
-// The first row of water in each column of 20-pixel tiles. The top two rows catch the light.
-fn wave_row(y: Int) -> Bytes requires y >= 22 && y <= 31 ensures result.byte_count() == 3600 {
-  let surface = [
-    26,26,26,26,26,26,27,27,27,27,27,27,26,26,26,26,26,26,26,25,
-    25,25,25,24,24,24,24,24,23,23,23,23,23,23,23,22,22,22,22,22,
-    23,23,23,23,23,23,23,24,24,24,24,24,25,25,25,25,26,26,26,26,
-  ]
-  let light = [12383731, 10021357, 13761279, 10546672]
-  let middle = [5621214, 4569819, 7854052, 4833502]
-  let deep = [2260703, 2460639, 1668828, 1471185]
-  for x in 0..60 with line = empty_bytes() {
-    let depth = y - surface[x]
-    let look = (x * x * 31 + y * y * 17 + x * y * 7 + x * 13) % 101 % 4
-    let color = if depth < 0 { 1060789 } else if depth < 2 { light[look] } else if depth < 5 { middle[look] } else { deep[look] }
-    line.push_all(repeated(color, 19)).push_all(repeated(1060789, 1))
+// The sky, and below it the sea, which gets darker in steps.
+fn background(y: Int) -> Int requires y >= 0 && y < 630 ensures result >= 0 && result < 16777216 {
+  if y < sky() { 16764456 } else {
+    let step = (y - sky()) / 38
+    mix(10, 4, step, 13) * 65536 + mix(150, 24, step, 13) * 256 + mix(186, 80, step, 13)
   }
+}
+
+fn sky() -> Int { 108 }
+
+// A circle, as an outline of 48 points. `turn` holds the cosine of each part of a quarter in 1/1000.
+fn circle(x: Int, y: Int, radius: Int, color: Int) -> Shape {
+  let turn = [1000, 991, 966, 924, 866, 793, 707, 609, 500, 383, 259, 131, 0]
+  let points = for i in 0..48 with points = [] {
+    let k = i % 12
+    let a = turn[k] * radius * 256 / 1000
+    let b = turn[12 - k] * radius * 256 / 1000
+    let quarter = i / 12
+    let dx = if quarter == 0 { a } else if quarter == 1 { -b } else if quarter == 2 { -a } else { b }
+    let dy = if quarter == 0 { b } else if quarter == 1 { a } else if quarter == 2 { -b } else { -a }
+    points.push(Point { x: x * 256 + dx, y: y * 256 + dy })
+  }
+  shape(with_outline([], points), color)
+}
+
+fn box(x: Int, y: Int, width: Int, height: Int, color: Int) -> Shape {
+  let corners = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]]
+  shape(with_outline([], for c in corners with points = [] { points.push(Point { x: c[0] * 256, y: c[1] * 256 }) }), color)
+}
+
+// The diving bell of the site, on its cable.
+fn bell() -> List<Shape> {
+  let iron = 133676
+  [
+    box(1009, sky(), 6, 236, iron), box(980, 322, 64, 30, iron), circle(1012, 452, 112, 16734751), circle(1012, 452, 70, iron),
+    circle(1012, 452, 52, 9430752), circle(1028, 462, 24, iron), circle(992, 430, 10, 16777215),
+  ]
 }
 
 fn repeated(color: Int, count: Int) -> Bytes requires count >= 0 {
@@ -153,62 +174,54 @@ fn repeated(color: Int, count: Int) -> Bytes requires count >= 0 {
 fn card(org: Str, name: Str, version: Str) -> Bytes {
   let all = glyphs()
   drawn(all, version, [
-    written(all, "${org}/", 72, 244, 60, 1056, 10021357),
-    written(all, name, 72, 381, 138, 1056, 16777215),
+    written(all, "${org}/", 72, 300, 60, room(), 16773583),
+    written(all, name, 72, 430, 138, room(), 16773583),
   ])
 }
+
+// How wide the text can be to stay beside the bell.
+fn room() -> Int { 790 }
 
 // Prefer two balanced lines. Narrow the column until another word would spill onto a new line.
 fn titled_card(title: Str, label: Str) -> Bytes {
   let all = glyphs()
-  let size = if write_width(all, title) * 130 <= 1056000 { 130 } else if wrapped(all, title, 110).len() <= 2 { 110 } else if wrapped(all, title, 86).len() <= 2 { 86 } else { 76 }
+  let size = if wrapped(all, title, 130).len() == 1 { 130 } else if wrapped(all, title, 110).len() <= 2 { 110 } else if wrapped(all, title, 92).len() <= 3 { 92 } else { 76 }
   let count = wrapped(all, title, size).len()
   let fit = for step in [32, 16, 8, 4, 2, 1] with fit = size {
     if wrapped(all, title, fit + step).len() == count { fit + step } else { fit }
   }
   let lines = wrapped(all, title, fit)
-  let first = 295 - lines.len() * size / 2 + size * 4 / 5
+  let first = 369 - lines.len() * size / 2 + size * 4 / 5
   drawn(all, label, for i in 0..lines.len() with shapes = [] {
-    shapes.push(written(all, lines[i], 72, first + i * size, size, 1056, 16777215))
+    shapes.push(written(all, lines[i], 72, first + i * size, size, room(), 16773583))
   })
 }
 
 fn wrapped(all: Map<Str, Str>, text: Str, size: Int) -> List<Str> {
   for word in text.split(" ") with lines = [] {
     let longer = if lines == [] { "" } else { "${lines[lines.len() - 1]} ${word}" }
-    if lines != [] && write_width(all, longer) * size <= 1056 * 1000 { lines.set(lines.len() - 1, longer) } else { lines.push(word) }
+    if lines != [] && write_width(all, longer) * size <= room() * 1000 { lines.set(lines.len() - 1, longer) } else { lines.push(word) }
   }
 }
 
-// The site's mosaic at two pixels per tile, opposite the release number.
 fn drawn(all: Map<Str, Str>, label: Str, title: List<Shape>) -> Bytes {
-  let word = site::mosaic().split("\n")
   let width = (write_width(all, label) * 40 + 999) / 1000
-  let shapes = title.push(written(all, label, 1128 - width, 103, 40, width, 16768087))
-  let image = for y in 0..440 with image = png::start(1200, 630) {
+  let marks = for s in title with marks = bell() { marks.push(s) }
+  let shapes = marks.push(written(all, "agua", 72, 72, 68, 400, 269916)).push(written(all, label, 1128 - width, 68, 40, width, 269916))
+  let image = for y in 0..630 with image = png::start(1200, 630) {
     let here = for s in shapes with here = [] { if s.top < y * 256 + 256 && s.bottom > y * 256 { here.push(s) } else { here } }
-    let logo = y >= 63 && y < 119
-    if here == [] && !logo { png::plain_row(image, 16, 47, 181) } else {
-      let row = if !logo { repeated(1060789, 1200) } else {
-        let mark = for c in word[(y - 63) / 2].chars() with row = repeated(1060789, 72) { row.push_all(repeated(if c == "#" { 16777215 } else { 1060789 }, 2)) }
-        mark.push_all(repeated(1060789, 952))
-      }
-      png::row(image, for s in here with pixels = row { blended(pixels, s, covered(s, y, 1200), 1200) })
+    let color = background(y)
+    if here == [] { png::plain_row(image, color / 65536, color / 256 % 256, color % 256) } else {
+      png::row(image, for s in here with pixels = repeated(color, 1200) { blended(pixels, s, covered(s, y, 1200), 1200) })
     }
   }
-  let wave = for y in 22..32 with next = image {
-    // The last tile ends halfway down at 630 pixels.
-    let height = if y == 31 { 10 } else { 19 }
-    let rows = for _ in 1..height with rows = png::row(next, wave_row(y)) { png::same_row(rows) }
-    if y == 31 { rows } else { png::plain_row(rows, 16, 47, 181) }
-  }
-  png::finish(wave)
+  png::finish(image)
 }
 
 test "titles and captions fit the pictures" {
   let all = glyphs()
   for u in site::cards() {
     for c in (u.title ++ u.label).chars() { assert all.has(c) }
-    assert wrapped(all, u.title, 76).len() <= 3
+    assert wrapped(all, u.title, 76).len() <= 4
   }
 }

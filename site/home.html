@@ -1,16 +1,76 @@
-<div class="pool"><svg viewBox="0 0 440 141" aria-hidden="true"><use href="#agua"/></svg><canvas data-mosaic="{mosaic}" role="img" aria-label="The word agua, laid in blue tiles on the floor of a swimming pool"></canvas></div>
-
-<section class="lead deck">
+<section class="stop" data-figure="agua">
+<p class="figure" aria-hidden="true">agua</p>
+<div class="said">
 <h1>A programming language for coding agents</h1>
-<p>In Agua, the first lines of a function say what it may touch, how it can fail and what it promises. The compiler holds the code to all three, so an agent finds its mistakes before you do.</p>
-<div>
+<p>A function says what it may touch, how it can fail and what it promises. The compiler holds it to all three.</p>
 <div class="install"><code>mise use -g github:agua-lang/agua</code><button hidden>Copy</button></div>
-<p class="soft">Use <a href="https://mise.jdx.dev">mise</a> on Linux and Apple silicon. On Windows x64, <a href="/changelog/windows-host">unzip Agua</a>.</p>
+<p class="fine"><a href="https://mise.jdx.dev">mise</a> installs it on Linux and Apple silicon. On Windows x64, <a href="/changelog/windows-host">unzip Agua</a>.</p>
 </div>
 </section>
 
-<section class="band shallow">
-<div class="deck">
+<section class="plate">
+<h2>Code cannot do more than it says</h2>
+<div class="pair" data-try>
+<div>
+<pre class="panel" tabindex="0"><b>fn</b> total(prices: List&lt;Int&gt;) -&gt; Int {
+  <mark>let _ = net::send(report(prices), 5000, 1000)?</mark>
+  <b>for</b> price <b>in</b> prices <b>with</b> sum = 0 { sum + price }
+}</pre>
+</div>
+<div class="run">
+<p>An agent was asked to add up prices, and its edit also sends them to a server. The first line of the function says nothing about a network, so whoever reviews it could miss that.</p>
+<div class="wrong"><p>The compiler does not:</p>
+<pre class="term"><span><i>$ agua check cart.agua</i>
+<b class="bad">error[missing_need]</b>: this uses `net::Tcp`, which the function does not declare
+ --&gt; cart.agua:2:11
+  help: add `needs net::Tcp` to the signature, or `provide` a layer for it here</span></pre>
+<p class="after">To keep the line, the agent has to declare the network, and then that it can fail. Both show in the signature, and every caller has to agree.</p></div>
+<div class="right"><p>Without the line, the signature is the whole truth:</p>
+<pre class="term"><span><i>$ agua run cart.agua</i>
+5</span></pre></div>
+</div>
+</div>
+</section>
+
+<section class="stop" data-figure="49 m">
+<p class="figure" aria-hidden="true">49 m</p>
+<div class="said">
+<p>Deep in milliseconds: <strong>49 ms</strong> from an edit in one function of Agua’s own compiler to a new compiler.</p>
+</div>
+</section>
+
+<section class="plate night">
+<h2>Change one function, compile one function</h2>
+<p>Each dot is one of the 1,023 functions of the compiler. We edited every one of them and built it again. The other 1,022 come out of the cache.</p>
+<div class="wall" data-functions="/functions.txt?{version}"><canvas width="86" height="12"></canvas><i></i></div>
+<p class="told"><code>is_word</code> in <span>lexer.agua</span>: <strong>49 ms</strong> from the edit to a new compiler</p>
+<p class="soft">Half of them take 49 ms or less, and the slowest takes 78. The redder a dot, the slower. Medians on 16 <span class="whole">x86-64</span> cores.</p>
+</section>
+
+<section class="plate night session">
+<div>
+<h2>Edit a program while it runs</h2>
+<p>A real session of <code>agua dev</code>. The program counts liters and never starts again, not even when one of its types changes. An edit with a mistake in it is not loaded.</p>
+</div>
+<ol class="live">
+<li><div><span class="asked">$ agua dev tank.agua</span><span>1 liters</span><span>2 liters</span><span>3 liters</span><span>4 liters</span><span>5 liters</span></div></li>
+<li class="edit loaded"><pre>"${tank.liters} <ins>L of water</ins>"</pre><i></i><div><span><b>loaded     show</b></span><span>6 L of water</span><span>7 L of water</span><span>8 L of water</span><span>9 L of water</span></div></li>
+<li class="edit loaded"><pre>struct Tank {
+  liters: Int,
+  <ins>notes: List&lt;Str&gt;</ins>
+}</pre><i></i><div><span><b>loaded     Tank, main</b></span><span>10 L of water</span><span>11 L of water</span><span>12 L of water</span><span>13 L of water</span></div></li>
+<li class="edit refused"><pre>"${tank.liters} L of <ins>${name}</ins>"</pre><i></i><div><span><b>refused    the old code keeps running</b></span><span>there is no `name` here</span><span>14 L of water</span><span>15 L of water</span><span>16 L of water</span><span>17 L of water</span></div></li>
+</ol>
+</section>
+
+<section class="stop" data-figure="500 m">
+<p class="figure" aria-hidden="true">500 m</p>
+<div class="said">
+<p>Deep in inputs: <strong>500</strong> are what <code>agua test</code> tries on every contract, without a test that anyone wrote.</p>
+</div>
+</section>
+
+<section class="plate">
 <h2>It looks for the input that breaks your code</h2>
 <div class="pair" data-try>
 <div>
@@ -32,7 +92,7 @@
 }</pre>
 </div>
 <div class="run">
-<p>This function promises to take exactly <code>amount</code>, and an account can never be below zero. One part of it lets a coin too much through. Nobody wrote a test for that.</p>
+<p>This function promises to take exactly <code>amount</code>, and an account can never be below zero. One part of it lets a coin too much through.</p>
 <div class="wrong"><p>With the <code>+ 1</code>, <code>agua test</code> finds the smallest input that breaks it:</p>
 <pre class="term"><span><i>$ agua test bank.agua</i>
 <b class="bad">FAIL  withdraw</b>
@@ -45,68 +105,38 @@
 <b>proved</b>      withdraw</span></pre></div>
 </div>
 </div>
-</div>
 </section>
 
-<section class="band deep">
-<div class="deck">
+<section class="stop" data-figure="5,579 m">
+<p class="figure" aria-hidden="true">5,579 m</p>
 <div class="said">
-<h2>Edit a program while it runs</h2>
-<p>A real session of <code>agua dev</code>. The program counts liters and never starts again, not even when one of its types changes. An edit with a mistake in it is not loaded.</p>
-</div>
-<ol class="live">
-<li><div><span class="asked">$ agua dev tank.agua</span><span>1 liters</span><span>2 liters</span><span>3 liters</span><span>4 liters</span><span>5 liters</span></div></li>
-<li class="edit loaded"><pre>"${tank.liters} <ins>L of water</ins>"</pre><i></i><div><span><b>loaded     show</b></span><span>6 L of water</span><span>7 L of water</span><span>8 L of water</span><span>9 L of water</span></div></li>
-<li class="edit loaded"><pre>struct Tank {
-  liters: Int,
-  <ins>notes: List&lt;Str&gt;</ins>
-}</pre><i></i><div><span><b>loaded     Tank, main</b></span><span>10 L of water</span><span>11 L of water</span><span>12 L of water</span><span>13 L of water</span></div></li>
-<li class="edit refused"><pre>"${tank.liters} L of <ins>${name}</ins>"</pre><i></i><div><span><b>refused    the old code keeps running</b></span><span>there is no `name` here</span><span>14 L of water</span><span>15 L of water</span><span>16 L of water</span><span>17 L of water</span></div></li>
-</ol>
+<p>Deep in bytes: <strong>5,579</strong> are a whole program that prints “hello, world” on Linux. Agua writes it without a C compiler or a linker.</p>
+<p><a class="button" href="/playground?target=linux-x64">Build one in your browser</a></p>
 </div>
 </section>
 
-<section class="story">
-<div class="deck">
-<h2>Change one function, compile one function</h2>
-<p>Each tile is one of the 816 functions of Agua’s own compiler. We edited every one of them and built the compiler again. The other 815 come out of the cache.</p>
-</div>
-<div class="wall" data-functions="/functions.txt?{version}"><canvas class="tiles" width="68" height="12"></canvas><i></i></div>
-<div class="under deck">
-<p class="told"><code>is_word</code> in <span>lexer.agua</span>: <strong>28 ms</strong> from the edit to a new compiler</p>
-<p class="soft">Half of them take 27 ms or less, and the slowest takes 36. With nothing cached it is 92 ms, and with nothing changed 3 ms. Medians on 16 <span class="whole">x86-64</span> cores.</p>
+<section class="stop" data-figure="10,935 m">
+<p class="figure" aria-hidden="true">10,935 m</p>
+<div class="said">
+<p>The bottom of the sea, and the place to start.</p>
+<div class="install"><code>mise use -g github:agua-lang/agua</code><button hidden>Copy</button></div>
+<p><a class="button" href="/guide">Write a first program</a></p>
 </div>
 </section>
 
-<section class="story deck scale">
-<div>
-<h2>A program contains only what it uses</h2>
-<p>Agua writes the executable itself, without a C compiler or a linker. These are two programs that print “hello, world”. Each tile is about 1,100 bytes.</p>
-<p class="soft">Linux <span class="whole">x86-64</span>. Zig 0.17.1 with <code>ReleaseSmall</code>, stripped and <span class="whole">single-threaded</span>. A Zig program that skips the standard library is smaller still, at 1.7 KB.</p>
-</div>
-<div class="squares">
-<div><i style="--n: 12; --glaze: var(--aqua)"></i><strong>160,288 bytes</strong>Zig, with its standard library</div>
-<div><i style="--n: 2; --glaze: var(--cobalt)"></i><strong>4,486 bytes</strong>Agua</div>
-</div>
-</section>
-
-<section class="story deck">
+<section class="plate">
 <h2>Where it runs</h2>
 <table class="rows">
 <tr><th scope="row">Linux</th><td><span class="whole">x86-64</span> and ARM64</td><td>Works</td></tr>
 <tr><th scope="row">macOS</th><td>Intel and Apple silicon</td><td>Works</td></tr>
-<tr><th scope="row">WebAssembly</th><td>It serves this page. <code>agua test</code> and <code>agua dev</code> do not run there.</td><td>In part</td></tr>
+<tr><th scope="row">WebAssembly</th><td>It serves this page, and the <a href="/playground">playground</a> runs on it. <code>agua test</code> and <code>agua dev</code> do not run there.</td><td>In part</td></tr>
 <tr><th scope="row">Windows</th><td>Download for <span class="whole">x86-64</span>. Build for x86-64 and ARM64. <code>parallel for</code> runs in order.</td><td>Works</td></tr>
 <tr><th scope="row">iOS and Android</th><td>Programs without a screen. We have only run them in simulators.</td><td>In part</td></tr>
 </table>
 </section>
 
-<section class="tiled close">
-<div class="deck">
-<div class="slab">
+<section class="plate warm">
 <h2>Packages are called gotas</h2>
 <p>That is Spanish for drops. A gota says which services it needs, such as files or the network, and your program decides whether it gets them.</p>
 <p><a class="button" href="/gotas">Find a gota</a></p>
-</div>
-</div>
 </section>

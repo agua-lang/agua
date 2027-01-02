@@ -30,7 +30,7 @@ jobs:
       - run: ./build.sh
       - run: build/agua run tests/run.agua build/agua
       - run: build/agua build registry --worker -o build/registry
-      - run: sh tools/highlight.sh
+      - run: sh tools/assets.sh
       # Nothing published after that day gets in, not even through what Wrangler itself depends on.
       - run: npm install --prefix "$RUNNER_TEMP/wrangler" --before 2026-12-23 --no-audit --no-fund wrangler@4.177.0
       - name: Write the settings

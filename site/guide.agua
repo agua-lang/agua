@@ -1,0 +1,213 @@
+// The language guide at /guide, one page for each chapter of docs/language.md. A gota can only embed files of its own folder,
+// so tools/pages.agua reads the document while building and writes the pages, which Cloudflare serves without a program.
+
+struct Chapter { slug: Str, title: Str, lines: List<Str> }
+
+// A file to serve, and where.
+pub struct File { path: Str, text: Str }
+
+pub fn guide_files(document: Str) -> List<File> {
+  let all = chapters(document)
+  let places = anchors(all)
+  let contents = File { path: "guide.html", text: framed(contents_page(all)) }
+  let pages = for i in 0..all.len() with files = [contents] { files.push(File { path: "guide/${all[i].slug}.html", text: framed(chapter_page(all, i, places)) }) }
+  pages.push(File { path: "guide.md", text: document }).push(File { path: "sitemap.xml", text: sitemap(all) })
+}
+
+pub fn guide_cards(document: Str) -> List<Card> {
+  for c in chapters(document) with cards = [] { cards.push(chapter_card(c)) }
+}
+
+fn guide_card() -> Card { Card { path: "/guide", file: "guide.png", title: "The language guide", label: "agua-lang.org" } }
+
+fn chapter_card(c: Chapter) -> Card { Card { path: "/guide/${c.slug}", file: "guide/${c.slug}.png", title: c.title, label: "Guide" } }
+
+// ---- Chapters ----
+
+// What comes before the first chapter has no title.
+fn chapters(document: Str) -> List<Chapter> {
+  let all = for line in document.split("\n") with all = [Chapter { slug: "", title: "", lines: [] }] {
+    if line.starts_with("## ") {
+      let title = line.slice(3, line.size())
+      all.push(Chapter { slug: slug(title), title, lines: [] })
+    } else if line.starts_with("# ") && all.len() == 1 {
+      all
+    } else {
+      let last = all[all.len() - 1]
+      all.set(all.len() - 1, Chapter { ..last, lines: last.lines.push(line) })
+    }
+  }
+  for c in all with named = [] { if c.title == "" { named } else { named.push(c) } }
+}
+
+// The name that GitHub gives to a heading.
+fn slug(title: Str) -> Str {
+  for c in title.chars() with out = "" {
+    let code = c.byte(0)
+    if c == " " { "${out}-" }
+    else if code >= 65 && code <= 90 { "${out}${"abcdefghijklmnopqrstuvwxyz".slice(code - 65, code - 64)}" }
+    else if code >= 97 && code <= 122 || code >= 48 && code <= 57 || c == "-" || c == "_" { "${out}${c}" }
+    else { out }
+  }
+}
+
+// Where each heading of the document is now.
+fn anchors(all: List<Chapter>) -> Map<Str, Str> {
+  for c in all with places = map() {
+    let here = "/guide/${c.slug}"
+    for title in parts(c) with places = places.put("#${c.slug}", here) { places.put("#${slug(title)}", "${here}#${slug(title)}") }
+  }
+}
+
+fn parts(c: Chapter) -> List<Str> {
+  for line in c.lines with titles = [] { if line.starts_with("### ") { titles.push(line.slice(4, line.size())) } else { titles } }
+}
+
+// ---- Pages ----
+
+fn contents_page(all: List<Chapter>) -> Page {
+  let rows = for c in all with rows = "" {
+    let inside = for title in parts(c) with out = "" { "${out}<li><a href=\"/guide/${c.slug}#${slug(title)}\">${escaped(title)}</a></li>" }
+    "${rows}<li><h2><a href=\"/guide/${c.slug}\">${escaped(c.title)}</a></h2>${if inside == "" { "" } else { "<ul>${inside}</ul>" }}</li>\n"
+  }
+  let about = "Everything that works in Agua today: values, failures, contracts, proofs, services, processes, packages and servers."
+  let title = deep_title("Guide", 9)
+  let start = embed "start.html"
+  let body = "${title}<div class=\"deck reading\">${start}<h2>Chapters</h2>\n<ol class=\"contents\">\n${rows}</ol></div>"
+  Page { here: "/guide", title: "Guide", about, head: preview(guide_card(), about), body }
+}
+
+fn chapter_page(all: List<Chapter>, i: Int, places: Map<Str, Str>) -> Page requires i >= 0 && i < all.len() {
+  let c = all[i]
+  let links = for one in all with out = "" { "${out}<li><a href=\"/guide/${one.slug}\"${if one.slug == c.slug { " aria-current=\"page\"" } else { "" }}>${escaped(one.title)}</a></li>\n" }
+  let before = if i == 0 { "" } else { "<a rel=\"prev\" href=\"/guide/${all[i - 1].slug}\">${escaped(all[i - 1].title)}</a>" }
+  let after = match all.get(i + 1) {
+    Some(next) => "<a rel=\"next\" href=\"/guide/${next.slug}\">${escaped(next.title)}</a>"
+    None => ""
+  }
+  let about = "${c.title} in Agua, the programming language for coding agents."
+  let around = "<nav class=\"chapters\" aria-label=\"Chapters\"><ol>\n${links}</ol></nav>"
+  let body = "${deep_title(c.title, 10 + i * 27 / all.len())}<div class=\"deck guide\">${around}\n<article class=\"reading\">${html(c.lines, 0, "", places)}<nav class=\"pages\" aria-label=\"Next\">${before}${after}</nav></article></div>"
+  Page { here: "/guide", title: c.title, about, head: preview(chapter_card(c), about), body }
+}
+
+fn sitemap(all: List<Chapter>) -> Str {
+  let first = for path in ["/", "/guide", "/playground", "/gotas", "/changelog"] with urls = "" { urls ++ address(path) }
+  let guide = for c in all with urls = first { urls ++ address("/guide/${c.slug}") }
+  let urls = for u in updates() with urls = guide { urls ++ address("/changelog/${u.slug}") }
+  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n${urls}</urlset>\n"
+}
+
+fn address(path: Str) -> Str { "<url><loc>https://agua-lang.org${path}</loc></url>\n" }
+
+// ---- The part of Markdown that the guide uses ----
+
+fn html(lines: List<Str>, i: Int, out: Str, places: Map<Str, Str>) -> Str requires i >= 0 {
+  if i >= lines.len() { out } else {
+    let line = lines[i]
+    if line == "" {
+      html(lines, i + 1, out, places)
+    } else if line.starts_with("```") {
+      let end = fence(lines, i + 1)
+      let kind = if line == "```" { "" } else { " class=\"language-agua\"" }
+      let code = for k in i + 1..end with code = "" { "${code}${escaped(lines[k])}\n" }
+      html(lines, end + 1, "${out}<pre class=\"panel\" tabindex=\"0\"><code${kind}>${code}</code></pre>\n", places)
+    } else if line.starts_with("### ") {
+      let title = line.slice(4, line.size())
+      html(lines, i + 1, "${out}<h2 id=\"${slug(title)}\">${escaped(title)}</h2>\n", places)
+    } else if line.starts_with("|") {
+      let end = block_end(lines, i)
+      let rows = for k in i + 2..end with rows = "" { "${rows}<tr>${cells(lines[k], "td", places)}</tr>\n" }
+      html(lines, end, "${out}<div class=\"table\" tabindex=\"0\"><table><thead><tr>${cells(line, "th", places)}</tr></thead><tbody>\n${rows}</tbody></table></div>\n", places)
+    } else if line.starts_with("- ") {
+      let end = block_end(lines, i)
+      let items = for k in i..end with items = [] {
+        if lines[k].starts_with("- ") { items.push(lines[k].slice(2, lines[k].size())) }
+        else { items.set(items.len() - 1, "${items[items.len() - 1]} ${lines[k].trim()}") }
+      }
+      let list = for item in items with list = "" { "${list}<li>${inline(item, 0, "", places)}</li>\n" }
+      html(lines, end, "${out}<ul>\n${list}</ul>\n", places)
+    } else {
+      let end = block_end(lines, i)
+      html(lines, end, "${out}<p>${inline(for k in i..end with text = "" { if text == "" { lines[k] } else { "${text}\n${lines[k]}" } }, 0, "", places)}</p>\n", places)
+    }
+  }
+}
+
+fn fence(lines: List<Str>, i: Int) -> Int { if i >= lines.len() || lines[i] == "```" { i } else { fence(lines, i + 1) } }
+
+// Lists, tables and paragraphs go on until an empty line.
+fn block_end(lines: List<Str>, i: Int) -> Int { if i >= lines.len() || lines[i] == "" { i } else { block_end(lines, i + 1) } }
+
+fn cells(row: Str, kind: Str, places: Map<Str, Str>) -> Str {
+  let all = row.split("|")
+  for k in 1..all.len() - 1 with out = "" { "${out}<${kind}>${inline(all[k].trim(), 0, "", places)}</${kind}>" }
+}
+
+// Code, links, addresses and bold words from `i` on. What does not end stays as it is.
+fn inline(text: Str, i: Int, out: Str, places: Map<Str, Str>) -> Str {
+  if i >= text.size() {
+    out
+  } else {
+    let code = ending(text, i, "`", "`")
+    let bold = ending(text, i, "**", "**")
+    let middle = ending(text, i, "[", "](")
+    let link = if middle == 0 { 0 } else { ending(text, middle, "](", ")") }
+    if code > 0 {
+      inline(text, code + 1, "${out}<code>${escaped(text.slice(i + 1, code))}</code>", places)
+    } else if bold > 0 {
+      inline(text, bold + 2, "${out}<strong>${inline(text.slice(i + 2, bold), 0, "", places)}</strong>", places)
+    } else if link > 0 {
+      let words = inline(text.slice(i + 1, middle), 0, "", places)
+      inline(text, link + 1, "${out}<a href=\"${escaped(target(text.slice(middle + 2, link), places))}\">${words}</a>", places)
+    } else if text.has_at(i, "https://") {
+      let end = address_end(text, i)
+      let address = escaped(text.slice(i, end))
+      inline(text, end, "${out}<a href=\"${address}\">${address}</a>", places)
+    } else {
+      let end = text_end(text, i + 1)
+      inline(text, end, "${out}${escaped(text.slice(i, end))}", places)
+    }
+  }
+}
+
+// Where what starts at `i` with `open` has its `close`, or 0.
+fn ending(text: Str, i: Int, open: Str, close: Str) -> Int {
+  if text.has_at(i, open) { text.find_text(close, i + open.size()).or(0) } else { 0 }
+}
+
+fn text_end(text: Str, i: Int) -> Int {
+  if i >= text.size() || text.has_at(i, "`") || text.has_at(i, "**") || text.has_at(i, "[") || text.has_at(i, "https://") { i } else { text_end(text, i + 1) }
+}
+
+// A period or a comma after an address belongs to the sentence.
+fn address_end(text: Str, i: Int) -> Int {
+  if i >= text.size() || " \n,)".chars().contains(text.slice(i, i + 1)) || text.has_at(i, ".") && (i + 1 == text.size() || text.has_at(i, ". ") || text.has_at(i, ".\n")) { i } else { address_end(text, i + 1) }
+}
+
+// Links in the document are relative to docs/. What is not on this site is on GitHub.
+fn target(link: Str, places: Map<Str, Str>) -> Str {
+  let source = "https://github.com/agua-lang/agua/blob/main/"
+  if link.starts_with("#") { places.lookup(link).or("/guide") }
+  else if link.starts_with("https://") { link }
+  else if link.starts_with("../") { source ++ link.slice(3, link.size()) }
+  else { "${source}docs/${link}" }
+}
+
+test "chapters become pages that link to each other" {
+  let document = "# Guide\n\nHello.\n\n## Values & types\n\nSee [`f(x)`](#more) and [files](files.md#a), [io](../packages/io).\n\n### More\n\n## Tests\n\n[Back](#values--types)"
+  let files = guide_files(document)
+  assert for f in files with paths = [] { paths.push(f.path) } == ["guide.html", "guide/values--types.html", "guide/tests.html", "guide.md", "sitemap.xml"]
+  let all = chapters(document)
+  assert html(all[0].lines, 0, "", anchors(all)) == "<p>See <a href=\"/guide/values--types#more\"><code>f(x)</code></a> and <a href=\"https://github.com/agua-lang/agua/blob/main/docs/files.md#a\">files</a>, <a href=\"https://github.com/agua-lang/agua/blob/main/packages/io\">io</a>.</p>\n<h2 id=\"more\">More</h2>\n"
+  assert html(all[1].lines, 0, "", anchors(all)) == "<p><a href=\"/guide/values--types\">Back</a></p>\n"
+}
+
+test "text that is no Markdown stays as it is" {
+  assert inline("a [b and ** c ` é](", 0, "", map()) == "a [b and ** c ` é]("
+}
+
+test "the Markdown of the guide" {
+  let lines = "- **`a < b`** and\n  more\n- see https://agua-lang.org/gotas. Then\n\n| On | It |\n|---|---|\n| `[x]` | **y** |\n\n```rust\nlet a = [1](b) ** 2\n\n## not a heading\n```\n\n```\nplain\n```".split("\n")
+  assert html(lines, 0, "", map()) == "<ul>\n<li><strong><code>a &lt; b</code></strong> and more</li>\n<li>see <a href=\"https://agua-lang.org/gotas\">https://agua-lang.org/gotas</a>. Then</li>\n</ul>\n<div class=\"table\" tabindex=\"0\"><table><thead><tr><th>On</th><th>It</th></tr></thead><tbody>\n<tr><td><code>[x]</code></td><td><strong>y</strong></td></tr>\n</tbody></table></div>\n<pre class=\"panel\" tabindex=\"0\"><code class=\"language-agua\">let a = [1](b) ** 2\n\n## not a heading\n</code></pre>\n<pre class=\"panel\" tabindex=\"0\"><code>plain\n</code></pre>\n"
+}

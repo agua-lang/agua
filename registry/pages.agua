@@ -19,7 +19,7 @@ fn page_with(status: Int, title: Str, head: Str, s: Option<Session>, body: Str) 
   }
   let looks = bytes_of(embed "style.css").digest(1)
   // The body goes in last, so that nothing in it is taken for a place to fill in.
-  let html = (embed "layout.html").split("{title}").join("${escaped(title)}</title>${head}").split("{site}").join("${site::version()}").split("{version}").join("${looks}").split("{wordmark}").join(site::wordmark()).split("{you}").join(you).split("{body}").join(body)
+  let html = (embed "layout.html").split("{title}").join("${escaped(title)}</title>${head}").split("{site}").join("${site::version()}").split("{version}").join("${looks}").split("{top}").join(site::top("/gotas")).split("{foot}").join(site::foot()).split("{you}").join(you).split("{body}").join(body)
   Response { status, headers: [Header { name: "content-type", value: "text/html; charset=utf-8" }], body: html }
 }
 

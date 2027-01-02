@@ -388,12 +388,14 @@ export async function play(serve, mails, sql, agua) {
     const path = links.pop()
     if (seen.has(path)) continue
     seen.add(path)
+    // Cloudflare serves these before it runs the Worker.
+    if (path.startsWith('/guide')) continue
     const answer = await load(path)
     assert.ok(answer.status === 200 || path === '/gotas/sign-in', `${path} answers ${answer.status}`)
     if (!answer.headers.get('content-type')?.startsWith('text/html')) continue
     const html = await answer.text()
     for (const [, link] of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) links.push(link)
-    if (path === '/' || path === '/gotas' || path.startsWith('/changelog') || path.startsWith('/@')) {
+    if (path === '/' || path === '/gotas' || path === '/playground' || path.startsWith('/changelog') || path.startsWith('/@')) {
       const tags = Object.fromEntries([...html.matchAll(/<meta (?:property|name)="([^"]+)" content="([^"]+)"/g)].map(m => m.slice(1)))
       assert.equal(tags['twitter:card'], 'summary_large_image', path)
       for (const field of ['image', 'title', 'description']) {
@@ -408,7 +410,7 @@ export async function play(serve, mails, sql, agua) {
   }
   assert.ok([...seen].some(link => link.startsWith('/changelog/')))
   is(await nobody.ask('/image/changelog/nothing.png'), 404)
-  for (const path of ['/', '/pool.js', '/style.css', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
+  for (const path of ['/', '/guide', '/playground', '/playground.js', '/llms.txt', '/descent.js', '/page.js', '/style.css', '/gotas', '/gotas/you', '/gotas/log', '/gotas/style.css', '/font.css', '/icon.svg', '/@ada', '/@ada/web']) assert.ok([...seen].some(link => link.split('?')[0] === path), `no link to ${path}`)
   for (const path of ['/you', '/log', '/files/ada/web/1.1.0', '/gotas/@ada/web', '/nothing']) assert.equal((await load(path)).status, 404, path)
 
   // Every entry of the log vouches for the one before.
