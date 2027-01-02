@@ -1,0 +1,154 @@
+// ---- Signals ----
+//
+// No handler runs. A thread for each signal that something asked for waits with that signal blocked everywhere, so it arrives
+// there and nowhere else. If a ticket wants it, it goes to the ticket. Otherwise it does what it would do without Agua, so a
+// second Ctrl-C ends a program that hangs after the first.
+//
+// At 14592 in the async page, 32 bytes for each signal: 1 while a ticket wants it, the slot of that ticket, which only the
+// owner clears, 1 once the thread is done with the slot, and the number of the signal plus 1 once
+// there is a thread, with 256 more if Darwin has to be kept from ignoring it. Then the mask that the program started
+// with, which children get, and whether it is known.
+fn rt_signal_number(i: Int) -> Int {
+  if i == 0 { 2 } else if i == 1 { 15 } else if i == 2 { 1 } else if i == 4 { 28 } else if i == 5 { 3 }
+  else if rt_on("macos") { 19 } else if rt_on("ios") { 19 } else { 18 }
+}
+fn rt_signal_cell(page: Int, i: Int) -> Int { page + 14592 + i * 32 }
+fn rt_signal_bit(i: Int) -> Int { rt_shl(1, rt_signal_number(i) - 1) }
+
+// 0 blocks these signals in this thread, 1 lets them through and 2 blocks these alone. Returns what was blocked.
+fn rt_signal_mask(how: Int, bits: Int) -> Int {
+  if rt_on("windows") { 0 } else if rt_on("wasm") { 0 } else {
+    let sets = rt_alloc(16)
+    rt_store(sets, bits)
+    rt_store(sets + 8, 0)
+    if rt_syscall(14, how, sets, sets + 8, 8, 0, 0) != 0 { rt_die(rt_ptr("cannot block signals")) }
+    let old = rt_load(sets + 8)
+    rt_give_back(sets, 16)
+    old
+  }
+}
+// What a new thread of the runtime starts with, so that no signal ends the program there while its owner waits for it.
+// Returns what to go back to.
+fn rt_signals_held() -> Int {
+  let old = rt_signal_mask(0, for i in 0..6 with bits = 0 { bit_or(bits, rt_signal_bit(i)) })
+  let page = rt_load(rt_global(17416))
+  if page != 0 && rt_load(page + 14792) == 0 { rt_store(page + 14784, old); rt_store(page + 14792, 1) }
+  old
+}
+// A child starts with the signals that this program started with. It shares this memory until it runs its own program.
+fn rt_signals_for_child() {
+  let page = rt_load(rt_global(17416))
+  if page != 0 && rt_load(page + 14792) != 0 {
+    if rt_on("macos") { rt_signals_ignored(page) } else if rt_on("ios") { rt_signals_ignored(page) } else {}
+    let _ = rt_syscall(14, 2, page + 14784, 0, 8, 0, 0)
+  }
+}
+
+// Makes sure that a thread waits for the signal. Until a ticket wants it, the signal does what it always did.
+fn rt_signal_watch(i: Int) -> Bool {
+  let page = rt_async_page()
+  let cell = rt_signal_cell(page, i)
+  if page == 0 { false } else if rt_load(cell + 24) != 0 { true } else {
+    let old = rt_signals_held()
+    let ignored = if rt_on("macos") { rt_signal_kept(rt_signal_number(i), i == 4) }
+      else if rt_on("ios") { rt_signal_kept(rt_signal_number(i), i == 4) } else { false }
+    rt_store(cell + 24, if ignored { i + 257 } else { i + 1 })
+    let ok = rt_async_spawn(rt_worker_address("rt_signal_worker"), cell)
+    if !ok { rt_store(cell + 24, 0) }
+    let _ = rt_signal_mask(2, if ok { bit_or(old, rt_signal_bit(i)) } else { old })
+    ok
+  }
+}
+fn rt_signal_worker(cell: Int) -> Int {
+  let i = bit_and(rt_load(cell + 24), 255) - 1
+  rt_store(rt_global(17416), cell - 14592 - i * 32)
+  rt_signal_loop(cell, i, rt_alloc(16))
+}
+fn rt_signal_loop(cell: Int, i: Int, room: Int) -> Int {
+  rt_store(room, rt_signal_bit(i))
+  if rt_syscall(128, room, 0, 0, 8, room + 8, 0) >= 0 {
+    if rt_claim(cell, -1) == 1 {
+      let slot = rt_load(cell + 8)
+      let first = rt_claim(slot + 32, 1) == 0
+      if first { rt_store(slot + 56, i); rt_async_publish(slot) }
+      let _ = rt_claim(cell + 16, 1)
+      // Another signal of the same ticket was faster.
+      if !first { rt_signal_default(cell, i) }
+    } else {
+      let _ = rt_claim(cell, 1)
+      rt_signal_default(cell, i)
+    }
+  }
+  rt_signal_loop(cell, i, room)
+}
+// What the signal does when nobody asked for it. Only this thread lets it through, and the kernel does the rest.
+fn rt_signal_default(cell: Int, i: Int) {
+  if i != 3 && i != 4 && rt_load(cell + 24) < 256 {
+    let _ = rt_signal_mask(1, rt_signal_bit(i))
+    let _ = rt_syscall(62, rt_syscall(39, 0, 0, 0, 0, 0, 0), rt_signal_number(i), 0, 0, 0, 0)
+    let _ = rt_signal_mask(0, rt_signal_bit(i))
+  }
+}
+
+fn host_Signals_next(signals: Int, t: Int, e: Int) -> Int fails Int {
+  let n = rt_load(signals + 16)
+  let bits = for k in 0..n with bits = 0 { bit_or(bits, rt_shl(1, rt_load(rt_load(signals + 32 + k * 8) + 16))) }
+  rt_rel(signals)
+  let threads = if rt_on("wasm") { false } else if rt_on("windows") { false } else { true }
+  if !threads { fail rt_case(e, 6) }
+  if n == 0 { fail rt_case(e, 4) }
+  let page = rt_async_page()
+  let wanted = for i in 0..5 with wanted = page == 0 { wanted || bit_and(bits, rt_shl(1, i)) != 0 && rt_load(rt_signal_cell(page, i) + 8) != 0 }
+  if wanted { fail rt_case(e, if page == 0 { 0 } else { 5 }) }
+  let slot = rt_async_reserve(5)
+  if slot == 0 { fail rt_case(e, 0) }
+  let ready = if rt_on("wasm") { false } else { for i in 0..5 with ok = true { ok && (bit_and(bits, rt_shl(1, i)) == 0 || rt_signal_watch(i)) } }
+  if !ready { rt_async_release(slot); fail rt_case(e, 6) }
+  rt_store(slot + 32, 0)
+  for i in 0..5 {
+    if bit_and(bits, rt_shl(1, i)) != 0 {
+      let cell = rt_signal_cell(page, i)
+      rt_store(cell + 8, slot)
+      rt_store(cell + 16, 0)
+      let _ = rt_claim(cell, 1)
+    }
+  }
+  rt_async_ticket(slot, t)
+}
+// Afterwards no thread uses the slot.
+fn rt_signals_over(slot: Int) {
+  let page = rt_load(rt_global(17416))
+  for i in 0..5 {
+    let cell = rt_signal_cell(page, i)
+    if rt_load(cell + 8) == slot {
+      if rt_claim(cell, -1) != 1 {
+        let _ = rt_claim(cell, 1)
+        rt_signal_done(cell)
+      }
+      rt_store(cell + 8, 0)
+    }
+  }
+  rt_async_release(slot)
+}
+// The thread took the ticket already and needs a few instructions more.
+fn rt_signal_done(cell: Int) { if rt_claim(cell + 16, 0) == 0 { rt_signal_done(cell) } }
+
+fn host_Signals_collect(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 5)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  if !rt_async_done(slot) { rt_none(t) } else {
+    let signal = rt_load(slot + 56)
+    rt_signals_over(slot)
+    rt_some(t, rt_case(rt_field_type(t, 1), signal))
+  }
+}
+// A signal that has come is not lost: the ticket stays, and `collect` says which one it was.
+fn host_Signals_cancel(ticket: Int, t: Int, e: Int) -> Int fails Int {
+  let slot = rt_async_find(ticket, 5)
+  rt_rel(ticket)
+  if slot == 0 { fail rt_case(e, 1) }
+  if rt_claim(slot + 32, 1) != 0 { fail rt_case(e, 3) }
+  rt_signals_over(slot)
+  0
+}

@@ -1117,6 +1117,109 @@ static R host_Timer_cancel(P ticket, Type *t, Type *e) {
   return (R){0, 0};
 }
 
+// Signals. As in runtime/signals.agua, a thread for each signal waits with it blocked everywhere.
+static const int signal_numbers[6] = {SIGINT, SIGTERM, SIGHUP, SIGCONT, SIGWINCH, SIGQUIT};
+static sigset_t inherited_mask;
+static bool mask_known;
+static struct { Completion *wanted; bool watched, ignored; } signal_cells[6];
+static I signal_came[64];
+
+// A new thread starts with these blocked. Returns what to go back to.
+static sigset_t signals_held(void) {
+  sigset_t held, old;
+  sigemptyset(&held);
+  for (int i = 0; i < 6; i++) sigaddset(&held, signal_numbers[i]);
+  pthread_sigmask(SIG_BLOCK, &held, &old);
+  if (!mask_known) { inherited_mask = old; mask_known = true; }
+  return old;
+}
+static int start_thread(void *(*work)(void *), void *with) {
+  sigset_t old = signals_held();
+  pthread_t thread;
+  int error = pthread_create(&thread, NULL, work, with);
+  if (!error) pthread_detach(thread);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  return error;
+}
+static void nothing(int signal) {}
+static void *signal_worker(void *which) {
+  I i = (I)which;
+  sigset_t one;
+  sigemptyset(&one);
+  sigaddset(&one, signal_numbers[i]);
+  for (;;) {
+    int got;
+    if (sigwait(&one, &got)) continue;
+    pthread_mutex_lock(&completion_lock);
+    Completion *c = signal_cells[i].wanted;
+    bool ours = c && !c->done;
+    if (ours) {
+      signal_came[c - completions] = i;
+      c->done = true;
+      pthread_cond_broadcast(&completed);
+    }
+    pthread_mutex_unlock(&completion_lock);
+    if (ours || i == 3 || i == 4 || signal_cells[i].ignored) continue;
+    pthread_sigmask(SIG_UNBLOCK, &one, NULL);
+    kill(getpid(), signal_numbers[i]);
+    pthread_sigmask(SIG_BLOCK, &one, NULL);
+  }
+}
+static bool signal_watch(I i) {
+  if (signal_cells[i].watched) return true;
+  sigset_t old = signals_held();
+#ifdef __APPLE__
+  // Darwin drops a signal that the process ignores, by itself or by default, even if a thread waits for it.
+  struct sigaction was;
+  sigaction(signal_numbers[i], NULL, &was);
+  signal_cells[i].ignored = was.sa_handler == SIG_IGN;
+  if (i == 4 || signal_cells[i].ignored) signal(signal_numbers[i], nothing);
+#endif
+  bool ok = !start_thread(signal_worker, (void *)i);
+  if (ok) sigaddset(&old, signal_numbers[i]);
+  signal_cells[i].watched = ok;
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  return ok;
+}
+static R host_Signals_next(P signals, Type *t, Type *e) {
+  I bits = 0;
+  for (I k = 0; k < L(signals)->len; k++) bits |= 1 << D(L(signals)->v[k])->tag;
+  rel(signals);
+  if (!bits) return async_error(e, 4);
+  for (I i = 0; i < 5; i++) if (bits >> i & 1 && signal_cells[i].wanted) return async_error(e, 5);
+  Completion *c = reserve_completion(5);
+  if (!c) return async_error(e, 0);
+  for (I i = 0; i < 5; i++) if (bits >> i & 1 && !signal_watch(i)) { c->id = 0; return async_error(e, 6); }
+  pthread_mutex_lock(&completion_lock);
+  for (I i = 0; i < 5; i++) if (bits >> i & 1) signal_cells[i].wanted = c;
+  pthread_mutex_unlock(&completion_lock);
+  return (R){0, (I)wrap_data(t, 0, c->id)};
+}
+static void signals_over(Completion *c) {
+  for (I i = 0; i < 5; i++) if (signal_cells[i].wanted == c) signal_cells[i].wanted = NULL;
+  c->id = 0;
+}
+static R host_Signals_collect(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 5);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  pthread_mutex_lock(&completion_lock);
+  bool done = c->done;
+  if (done) signals_over(c);
+  pthread_mutex_unlock(&completion_lock);
+  return (R){0, (I)(done ? some(t, (I)mkdata(t->vars[1].types[0], signal_came[c - completions])) : mkdata(t, 0))};
+}
+static R host_Signals_cancel(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 5);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  pthread_mutex_lock(&completion_lock);
+  bool done = c->done;
+  if (!done) signals_over(c);
+  pthread_mutex_unlock(&completion_lock);
+  return done ? async_error(e, 3) : (R){0, 0};
+}
+
 typedef struct { I id; bool busy; int fd; P opened; } Stream;
 typedef struct {
   Completion *completion;
@@ -1229,9 +1332,7 @@ static R host_FileSystem_start(P request, Type *t, Type *e) {
   }
   if (outstanding >= 16) { error = 0; goto bad; }
   if (workers < 4 && workers <= outstanding) {
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, file_worker, NULL)) { error = 6; goto bad; }
-    pthread_detach(thread);
+    if (start_thread(file_worker, NULL)) { error = 6; goto bad; }
     workers++;
   }
   Completion *c = reserve_completion(1);
@@ -1394,7 +1495,6 @@ static bool command_ok(P command) {
   return true;
 }
 // Only the pipe worker blocks SIGPIPE. Children inherit the mask it started with.
-static sigset_t inherited_mask;
 // Keep fork out of the interval between pipe and FD_CLOEXEC on either end.
 static pthread_mutex_t inheritance = PTHREAD_MUTEX_INITIALIZER;
 // The number of the new process, or less than 0.
@@ -1412,7 +1512,8 @@ static pid_t launch(P command, int *streams, const char *folder) {
   pid_t pid = fork();
   if (pid) pthread_mutex_unlock(&inheritance);
   if (!pid) {
-    if (streams && sigprocmask(SIG_SETMASK, &inherited_mask, NULL)) _exit(127);
+    for (int i = 0; i < 6; i++) if (signal_cells[i].ignored) signal(signal_numbers[i], SIG_IGN);
+    if (mask_known && sigprocmask(SIG_SETMASK, &inherited_mask, NULL)) _exit(127);
     if (folder && chdir(folder)) _exit(127);
     if (streams) for (int i = 0; i < 3; i++) if (dup2(streams[i], i) < 0) _exit(127);
     // execvp runs unrecognized files through sh. Search PATH with execv, like the native runtime.
@@ -1516,11 +1617,7 @@ static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
   }
   static bool started;
   if (!started) {
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, process_worker, NULL)) {
-      rel(commands); rel(input); rel(dir); return async_error(e, 1);
-    }
-    pthread_detach(thread);
+    if (start_thread(process_worker, NULL)) { rel(commands); rel(input); rel(dir); return async_error(e, 1); }
     started = true;
   }
   Completion *c = reserve_completion(2);
@@ -1553,6 +1650,10 @@ static bool launch_job(Job *j) {
   for (int i = 0; i < 3; i++) {
     if (child[i] >= 0) close(child[i]);
     if (ok && fcntl(j->streams[i].fd, F_SETFL, O_NONBLOCK)) ok = false;
+#ifdef F_SETNOSIGPIPE
+    // Darwin sends SIGPIPE to the process, where the thread that blocks it cannot stop it.
+    if (ok && !i && fcntl(j->streams[i].fd, F_SETNOSIGPIPE, 1)) ok = false;
+#endif
   }
   if (ok && !S(j->data[0])->len) { close(j->streams[0].fd); j->streams[0].fd = -1; }
   return ok;
@@ -1596,7 +1697,7 @@ static void *process_worker(void *unused) {
   sigset_t blocked;
   sigemptyset(&blocked);
   sigaddset(&blocked, SIGPIPE);
-  bool safe = !pthread_sigmask(SIG_BLOCK, &blocked, &inherited_mask);
+  bool safe = !pthread_sigmask(SIG_BLOCK, &blocked, NULL);
   pthread_mutex_lock(&completion_lock);
   for (;;) {
     struct pollfd polls[192];
@@ -1650,10 +1751,6 @@ static R host_Subprocess_collect(P ticket, Type *t, Type *e) {
   D(result)->f[0] = (I)statuses;
   D(result)->f[1] = (I)keep(j->data[1]);
   D(result)->f[2] = (I)keep(j->data[2]);
-#ifdef F_SETNOSIGPIPE
-    // Darwin sends SIGPIPE to the process, where the thread that blocks it cannot stop it.
-    if (ok && !i && fcntl(j->streams[i].fd, F_SETNOSIGPIPE, 1)) ok = false;
-#endif
   free_job(j);
   return (R){0, (I)some(t, (I)result)};
 }

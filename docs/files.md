@@ -118,6 +118,43 @@ returns `false` while the time has not passed. `true` uses up the ticket, and so
 takes one of the 64 shared tickets but no worker. Zero is ready at once. A negative time or one above 2,147,483,647 fails
 with `InvalidRequest`. Timers use the same clock as `Clock.monotonic_ms()`.
 
+## End in good order
+
+`Signals.next([Interrupt, Terminate])` returns a ticket for the next of these signals, so a program can clean up before it
+ends. Wait for it together with the work:
+
+```agua
+// Runs a command. None says that someone asked this program to end, and that the command was stopped.
+fn run_until_asked(command: List<Str>) -> Option<SubprocessOutput> needs Subprocess, Signals, Async fails SubprocessError {
+  let asked = Signals.next([Interrupt, Terminate]) catch { e => trap("no signals: ${e}") }
+  let job = Subprocess.start([command], empty_bytes(), None) catch { e => {
+    Signals.cancel(asked) catch { _ => () }
+    fail e
+  } }
+  let first = Async.ready([job, asked], true) catch { e => trap("${e}") }
+  if first == Some(asked) { Subprocess.stop(job) catch { _ => () } } else { Signals.cancel(asked) catch { _ => () } }
+  let _ = Async.ready([job], true) catch { e => trap("${e}") }
+  Subprocess.collect(job) catch { JobCancelled => None, e => fail e }
+}
+```
+
+| Signal | When it comes |
+|---|---|
+| `Interrupt` | Someone pressed Ctrl-C. |
+| `Terminate` | Another program, such as a supervisor, asks this one to end. |
+| `Hangup` | The terminal went away. |
+| `Resume` | The program goes on after a pause. |
+| `Resize` | The terminal has a new size. |
+
+**A ticket takes one signal.** Without a ticket that wants it, a signal does what it does in any program: the first three end
+it, and the others do nothing. So a second Ctrl-C ends a program that hangs while it cleans up. Ask again with
+`next` to get another one. For `Resize`, ask again before you read the size, so that no change is missed. Cancel a ticket you no longer need, or it swallows the next signal.
+
+Ask before the work starts, since a signal that comes earlier ends the program. Two tickets cannot want the same signal: the
+second fails with `StreamBusy`. An empty list fails with `InvalidRequest`. `cancel` fails with `TooLate` if the signal
+came already, and then you still collect it. Programs that this one starts do not inherit any of this. Windows and WebAssembly
+have no signals, so `next` fails with `WorkerUnavailable` there.
+
 ## Limits and failures
 
 The native runtime starts up to four file workers. A blocked system call occupies its worker. `cancel` prevents work
