@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "routes", title: "Route requests to your own enum", date: "2027-01-02", version: "0.37.0",
+      summary: "Describe the paths of a server in a table, with parameters. The compiler finds a page that nothing handles.",
+      body: embed "changelog/routes.html",
+    },
+    Update {
       slug: "new-site", title: "Read the guide and run Agua in your browser", date: "2027-01-02", version: "0.36.0",
       summary: "The language guide has a page for each chapter, and a playground compiles and runs your program in the tab.",
       body: embed "changelog/new-site.html",

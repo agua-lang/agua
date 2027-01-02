@@ -1,0 +1,384 @@
+// Finds which route of a table answers a request. The table points at values of the program's own type, usually an enum,
+// so a `match` on what was found has to handle every route.
+
+// A `path` is segments after slashes, in plain text without percent escapes. `{name}` stands for one segment, and
+// `{name...}`, only at the end, for one or more.
+pub struct Route<T> { method: Str, path: Str, to: T }
+pub struct Param { name: Str, value: Str }
+pub enum Match<T> {
+  Found(T, Params),
+  // Another method works here. The text is the value of the `Allow` header.
+  WrongMethod(Str),
+  Missing,
+}
+// What a path holds for the names of its route, which `param` and `all` cut out when they are asked. The first two values have
+// fields of their own, since few routes have more. Each is where it starts times 2^32, plus where it ends.
+pub struct Params { names: List<Str>, path: Str, first: Int, second: Int, more: List<Int> }
+// The routes as `METHOD /path`.
+pub enum Problem { BadRoute(Str), Clash(Str, Str) }
+
+// Only `table` makes one that `find` can trust. `tree` starts with 16 masks for `key`, so the first node is at 16. A node
+// starts with its leaf, the node after a parameter, the leaf of a `{name...}`, and a mask and factor for `spread`. Its slots
+// follow. Each is the `key` of a fixed segment, its place in `texts` and the node after it. -1 stands for nothing.
+// The rest only saves time. `quick` has two slots for each place that `quick_hash` can give: a place in `paths`, which are the
+// plain ones without parameters, and its leaf. `starts` is 1 for each byte that may follow the first slash.
+pub struct Table<T> { tree: List<Int>, texts: List<Str>, leaves: List<Leaf<T>>, quick: List<Int>, paths: List<Str>, starts: List<Int> }
+// Every route that answers one shape of path, as one list for each field. `answers` are ready for paths without parameters.
+pub struct Leaf<T> { methods: List<Str>, routes: List<Route<T>>, names: List<List<Str>>, answers: List<Match<T>>, allow: Str }
+
+// What `table` builds on the way.
+struct Node { kids: Map<Str, Int>, one: Int, rest: Int, leaf: Int }
+struct Draft<T> { nodes: List<Node>, leaves: List<Leaf<T>> }
+
+pub fn on<T>(method: Str, path: Str, to: T) -> Route<T> { Route { method, path, to } }
+
+fn shown<T>(r: Route<T>) -> Str { "${r.method} ${r.path}" }
+
+fn letter(c: Int) -> Bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 }
+
+fn good_name(s: Str) -> Bool {
+  for i in 0..s.size() with good = s != "" {
+    let c = s.byte(i)
+    good && (letter(c) || i > 0 && c >= 48 && c <= 57)
+  }
+}
+
+fn good_method(s: Str) -> Bool {
+  for i in 0..s.size() with good = s != "" { good && (s.byte(i) >= 65 && s.byte(i) <= 90 || s.byte(i) == 45) }
+}
+
+// A colon or star would start a parameter in other routers, so it is more likely a mistake than part of an address.
+fn good_text(s: Str) -> Bool {
+  for stop in ["%", "?", "#", "{", "}"] with good = s != "." && s != ".." && !s.starts_with(":") && !s.starts_with("*") && clean(s) {
+    good && s.find_text(stop, 0) == None
+  }
+}
+
+fn clean(s: Str) -> Bool {
+  for i in 0..s.size() with good = true { good && s.byte(i) >= 32 && s.byte(i) != 127 && s.byte(i) != 92 }
+}
+
+enum Part { Text(Str), One(Str), Rest(Str) }
+
+fn part(s: Str) -> Option<Part> {
+  if !s.starts_with("{") { if good_text(s) { Some(Text(s)) } else { None } } else if !s.ends_with("}") { None } else {
+    let many = s.ends_with("...}")
+    let name = s.slice(1, s.size() - (if many { 4 } else { 1 }))
+    if !good_name(name) { None } else if many { Some(Rest(name)) } else { Some(One(name)) }
+  }
+}
+
+// The parts of a path after its first slash, or nothing if it is not one. Only the last may be empty.
+fn parts(path: Str) -> Option<List<Part>> {
+  if !path.starts_with("/") { None } else {
+    let pieces = path.slice(1, path.size()).split("/")
+    let out = for i in 0..pieces.len() with out = Some([]) {
+      match out {
+        None => None
+        Some(before) => match part(pieces[i]) {
+          Some(Text("")) => if i == pieces.len() - 1 { Some(before.push(Text(""))) } else { None }
+          Some(Rest(name)) => if i == pieces.len() - 1 { Some(before.push(Rest(name))) } else { None }
+          Some(p) => Some(before.push(p))
+          None => None
+        }
+      }
+    }
+    match out {
+      None => None
+      Some(all) => {
+        let names = names_in(all)
+        let twice = for i in 0..names.len() with twice = false { twice || for j in 0..i with same = false { same || names[i] == names[j] } }
+        if twice { None } else { Some(all) }
+      }
+    }
+  }
+}
+
+fn names_in(all: List<Part>) -> List<Str> {
+  for p in all with out = [] { match p { Text(_) => out, One(n) => out.push(n), Rest(n) => out.push(n) } }
+}
+
+fn bare() -> Node { Node { kids: map(), one: -1, rest: -1, leaf: -1 } }
+
+fn with_route<T>(leaf: Leaf<T>, r: Route<T>, names: List<Str>) -> Leaf<T> fails Problem {
+  for old in leaf.routes { if old.method == r.method { fail Clash(shown(old), shown(r)) } }
+  let routes = leaf.routes.push(r)
+  // GET answers HEAD, so it is allowed too, and named once.
+  let methods = for o in routes with out = [] { if out.contains(o.method) { out } else if o.method == "GET" && !out.contains("HEAD") { out.push("GET").push("HEAD") } else { out.push(o.method) } }
+  Leaf { methods: leaf.methods.push(r.method), routes, names: leaf.names.push(names), answers: leaf.answers.push(Found(r.to, Params { names: [], path: "", first: 0, second: 0, more: [] })), allow: methods.join(", ") }
+}
+
+fn added<T>(t: Draft<T>, r: Route<T>) -> Draft<T> fails Problem {
+  let all = match parts(r.path) { Some(all) => all, None => fail BadRoute(shown(r)) }
+  if !good_method(r.method) { fail BadRoute(shown(r)) }
+  let end = for p in all with s = (Spot { nodes: t.nodes, node: 0, leaf: -1 }) { step(s, p, t.leaves.len()) }
+  let i = if end.leaf >= 0 { end.leaf } else { end.nodes[end.node].leaf }
+  let leaf = if i >= 0 { i } else { t.leaves.len() }
+  let nodes = if end.leaf >= 0 { end.nodes } else { end.nodes.set(end.node, Node { ..end.nodes[end.node], leaf }) }
+  let old = if leaf < t.leaves.len() { t.leaves[leaf] } else { Leaf { methods: [], routes: [], names: [], answers: [], allow: "" } }
+  let new = with_route(old, r, names_in(all))?
+  Draft { nodes, leaves: if leaf < t.leaves.len() { t.leaves.set(leaf, new) } else { t.leaves.push(new) } }
+}
+
+// Where a route has got to while it is added. `leaf` is set once it ends in a `{name...}`.
+struct Spot { nodes: List<Node>, node: Int, leaf: Int }
+
+fn step(s: Spot, p: Part, next_leaf: Int) -> Spot {
+  let here = s.nodes[s.node]
+  let next = s.nodes.len()
+  match p {
+    Text(text) => match here.kids.lookup(text) {
+      Some(i) => Spot { ..s, node: i }
+      None => Spot { ..s, nodes: s.nodes.set(s.node, Node { ..here, kids: here.kids.put(text, next) }).push(bare()), node: next }
+    }
+    One(_) => if here.one >= 0 { Spot { ..s, node: here.one } } else {
+      Spot { ..s, nodes: s.nodes.set(s.node, Node { ..here, one: next }).push(bare()), node: next }
+    }
+    Rest(_) => if here.rest >= 0 { Spot { ..s, leaf: here.rest } } else {
+      Spot { ..s, nodes: s.nodes.set(s.node, Node { ..here, rest: next_leaf }), leaf: next_leaf }
+    }
+  }
+}
+
+// Checks all routes. Their order makes no difference to what `find` finds.
+pub fn table<T>(routes: List<Route<T>>) -> Table<T> fails Problem {
+  let d = for r in routes with d = (Draft { nodes: [bare()], leaves: [] }) { added(d, r)? }
+  let high = for i in 0..8 with out = [0] { out.push(shift_left(-1, 56 - 8 * i)) }
+  let masks = for i in 1..8 with out = high { out.push(shift_left(1, 8 * i) - 1) }
+  let kids = for i in 0..d.nodes.len() with out = [] { out.push(kids_of(d.nodes[i].kids.keys(), i == 0)) }
+  let places = for k in kids with out = [masks.len()] { out.push(out[out.len() - 1] + 5 + 3 * k.slots.len()) }
+  let flat = for i in 0..d.nodes.len() with s = (Flat { tree: masks, texts: [] }) {
+    let n = d.nodes[i]
+    let head = s.tree.push(n.leaf).push(if n.one < 0 { -1 } else { places[n.one] }).push(n.rest).push(kids[i].slots.len() - 1).push(kids[i].factor)
+    for text in kids[i].slots with s = (Flat { ..s, tree: head }) {
+      match text {
+        None => Flat { ..s, tree: s.tree.push(256).push(-1).push(-1) }
+        Some(text) => Flat { tree: s.tree.push(text_key(text, i == 0)).push(s.texts.len()).push(places[n.kids.lookup(text).or(0)]), texts: s.texts.push(text) }
+      }
+    }
+  }
+  let paths = (for r in routes with out = map() { if r.path.scan_ascii(" {", 0) == r.path.size() { out.put(r.path, true) } else { out } }).keys()
+  let size = for _ in 0..62 with size = 1 { if size < 4 * paths.len() { size * 2 } else { size } }
+  let empty = for _ in 0..2 * size with out = [] { out.push(-1) }
+  let quick = for i in 0..paths.len() with out = empty {
+    let at = quick_slot(out, quick_hash(paths[i], size - 1))
+    out.set(at, i).set(at + 1, flat.tree[leaf_at(flat, paths[i])])
+  }
+  let root = d.nodes[0]
+  let none = for _ in 0..256 with out = [] { out.push(if root.one >= 0 || root.rest >= 0 { 1 } else { 0 }) }
+  let starts = for text in root.kids.keys() with out = none.set(37, 1).set(63, 1) { if text == "" { out } else { out.set(text.byte(0), 1) } }
+  Table { tree: flat.tree, texts: flat.texts, leaves: d.leaves, quick, paths, starts }
+}
+fn quick_slot(quick: List<Int>, at: Int) -> Int { if quick[2 * at] < 0 { 2 * at } else { quick_slot(quick, bit_and(at + 1, quick.len() / 2 - 1)) } }
+fn quick_hash(s: Str, mask: Int) -> Int {
+  let n = s.size()
+  bit_and(n * 37 + s.byte(n - 1) * 5 + s.byte(shift_right(n, 1)) * 11, mask)
+}
+struct Flat { tree: List<Int>, texts: List<Str> }
+
+// The node of a path without parameters that is in the tree.
+fn leaf_at(f: Flat, path: Str) -> Int {
+  let ends = path.slice(1, path.size()).split("/")
+  let out = for s in ends with at = (Step { node: 16, at: 1 }) {
+    let end = at.at + s.size()
+    let k = key(path, at.at, end)
+    Step { node: kid_of(f.tree, f.texts, path, at.at, end, k, at.node, at.node + 5 + 3 * bit_and(spread(k, f.tree[at.node + 4]), f.tree[at.node + 3])), at: end + 1 }
+  }
+  out.node
+}
+struct Step { node: Int, at: Int }
+
+// The fixed segments after a node, each in the first slot from `spread` on that was free.
+struct Kids { slots: List<Option<Str>>, factor: Int, moved: Int }
+
+// Tries some factors, and takes the one that leaves the fewest segments away from their first slot.
+fn kids_of(texts: List<Str>, root: Bool) -> Kids {
+  let none = Kids { slots: [], factor: 0, moved: 0 }
+  if texts == [] { none } else {
+    let size = for _ in 0..62 with size = 1 { if size < 2 * texts.len() { size * 2 } else { size } }
+    for i in 0..32 with best = placed(texts, root, size, 663608941) {
+      if best.moved == 0 { best } else {
+        let next = placed(texts, root, size, 663608941 + 2 * (i + 1) * 16777259)
+        if next.moved < best.moved { next } else { best }
+      }
+    }
+  }
+}
+
+fn placed(texts: List<Str>, root: Bool, size: Int, factor: Int) -> Kids {
+  let empty = for _ in 0..size with out = [] { out.push(None) }
+  for text in texts with k = (Kids { slots: empty, factor, moved: 0 }) {
+    let first = bit_and(spread(text_key(text, root), factor), size - 1)
+    let at = free(k.slots, first)
+    Kids { slots: k.slots.set(at, Some(text)), factor, moved: k.moved + if at == first { 0 } else { 1 } }
+  }
+}
+
+fn free(slots: List<Option<Str>>, at: Int) -> Int { if slots[at] == None { at } else { free(slots, bit_and(at + 1, slots.len() - 1)) } }
+
+fn text_key(text: Str, root: Bool) -> Int { if root { key("/" ++ text, 1, text.size() + 1) } else { key("////////" ++ text, 8, text.size() + 8) } }
+
+// Four bytes times a factor below 2^31, so the product cannot overflow.
+fn spread(key: Int, factor: Int) -> Int { shift_right(shift_right(key, 32) * factor, 32) }
+
+// The number by which `walk` finds a segment: up to its last eight bytes, in the high bytes. Since no segment holds a zero
+// byte, no two of up to eight bytes have the same, and none has 256, which marks a free slot. Only a first segment that
+// ends before byte 8 is in the low bytes instead, after its slash. `walk` has the two usual cases written out.
+fn key(s: Str, at: Int, end: Int) -> Int {
+  let start = if at == 1 && end < 8 { 0 } else { at }
+  let bytes = for i in start..end with k = 0 { bit_or(shift_right(k, 8), shift_left(s.byte(i), 56)) }
+  if start == 0 { shift_right(bytes, 64 - 8 * end) } else { bytes }
+}
+
+// The route for a request. `target` is a path, and whatever follows a `?` is left out. In each segment from the left, a fixed
+// text goes before a parameter, and that before the rest of the path. The path decides first and the method after it.
+pub fn find<T>(t: Table<T>, method: Str, target: Str) -> Match<T> {
+  let n = target.size()
+  if n == 0 || target.byte(0) != 47 || n > 1 && t.starts[target.byte(1)] == 0 { Missing } else {
+    // As in `quick_hash`.
+    let i = 2 * bit_and(n * 37 + target.byte(n - 1) * 5 + target.byte(shift_right(n, 1)) * 11, t.quick.len() / 2 - 1)
+    let p = t.quick[i]
+    let leaf = if p < 0 { -1 } else if t.paths[p] == target { t.quick[i + 1] } else { quick_leaf(t.quick, t.paths, target, i) }
+    if leaf >= 0 {
+      if t.leaves[leaf].methods[0] == method { t.leaves[leaf].answers[0] } else { answer(t.leaves[leaf], method, target, -1, -1, []) }
+    } else {
+      match walk(t, method, target, true, 16, 1, -1, -1, []) {
+        WrongMethod("%") => match decoded(target.slice(0, target.find_text("?", 0).or(n))) {
+          Some(path) => walk(t, method, path, false, 16, 1, -1, -1, [])
+          None => Missing
+        }
+        m => m
+      }
+    }
+  }
+}
+
+fn quick_leaf(quick: List<Int>, paths: List<Str>, target: Str, i: Int) -> Int {
+  if quick[i] < 0 { -1 } else if paths[quick[i]] == target { quick[i + 1] } else { quick_leaf(quick, paths, target, if i + 2 == quick.len() { 0 } else { i + 2 }) }
+}
+
+// Escapes are read before anything is compared, or `/%61dmin` would pass by the route `/admin`. An encoded slash could
+// mean a segment or a part of one, so it never matches, nor does a backslash or control character.
+fn decoded(raw: Str) -> Option<Str> {
+  if raw.scan_ascii(" #\\", 0) != raw.size() { None } else {
+    let path = encoding::from_percent(raw, encoding::Component) catch { _ => "" }
+    if path != "" && clean(path) && path.split("/").len() == raw.split("/").len() { Some(path) } else { None }
+  }
+}
+
+// Follows the segments from `at` on, and visits every node at most once. A `raw` path is checked on the way: it ends at a `?`,
+// and `WrongMethod("%")`, which no table holds, says that it has to be decoded first. `a`, `b` and `more` are the values so far.
+fn walk<T>(t: Table<T>, method: Str, path: Str, raw: Bool, node: Int, at: Int, a: Int, b: Int, more: List<Int>) -> Match<T> {
+  let end = if raw { path.scan_ascii("/ %?#\\", at) } else { path.find_text("/", at).or(path.size()) }
+  let c = if end == path.size() { 63 } else { path.byte(end) }
+  if c != 47 && c != 63 { if c == 37 { WrongMethod("%") } else { Missing } } else {
+    let n = end - at
+    let mask = t.tree[node + 3]
+    let kid = if mask < 0 { -1 } else {
+      let from = end - 8
+      let k = if from >= 0 {
+        let word = empty_bytes().push_text(path).number_at(from, 8)
+        if n >= 8 { word } else { bit_and(word, t.tree[n]) }
+      } else if at == 1 && path.size() >= 8 { bit_and(empty_bytes().push_text(path).number_at(0, 8), t.tree[end + 8]) } else { key(path, at, end) }
+      // As in `spread`.
+      let i = node + 5 + 3 * bit_and(shift_right(shift_right(k, 32) * t.tree[node + 4], 32), mask)
+      let held = t.tree[i]
+      if held == 256 { -1 }
+      else if held == k && (n < 8 || t.texts[t.tree[i + 1]] == path.slice(at, end)) { t.tree[i + 2] }
+      else { kid_of(t.tree, t.texts, path, at, end, k, node, i) }
+    }
+    let one = t.tree[node + 1]
+    if t.tree[node + 2] >= 0 || kid >= 0 && one >= 0 { choose(t, method, path, raw, node, at, end, kid, a, b, more) }
+    else if kid >= 0 {
+      if c == 47 { walk(t, method, path, raw, kid, end + 1, a, b, more) }
+      else if t.tree[kid] < 0 { Missing } else { answer(t.leaves[t.tree[kid]], method, path, a, b, more) }
+    }
+    else if one < 0 || n < 3 && !good_value(path, at, end) { Missing }
+    else {
+      let span = at * 4294967296 + end
+      if c == 47 {
+        if a < 0 { walk(t, method, path, raw, one, end + 1, span, b, more) }
+        else if b < 0 { walk(t, method, path, raw, one, end + 1, a, span, more) }
+        else { walk(t, method, path, raw, one, end + 1, a, b, more.push(span)) }
+      }
+      else if t.tree[one] < 0 { Missing }
+      else if a < 0 { answer(t.leaves[t.tree[one]], method, path, span, b, more) }
+      else if b < 0 { answer(t.leaves[t.tree[one]], method, path, a, span, more) }
+      else { answer(t.leaves[t.tree[one]], method, path, a, b, more.push(span)) }
+    }
+  }
+}
+
+// Where more than one way may go on, the next is taken after a dead end.
+fn choose<T>(t: Table<T>, method: Str, path: Str, raw: Bool, node: Int, at: Int, end: Int, kid: Int, a: Int, b: Int, more: List<Int>) -> Match<T> {
+  match onward(t, method, path, raw, kid, end, a, b, more) {
+    Missing => match with_value(t, method, path, raw, if good_value(path, at, end) { t.tree[node + 1] } else { -1 }, at, end, a, b, more) {
+      Missing => if t.tree[node + 2] < 0 { Missing } else {
+        let to = rest_end(path, raw, at)
+        if to == -1 { Missing } else if to == -2 { WrongMethod("%") } else {
+          let leaf = t.leaves[t.tree[node + 2]]
+          let span = at * 4294967296 + to
+          if a < 0 { answer(leaf, method, path, span, b, more) } else if b < 0 { answer(leaf, method, path, a, span, more) } else { answer(leaf, method, path, a, b, more.push(span)) }
+        }
+      }
+      m => m
+    }
+    m => m
+  }
+}
+
+fn with_value<T>(t: Table<T>, method: Str, path: Str, raw: Bool, node: Int, at: Int, end: Int, a: Int, b: Int, more: List<Int>) -> Match<T> {
+  let span = at * 4294967296 + end
+  if a < 0 { onward(t, method, path, raw, node, end, span, b, more) }
+  else if b < 0 { onward(t, method, path, raw, node, end, a, span, more) }
+  else { onward(t, method, path, raw, node, end, a, b, more.push(span)) }
+}
+
+fn onward<T>(t: Table<T>, method: Str, path: Str, raw: Bool, node: Int, end: Int, a: Int, b: Int, more: List<Int>) -> Match<T> {
+  if node < 0 { Missing }
+  else if end < path.size() && path.byte(end) == 47 { walk(t, method, path, raw, node, end + 1, a, b, more) }
+  else if t.tree[node] < 0 { Missing } else { answer(t.leaves[t.tree[node]], method, path, a, b, more) }
+}
+
+// Goes on from a slot that holds another segment, or one of which only the last eight bytes were compared.
+fn kid_of(tree: List<Int>, texts: List<Str>, path: Str, at: Int, end: Int, key: Int, node: Int, i: Int) -> Int {
+  if tree[i] == 256 { -1 }
+  else if tree[i] == key && (end - at < 8 || texts[tree[i + 1]] == path.slice(at, end)) { tree[i + 2] }
+  else { kid_of(tree, texts, path, at, end, key, node, if i - node - 5 == 3 * tree[node + 3] { node + 5 } else { i + 3 }) }
+}
+
+// Not empty, `.` or `..`.
+fn good_value(s: Str, at: Int, end: Int) -> Bool {
+  end > at && (s.byte(at) != 46 || end - at > 2 || end - at == 2 && s.byte(at + 1) != 46)
+}
+
+// Where the path ends if all segments from `at` on are good. -1 says that they are not, and -2 that they have to be decoded.
+fn rest_end(s: Str, raw: Bool, at: Int) -> Int {
+  let end = if raw { s.scan_ascii("/ %?#\\", at) } else { s.find_text("/", at).or(s.size()) }
+  let c = if end == s.size() { 63 } else { s.byte(end) }
+  if c == 37 { -2 } else if !good_value(s, at, end) || c != 47 && c != 63 { -1 } else if c == 63 { end } else { rest_end(s, raw, end + 1) }
+}
+
+fn answer<T>(leaf: Leaf<T>, method: Str, path: Str, a: Int, b: Int, more: List<Int>) -> Match<T> {
+  let exact = if leaf.methods[0] == method { 0 } else { of_method(leaf.methods, method, 1) }
+  let r = if exact < 0 && method == "HEAD" { of_method(leaf.methods, "GET", 0) } else { exact }
+  if r < 0 { WrongMethod(leaf.allow) } else if a < 0 { leaf.answers[r] }
+  else { Found(leaf.routes[r].to, Params { names: leaf.names[r], path, first: a, second: b, more }) }
+}
+
+fn of_method(methods: List<Str>, method: Str, i: Int) -> Int {
+  if i == methods.len() { -1 } else if methods[i] == method { i } else { of_method(methods, method, i + 1) }
+}
+
+// Every parameter in the order of the path.
+pub fn all(p: Params) -> List<Param> { for i in 0..p.names.len() with out = [] { out.push(Param { name: p.names[i], value: value(p, i) }) } }
+
+fn value(p: Params, i: Int) -> Str {
+  let span = if i == 0 { p.first } else if i == 1 { p.second } else { p.more[i - 2] }
+  p.path.slice(shift_right(span, 32), bit_and(span, 4294967295))
+}
+
+fn named(p: Params, name: Str) -> Option<Str> { for i in 0..p.names.len() with out = None { if p.names[i] == name { Some(value(p, i)) } else { out } } }
+
+// A parameter that the route has. Asking for any other is a mistake in the program, and stops it.
+pub fn param(p: Params, name: Str) -> Str requires named(p, name) != None { named(p, name).or("") }

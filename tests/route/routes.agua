@@ -1,0 +1,140 @@
+// Cases from Blood v0.0.30 pkg/http/router_tests.blood (LICENSE-Blood), with Agua's answers where the two differ:
+// Agua reads escapes before it compares, has no patterns such as `{name}.json`, and never captures an empty text.
+
+// Every route leads to its own text, such as `GET /users/{id}`.
+fn table(all: List<Str>) -> route::Table<Str> fails route::Problem {
+  route::table(for r in all with out = [] {
+    let at = r.find_text(" ", 0).or(0)
+    out.push(route::on(r.slice(0, at), r.slice(at + 1, r.size()), r))
+  })?
+}
+
+fn problem(all: List<Str>) -> Option<route::Problem> { refuse(all) catch { e => Some(e) } }
+fn refuse(all: List<Str>) -> Option<route::Problem> fails route::Problem { let _ = table(all)?; None }
+
+// What was found as one line: the route and its parameters, `405` and what is allowed, or `404`.
+fn at(all: List<Str>, method: Str, target: Str) -> Str { look(all, method, target) catch { e => "${e}" } }
+fn look(all: List<Str>, method: Str, target: Str) -> Str fails route::Problem {
+  match route::find(table(all)?, method, target) {
+    route::Found(r, params) => for p in route::all(params) with out = r { out ++ " ${p.name}=${p.value}" }
+    route::WrongMethod(allow) => "405 ${allow}"
+    route::Missing => "404"
+  }
+}
+
+test "an empty table finds nothing" {
+  for path in ["/", "", "x", "/x?q=1", "*", "http://a/"] { assert at([], "GET", path) == "404" }
+}
+
+test "fixed paths tell apart case, final slashes and empty segments" {
+  let all = ["GET /", "GET /health", "GET /users", "GET /users/", "GET /Users", "GET /api/v1/users", "GET /api/v1/items", "GET /api/v2/users", "GET /ap", "GET /a/b"]
+  for r in all { assert at(all, "GET", r.slice(4, r.size())) == r }
+  for path in ["/USERS", "/Health", "/api", "/api/v1", "/api/v1/u", "/a", "/a//b", "/a/b/", "/health/", "//", "", "health"] { assert at(all, "GET", path) == "404" }
+  assert at(all, "GET", "/users/?tab=/a/b") == "GET /users/" && at(all, "GET", "/?") == "GET /"
+}
+
+test "parameters" {
+  let all = ["GET /users/{id}", "GET /orgs/{org}/repos/{repo}/issues/{num}", "GET /lists/{id}/"]
+  assert at(all, "GET", "/users/42?tab=bio") == "GET /users/{id} id=42"
+  assert at(all, "GET", "/orgs/acme/repos/core/issues/7") == "GET /orgs/{org}/repos/{repo}/issues/{num} org=acme repo=core num=7"
+  assert at(all, "GET", "/lists/1/") == "GET /lists/{id}/ id=1"
+  for path in ["/users/", "/users/1/", "/users//", "/lists/1", "/lists//", "/orgs/acme/repos//issues/7"] { assert at(all, "GET", path) == "404" }
+  // A pattern is not a path of its own.
+  assert at(all, "GET", "/users/{id}") == "GET /users/{id} id={id}"
+}
+
+test "the rest of a path has no empty segments or dots" {
+  let all = ["GET /assets/{path...}", "POST /assets/{path...}", "GET /{org}/files/{rest...}"]
+  assert at(all, "GET", "/assets/js/app.js") == "GET /assets/{path...} path=js/app.js"
+  assert at(all, "POST", "/assets/style.css") == "POST /assets/{path...} path=style.css"
+  assert at(all, "GET", "/acme/files/a/b") == "GET /{org}/files/{rest...} org=acme rest=a/b"
+  assert at(all, "GET", "/assets/a%20b/.hidden/...") == "GET /assets/{path...} path=a b/.hidden/..."
+  for bad in ["", "/", "dir/", "a//b", "/foo", ".", "..", "a/../b", "a/%2e%2e/b", "a/.%2E", "a%2fb", "a%5cb", "a\\b", "a%00b", "a%zzb"] { assert at(all, "GET", "/assets/" ++ bad) == "404" }
+  assert at(["GET /{rest_1...}"], "GET", "/x/y") == "GET /{rest_1...} rest_1=x/y" && at(["GET /{rest_1...}"], "GET", "/") == "404"
+}
+
+test "fixed text goes before a parameter and that before the rest, in any order" {
+  let all = ["GET /files/{rest...}", "GET /files/{id}", "GET /files/config.json", "GET /files/"]
+  for some in [all, all.reverse()] {
+    assert at(some, "GET", "/files/config.json") == "GET /files/config.json"
+    assert at(some, "GET", "/files/readme") == "GET /files/{id} id=readme"
+    assert at(some, "GET", "/files/sub/file.txt") == "GET /files/{rest...} rest=sub/file.txt"
+    assert at(some, "GET", "/files/") == "GET /files/"
+  }
+}
+
+test "long segments that end alike, or start and end alike, stay apart" {
+  let all = ["GET /x/settings", "GET /x/my-settings", "GET /x/no-settings", "GET /x/aaaaaaaaa", "GET /x/aaaaaaaaaa", "GET /settings", "GET /{a}/{b}/settings", "GET /y/{a}/my-settings"]
+  for r in all { if r.find_text("{", 0) == None { assert at(all, "GET", r.slice(4, r.size())) == r } }
+  for path in ["/x/a-settings", "/x/aaaaaaaa", "/x/aaaaaaaaaaa", "/my-settings", "/y/1/a-settings"] { assert at(all, "GET", path) == "404" }
+  assert at(all, "GET", "/y/1/my-settings?x") == "GET /y/{a}/my-settings a=1" && at(all, "GET", "/x/settings/settings") == "GET /{a}/{b}/settings a=x b=settings"
+}
+
+test "a dead end goes back to the next choice" {
+  let all = [
+    "GET /users/me", "GET /users/member/profile", "GET /users/{id}/settings", "GET /users/{id}", "GET /a/b/c", "GET /a/{y}/d", "GET /{x}/b/e",
+    "GET /split/alpha/one", "GET /split/{name}", "GET /stage/pre/static", "GET /stage/{id}/param", "GET /stage/{rest...}",
+  ]
+  assert at(all, "GET", "/users/me/settings") == "GET /users/{id}/settings id=me"
+  assert at(all, "GET", "/users/member") == "GET /users/{id} id=member"
+  assert at(all, "GET", "/a/b/d") == "GET /a/{y}/d y=b" && at(all, "GET", "/a/b/e") == "GET /{x}/b/e x=a"
+  assert at(all, "GET", "/split/alpha") == "GET /split/{name} name=alpha"
+  assert at(all, "GET", "/stage/pre/static") == "GET /stage/pre/static" && at(all, "GET", "/stage/pre/param") == "GET /stage/{id}/param id=pre"
+  assert at(all, "GET", "/stage/pre/wild") == "GET /stage/{rest...} rest=pre/wild"
+  assert at(all, "GET", "/a/b/z") == "404" && at(all, "GET", "/users/me/unknown") == "404"
+  let deep = for i in 1..25 with out = [] { out.push("GET ${(for _ in 0..i with s = "" { s ++ "/s" })}/{p}/tail") }
+  assert at(deep, "GET", (for _ in 0..25 with s = "" { s ++ "/s" }) ++ "/tail") == deep[23] ++ " p=s"
+}
+
+test "the path decides before the method, and GET answers HEAD" {
+  let all = ["GET /only", "POST /items/{id}", "DELETE /items/{key}", "GET /items/{id}", "GET /head", "HEAD /head", "POST /post", "GET /users/{id}", "POST /users/me", "POST /a/{x}/d", "GET /a/b/c"]
+  assert at(all, "HEAD", "/only") == "GET /only" && at(all, "HEAD", "/items/7") == "GET /items/{id} id=7"
+  assert at(all, "HEAD", "/head") == "HEAD /head" && at(all, "HEAD", "/post") == "405 POST"
+  assert at(all, "DELETE", "/items/7") == "DELETE /items/{key} key=7"
+  assert at(all, "PUT", "/items/7") == "405 POST, DELETE, GET, HEAD" && at(all, "PUT", "/head") == "405 GET, HEAD" && at(all, "get", "/only") == "405 GET, HEAD"
+  assert at(all, "GET", "/users/me") == "405 POST" && at(all, "POST", "/users/42") == "405 GET, HEAD" && at(all, "GET", "/a/b/d") == "405 POST"
+  assert at(all, "POST", "/nope") == "404"
+}
+
+test "escapes are read first, so they cannot pass by a fixed route" {
+  let all = ["GET /users/admin", "GET /users/{id}", "GET /ok space", "GET /café/{x}", "GET /users/{id}/posts"]
+  for path in ["/users/admin", "/users/%61dmin", "/%75sers/adm%69n?x"] { assert at(all, "GET", path) == "GET /users/admin" }
+  assert at(all, "GET", "/ok%20space") == "GET /ok space" && at(all, "GET", "/caf%C3%A9/%e2%82%ac") == "GET /café/{x} x=€"
+  assert at(all, "GET", "/ok space") == "404" && at(all, "GET", "/café/x") == "404"
+  assert at(all, "GET", "/users/%252F") == "GET /users/{id} id=%2F" && at(all, "GET", "/users/a%3Fb%23+?c") == "GET /users/{id} id=a?b#+"
+  for bad in [".", "..", "%2e", "%2e%2e", ".%2e", "a%2fb", "a%2Fb", "%2f", "a%5cb", "a%00b", "a%0db", "a%7fb", "%", "%2", "%zz", "%2g", "%g2", "a%2", "%25%2", "%ff", "%c3", "a b", "a#b", "a%20#", "é"] {
+    assert at(all, "GET", "/users/${bad}/posts") == "404" && at(all, "GET", "/users/${bad}") == "404"
+  }
+}
+
+test "a table refuses clashes" {
+  for pair in [["GET /x", "GET /x"], ["GET /users/{a}", "GET /users/{b}"], ["GET /assets/{a...}", "GET /assets/{b...}"], ["PUT /{a}/x", "PUT /{b}/x"]] {
+    assert problem(pair) == Some(route::Clash(pair[0], pair[1]))
+    assert problem(["GET /", pair[1], "POST /x", pair[0]]) == Some(route::Clash(pair[1], pair[0]))
+  }
+  for pair in [["GET /x", "POST /x"], ["GET /x", "GET /x/"], ["GET /{a}", "GET /{a...}"], ["GET /a/{x}", "GET /{x}/a"], ["GET /{a}", "POST /{b}"]] { assert problem(pair) == None }
+}
+
+test "a table refuses bad routes" {
+  for path in [
+    "", "users", "/..", "/./a", "/api/../admin", "//", "/a//b", "/users/{}", "/users/{...}", "/files/{a}.json", "/files/pre-{a}", "/raw/{a}{b}", "/users/{id", "/users/id}", "/users/{{id}}",
+    "/users/{id}/{id}", "/users/{id}/{id...}", "/assets/{path...}/more", "/assets/{path...}/", "/assets/*", "/assets/*path", "/users/:id", "/a/{1x}", "/a/{x-y}", "/a/{é}",
+    "/a?b", "/a#b", "/a%20b", "/a\\b", "/a\nb",
+  ] { assert problem(["GET ${path}"]) == Some(route::BadRoute("GET ${path}")) }
+  for method in ["get", "G T", "", "GET,"] { assert only(method) == Some(route::BadRoute("${method} /")) }
+}
+fn only(method: Str) -> Option<route::Problem> { one(method) catch { e => Some(e) } }
+fn one(method: Str) -> Option<route::Problem> fails route::Problem { let _ = route::table([route::on(method, "/", 1)])?; None }
+
+test "every segment that is not special comes back as it was" (text: Str) {
+  let all = ["GET /{a}/x", "GET /{rest...}"]
+  let sound = text != "" && text != "." && text != ".." && !(for i in 0..text.size() with bad = false { bad || text.byte(i) < 32 || text.byte(i) == 47 || text.byte(i) == 92 || text.byte(i) == 127 })
+  let sent = encoding::percent(text, encoding::Component)
+  assert at(all, "GET", "/${sent}/x?y") == (if sound { "GET /{a}/x a=${text}" } else { "404" })
+  assert at(all, "GET", "/z/${sent}") == (if sound { "GET /{rest...} rest=z/${text}" } else { "404" })
+}
+
+test "route::param reads by name" {
+  let params = route::Params { names: ["a", "b"], path: "/1/23", first: 4294967298, second: 12884901893, more: [] }
+  assert route::param(params, "a") == "1" && route::param(params, "b") == "23"
+}

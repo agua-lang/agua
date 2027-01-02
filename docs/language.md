@@ -720,6 +720,59 @@ Filename lookup can return those types regardless of the contents. Neither a fil
 validates an upload. For untrusted downloads, use `Content-Disposition: attachment`,
 `Content-Type: application/octet-stream` and `X-Content-Type-Options: nosniff`.
 
+## Routes
+
+The [route gota](../packages/route) finds which route of a table answers a request, in a native server or a Worker. It
+opens no connection and needs no services. In a folder next to `packages`, list `route ../packages/route` and
+`encoding ../packages/encoding` on separate lines in `gotas.txt`, then run `agua lock` with the folder name.
+
+```rust
+enum Page { Home, User, AddUser, Asset }
+
+fn pages() -> route::Table<Page> fails route::Problem {
+  route::table([
+    route::on("GET", "/", Home),
+    route::on("GET", "/users/{id}", User),
+    route::on("POST", "/users", AddUser),
+    route::on("GET", "/assets/{path...}", Asset),
+  ])?
+}
+
+fn answer(table: route::Table<Page>, method: Str, target: Str) -> net::Reply {
+  match route::find(table, method, target) {
+    route::Found(page, params) => match page {
+      Home => text(200, "home")
+      User => text(200, "user ${route::param(params, "id")}")
+      AddUser => text(201, "added")
+      Asset => text(200, "file ${route::param(params, "path")}")
+    }
+    route::WrongMethod(allow) => net::Reply { ..text(405, ""), headers: [Header { name: "allow", value: allow }] }
+    route::Missing => text(404, "")
+  }
+}
+
+fn text(status: Int, body: Str) -> net::Reply {
+  net::Reply { status, headers: [], body: empty_bytes().push_text(body) }
+}
+```
+
+A route leads to a value of your own type. With an enum, leaving out a page in the `match` is a compile error. Make the
+table once, before the server starts. `table` fails with `BadRoute(route)` for a path or method it does not accept, or
+with `Clash(first, second)` if two routes with one method accept the same paths.
+
+`{id}` stands for one segment and `{path...}`, only at the end, for one or more. Names have ASCII letters, digits and
+`_`. Write fixed segments as plain text without escapes. Parts of a segment, as in `{name}.json`, are not supported.
+
+Pass the `target` of a `net::Incoming` or the `path` of a `Request`. `find` ignores a `?` and what follows. From the
+left, a fixed segment goes before `{id}`, and that before `{path...}`, whatever the order in the table. The path decides
+before the method: with `GET /users/me` and `POST /users/{id}`, a `POST` to `/users/me` gives `WrongMethod`, whose text
+is the value of the `Allow` header. A `GET` route also answers `HEAD` unless the path has a `HEAD` route of its own.
+
+`/users` and `/users/` are different. Escapes are decoded before comparing, so `/%75sers` is `/users`, and parameters
+arrive decoded. They are never empty, `.` or `..`, and neither is a segment within `{path...}`. A path with an encoded
+slash, a backslash, a control character, a malformed escape or invalid UTF-8 is `Missing`. `route::param` stops the
+program if the route has no parameter of that name, so test each route once.
+
 ## HTTP and HTTPS URLs
 
 The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,
