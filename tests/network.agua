@@ -67,6 +67,27 @@ fn main() needs Console, Async, FileSystem, Subprocess, Process fails net::Probl
       if drain(receiver, empty_bytes())? != payload || read(receiver)? != empty_bytes() { fail net::Invalid }
       net::Tcp.close(receiver)?
     }
+    // A stream can only take another request while its peer is connected and silent, and its time has not run out.
+    for state in ["quiet", "bytes", "gone", "late", "busy"] {
+      let here = opened(net::Tcp.connect("127.0.0.1", port, if state == "late" { 200 } else { 5000 })?)?
+      let there = opened(net::Tcp.accept(listener, 5000)?)?
+      if state == "bytes" { let _ = finish(net::Tcp.write(there, empty_bytes().push_bytes(7, 1))?)? }
+      if state == "gone" { net::Tcp.close(there)? }
+      // Even loopback takes a moment to deliver, and nobody connects, so this waits for the whole timeout.
+      let _ = opened(net::Tcp.accept(listener, if state == "late" { 300 } else { 50 })?) catch { net::Timeout => 0, e => fail e }
+      let reading = if state == "busy" { net::Tcp.read(here)? } else { pending }
+      let fresh = net::Tcp.renew(here, 30) catch { net::Busy => state != "busy", e => fail e }
+      if fresh != (state == "quiet") { fail net::Invalid }
+      if state == "quiet" {
+        let silent = read(here) catch { e => if e == net::Timeout { empty_bytes().push_text("timeout") } else { fail e } }
+        if silent != empty_bytes().push_text("timeout") || net::Tcp.renew(here, 5000)? { fail net::Invalid }
+      }
+      if state == "busy" {
+        net::Tcp.close(there)?
+        if finish(reading)? != net::Read(empty_bytes()) { fail net::Invalid }
+      } else if state != "gone" { net::Tcp.close(there)? }
+      net::Tcp.close(here)?
+    }
     let idle = opened(net::Tcp.connect("127.0.0.1", port, 5000)?)?
     let reader = opened(net::Tcp.accept(listener, 10)?)?
     let expired = read(reader) catch { e => if e == net::Timeout { empty_bytes().push_text("timeout") } else { fail e } }
@@ -162,6 +183,7 @@ layer Offline for net::Tcp {
   fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
   fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
   fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails net::Problem { fail net::Io }
   fn close(stream: Int) fails net::Problem { fail net::Io }
 }
 
@@ -182,6 +204,7 @@ layer Peer(parts: List<Bytes>, limit: Int, closed: Bool) for net::Tls {
     Some(net::parse_reply(parts, false, limit)?)
   }
   fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails net::Problem { fail net::Io }
   fn close(stream: Int) fails net::Problem { fail net::Io }
 }
 
@@ -217,6 +240,7 @@ layer Records(parts: List<Bytes>, reads: Int, closes: Int, wire: Bytes) for net:
   fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
   fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
   fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails net::Problem { fail net::Io }
   fn close(stream: Int) fails net::Problem {
     if stream != 42 { fail net::Io }
     become closes = closes + 1
@@ -235,6 +259,7 @@ layer Accepted for net::Tcp needs net::Tls {
   fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
   fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
   fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails net::Problem { net::Tls.renew(stream, timeout_ms)? }
   fn close(stream: Int) fails net::Problem { net::Tls.close(stream)? }
 }
 
@@ -523,6 +548,179 @@ test "stop asking for calls at EOF, HTTP/1.0, close, Stop, or a failed read" {
       }
     }
   }
+}
+
+layer Ticks(now: Int) for Clock {
+  fn now_ms() -> Int { now }
+  fn monotonic_ms() -> Int { now }
+  fn pause(ms: Int) { become now = now + ms }
+}
+
+// Connection n, from 1, gets the reads in `parts[n - 1]`. An empty read is a hang-up. Each takes `pace` ms. `log` shows
+// which connection did what.
+layer Farm(parts: List<List<Bytes>>, at: List<Int>, dead: List<Int>, limits: List<Int>, log: List<Str>, last: Int, pace: Int) for net::Tls needs Clock {
+  fn connect(host: Str, port: Int, timeout_ms: Int) -> Ticket fails net::Problem {
+    become at = at.push(0)
+    become limits = limits.push(timeout_ms)
+    become log = log.push("open ${at.len()} ${host}:${port}")
+    Ticket { id: 1 }
+  }
+  fn write(stream: Int, data: Bytes) -> Ticket fails net::Problem {
+    let size = data.byte_count()
+    become log = log.push("${stream} ${data.copy_text(0, if size < 4 { size } else { 4 }).trim()}")
+    Ticket { id: 2 }
+  }
+  fn read(stream: Int) -> Ticket fails net::Problem { become last = stream; Ticket { id: 3 } }
+  fn collect(ticket: Ticket) -> Option<net::Result> fails net::Problem {
+    match ticket.id {
+      1 => Some(net::Opened(at.len()))
+      2 => Some(net::Written)
+      _ => {
+        Clock.pause(pace)
+        let i = at[last - 1]
+        become at = for n in 0..at.len() with out = [] { out.push(if n == last - 1 { i + 1 } else { at[n] }) }
+        match parts[last - 1].get(i) { Some(b) => Some(net::Read(b)), None => fail net::Timeout }
+      }
+    }
+  }
+  fn request(r: net::HttpRequest) -> Ticket fails net::Problem { fail net::Io }
+  fn reply(ticket: Ticket) -> Option<net::Reply> fails net::Problem { fail net::Io }
+  fn cancel(ticket: Ticket) fails net::Problem { fail net::Io }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails net::Problem {
+    become limits = limits.push(timeout_ms)
+    !dead.contains(stream)
+  }
+  fn close(stream: Int) fails net::Problem { become log = log.push("close ${stream}") }
+}
+
+fn reply(fields: Str, body: Str) -> Bytes { empty_bytes().push_text("HTTP/1.1 200 OK${line()}${fields}${line()}${body}") }
+fn whole() -> Bytes { reply("Content-Length: 2${line()}", "ok") }
+
+// What came back, or the name of the failure. Every call has a consumer of its own.
+fn fetched(method: Str, url: Str, stop: Int) -> Str needs net::Pool, net::Tls, Clock { fetch(method, url, stop) catch { e => "${e}" } }
+fn fetch(method: Str, url: Str, stop: Int) -> Str needs net::Pool, net::Tls, Clock fails net::Problem {
+  let call = net::Call { method, url, headers: [], body: empty_bytes() }
+  provide Ready { provide Offline { provide Capture(0, empty_bytes(), stop) {
+    let end = net::pooled(call, 100, 9)?
+    "${end} ${Capture.data.copy_text(0, Capture.data.byte_count())}"
+  } } }
+}
+
+// Blood v0.0.30 pkg/http/outbound_pool_evict_tests.blood and stream_client_tests.blood (LICENSE-Blood).
+test "separate calls share a connection, each with its own consumer and deadline" (cut: Int) {
+  let b = whole()
+  let at = bit_and(cut, 65535) % (b.byte_count() - 1) + 1
+  provide Ticks(0) { provide Farm([[b.copy_bytes(0, at), b.copy_bytes(at, b.byte_count()), whole(), whole()]], [], [], [], [], 0, 40) {
+    provide Offline { provide net::Idle([]) {
+      for method in ["GET", "POST", "PUT"] { assert fetched(method, "https://a.example/", 9) == "Finished(2) ok" }
+      assert Farm.log == ["open 1 a.example:443", "1 GET", "1 POST", "1 PUT"] && Farm.limits == [100, 100, 100]
+      net::Pool.close_idle()
+      net::Pool.close_idle()
+      assert Farm.log.len() == 5 && Farm.log[4] == "close 1"
+    } }
+  } }
+}
+
+test "a connection belongs to one scheme, host and port" {
+  provide Ticks(0) { provide Farm([[whole()], [whole()], [whole(), whole()]], [], [], [], [], 0, 40) {
+    provide Offline { provide net::Idle([]) {
+      for url in ["https://a.example/", "https://b.example/", "https://a.example:8443/", "https://a.example:8443/b"] {
+        assert fetched("GET", url, 9) == "Finished(2) ok"
+      }
+      assert Farm.log == ["open 1 a.example:443", "1 GET", "open 2 b.example:443", "2 GET", "open 3 a.example:8443", "3 GET", "3 GET"]
+      assert net::Pool.take(false, "a.example", 443, 5) == None
+      // A plain connection must never carry a request meant for TLS, even to the same port.
+      net::Pool.keep(2, false, "c.example", 443)
+      assert net::Pool.take(true, "c.example", 443, 5) == None
+    } }
+  } }
+}
+
+// Blood force_fresh retry, and the safe methods of RFC 9110.
+test "only a GET or HEAD without any reply on a reused connection is sent again, once, in the time left" {
+  for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+    provide Ticks(0) { provide Farm([[whole(), empty_bytes()], [empty_bytes()], [whole()]], [], [], [], [], 0, 40) {
+      provide Offline { provide net::Idle([]) {
+        assert fetched("GET", "https://a.example/", 9) == "Finished(2) ok"
+        assert fetched(method, "https://a.example/", 9) == "Truncated"
+        let verb = method.slice(0, if method.size() < 4 { method.size() } else { 4 })
+        let first = ["open 1 a.example:443", "1 GET", "1 ${verb}", "close 1"]
+        if method == "GET" || method == "HEAD" {
+          // The second connection is new, so losing it is final.
+          assert Farm.log == first ++ ["open 2 a.example:443", "2 ${verb}", "close 2"] && Farm.limits == [100, 100, 60]
+        } else { assert Farm.log == first }
+        assert fetched("GET", "https://a.example/", 9) == (if Farm.at.len() == 3 { "Finished(2) ok" } else { "Truncated" })
+      } }
+    } }
+  }
+}
+
+test "a started reply, a timeout or a spent deadline is never retried" {
+  for state in ["part", "silent", "late"] {
+    let second = if state == "part" { [whole().copy_bytes(0, 9), empty_bytes()] } else if state == "late" { [empty_bytes()] } else { [] }
+    provide Ticks(0) { provide Farm([[whole()] ++ second, [whole()]], [], [], [], [], 0, if state == "late" { 100 } else { 40 }) {
+      provide Offline { provide net::Idle([]) {
+        assert fetched("GET", "https://a.example/", 9) == "Finished(2) ok"
+        assert fetched("GET", "https://a.example/", 9) == (if state == "part" { "Truncated" } else { "Timeout" })
+        assert Farm.log == ["open 1 a.example:443", "1 GET", "1 GET", "close 1"]
+      } }
+    } }
+  }
+}
+
+test "a dead or expired connection is closed and replaced, even for a POST" {
+  for state in ["dead", "old", "fresh"] {
+    provide Ticks(0) { provide Farm([[whole(), whole()], [whole()]], [], if state == "dead" { [1] } else { [] }, [], [], 0, 40) {
+      provide Offline { provide net::Idle([]) {
+        assert fetched("GET", "https://a.example/", 9) == "Finished(2) ok"
+        Clock.pause(if state == "old" { 30000 } else { 29999 })
+        assert fetched("POST", "https://a.example/", 9) == "Finished(2) ok"
+        net::Pool.close_idle()
+        let used = if state == "fresh" { ["1 POST", "close 1"] }
+          else if state == "dead" { ["close 1", "open 2 a.example:443", "2 POST", "close 2"] }
+          else { ["open 2 a.example:443", "2 POST", "close 1", "close 2"] }
+        assert Farm.log == ["open 1 a.example:443", "1 GET"] ++ used
+      } }
+    } }
+  }
+}
+
+test "a reply that rules out reuse, a stop or a failure closes the connection" {
+  let l = line()
+  let length = "Content-Length: 2${l}"
+  for state in ["close", "old", "extra", "eof", "stop", "large"] {
+    let b = if state == "close" { reply("Connection: close${l}${length}", "ok") }
+      else if state == "old" { empty_bytes().push_text("HTTP/1.0 200 OK${l}${length}${l}ok") }
+      else if state == "extra" { reply(length, "okHTTP/1.1") }
+      else if state == "eof" { reply("", "ok") }
+      else if state == "large" { reply("Content-Length: 10${l}", "ok") } else { whole() }
+    provide Ticks(0) { provide Farm([[b, empty_bytes()]], [], [], [], [], 0, 40) {
+      provide Offline { provide net::Idle([]) {
+        let end = fetched("GET", "https://a.example/", if state == "stop" { 2 } else { 9 })
+        assert end == (if state == "extra" { "Invalid" } else if state == "large" { "TooLarge" } else if state == "stop" { "Stopped(2) ok" } else { "Finished(2) ok" })
+        assert Farm.log == ["open 1 a.example:443", "1 GET", "close 1"]
+        assert net::Pool.take(true, "a.example", 443, 5) == None
+      } }
+    } }
+  }
+}
+
+// Blood "outbound pool enforces per-host and global oldest-first eviction".
+test "at most 8 connections to one origin and 64 in all wait, and the oldest go first" {
+  provide Ticks(0) { provide Farm([], [], [], [], [], 0, 40) {
+    provide Offline { provide net::Idle([]) {
+      net::Pool.keep(100, true, "first.example", 443)
+      for i in 0..9 { net::Pool.keep(i, true, "a.example", 443) }
+      assert Farm.log == ["close 0"] && net::Pool.take(true, "a.example", 443, 5) == Some(8)
+      for i in 200..258 { net::Pool.keep(i, true, "h${i}.example", 443) }
+      assert Farm.log == ["close 0", "close 100", "close 1"]
+      Clock.pause(30000)
+      net::Pool.keep(300, true, "a.example", 443)
+      assert Farm.log.len() == 67
+      net::Pool.close_idle()
+      assert Farm.log.len() == 68 && Farm.log[67] == "close 300"
+    } }
+  } }
 }
 
 layer Pieces(parts: List<Bytes>, at: Int) for net::Producer {

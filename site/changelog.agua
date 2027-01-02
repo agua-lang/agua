@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "http-pool", title: "Share HTTP connections between calls", date: "2027-01-02", version: "0.35.0",
+      summary: "Separate HTTP and HTTPS calls reuse idle connections from a pool that you provide, each with its own consumer and deadline.",
+      body: embed "changelog/http-pool.html",
+    },
+    Update {
       slug: "http-client-session", title: "Reuse one HTTP connection for several calls", date: "2027-01-01", version: "0.34.0",
       summary: "Stream replies in order over one HTTP or HTTPS connection, with a single deadline and a fresh byte limit per reply.",
       body: embed "changelog/http-client-session.html",

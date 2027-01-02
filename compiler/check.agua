@@ -1290,7 +1290,7 @@ fn infer_loop(at: Span, l: Loop) -> TExpr needs Checking fails Diag {
 
 fn infer_provide(at: Span, short: Str, args: List<Expr>, body: Expr, mailbox: Option<Mailbox>) -> TExpr needs Checking fails Diag {
   let name = meant(Checking.names(), "layer", short, at)?
-  if home_of(name) == "net" ++ "::" && (!Checking.here().is_main || Checking.here().is_apart) {
+  if name.starts_with("net::System") && (!Checking.here().is_main || Checking.here().is_apart) {
     fail oops("missing_need", at, "only `main` can provide `${name}`; declare the service in `needs` instead")
   }
   match Checking.names().layers.lookup(name) {

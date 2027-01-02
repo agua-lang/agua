@@ -1340,6 +1340,7 @@ fn a_system(n: Int) -> Int {
     267 => 78 // readlinkat
     35 => 101 // nanosleep
     44 => 206 // sendto
+    45 => 207 // recvfrom
     62 => 129 // kill
     13 => 134 // rt_sigaction
     14 => 135 // rt_sigprocmask

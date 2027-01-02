@@ -231,6 +231,7 @@ fn mistakes(under: Under) -> Int needs Console, Files, Process fails FileError {
     Mistake { code: "missing_provider", text: "service Db { fn q() }\nfn main() needs Db { Db.q() }" },
     Mistake { code: "unhandled_failure", text: "fn a() needs Files { let x = Files.read(\"\") }" },
     Mistake { code: "undeclared_failure", text: "fn a() -> Str needs Files { Files.read(\"\")? }" },
+    Mistake { code: "missing_need", text: "fn a() { provide net::SystemTls { } }" },
     Mistake {
       code: "wrong_failure", text: "enum E { X }\nfn a() -> Str needs Files fails E { Files.read(\"\")? }",
     },

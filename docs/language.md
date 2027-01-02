@@ -382,7 +382,8 @@ handshake and transfers. A blocking system lookup or certificate check can outla
 without proxy settings. Supply a percent-encoded ASCII URL and leave Host, Connection and framing headers to Agua.
 Headers are limited to 32 KiB. The reader accepts Content-Length and chunked bodies without extensions or trailers.
 It rejects conflicting lengths, informational responses and protocol upgrades. `send`, `stream` and `upload` each
-open a new connection. Use `net::session` to reuse one.
+open a new connection. Use `net::pooled` to reuse connections between separate calls, or `net::session` for one
+sequence of calls to the same host.
 
 Use `net::stream` to read a response without keeping the whole body. It waits internally and calls `head` once
 after validating the headers and any applicable length limit. Each `chunk` gets nonempty body bytes. A piece can
@@ -460,6 +461,55 @@ The result describes the **last** response, so count replies if you need to know
 per-response state in `head`. Agua rejects excess bytes in the same read before reuse. It does not watch the
 socket while `next` runs. Use one session per trust context. A failed request may already have reached the
 server. Agua closes the connection on exit and never reconnects or retries a request.
+
+Use `net::pooled` when calls to the same hosts come from different places. It streams a reply like `net::stream`, but
+takes an idle connection from a `net::Pool` if there is one, and returns it after a complete reply. This mostly pays
+for HTTPS, where a new connection costs several round trips. Each call has its own `Consumer`, limit and deadline:
+
+```agua
+layer Body(data: Bytes) for net::Consumer {
+  fn head(status: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    if status == 200 { net::Continue } else { net::Stop }
+  }
+  fn chunk(part: Bytes) -> net::Flow fails net::Problem {
+    become data = data.push_all(part)
+    net::Continue
+  }
+}
+
+fn fetched(url: Str) -> Str needs net::Pool, Async, net::Tcp, net::Tls, Clock fails net::Problem {
+  let call = net::Call { method: "GET", url, headers: [], body: empty_bytes() }
+  provide Body(empty_bytes()) {
+    let end = net::pooled(call, 5000, 1048576)?
+    "${end}, ${Body.data.byte_count()} bytes"
+  }
+}
+
+fn main() needs Async, Process, Console, Clock {
+  provide net::SystemTcp {
+    provide net::SystemTls {
+      provide net::Idle([]) {
+        for url in Process.args() {
+          let line = fetched(url) catch { e => "${e}" }
+          Console.print("${url}: ${line}")
+        }
+        net::Pool.close_idle()
+      }
+    }
+  }
+}
+```
+
+**Call `close_idle` before leaving the block.** Agua does not close idle connections on its own there. `net::Idle`
+keeps at most 8 connections to one scheme, host and port and 64 in all, closing the oldest first. It never reuses one
+after 30 seconds, but closes it only when a later call uses the pool. Provide a pool of its own for each trust
+context. Any function or test can provide `net::Idle`, or its own layer for `net::Pool`.
+
+Before reuse, Agua checks that the server has not hung up or sent anything unasked. On macOS the check misses part of a
+TLS record that came together with the previous reply, and such a call usually ends in `Timeout`. A server can also hang
+up just as the request leaves. Then Agua sends a `GET` or `HEAD` once more on a new connection, within the same
+deadline, if no byte of a reply arrived. Any other method fails, usually with `net::Truncated`, `net::Io` or
+`net::TlsFailed`, and may have reached the server. Nothing else is retried.
 
 Use `net::upload` to produce the request body one piece at a time. Supply a `net::Producer` and the same
 `net::Consumer` as above. For example, this producer sends numbered lines without building a whole file:
@@ -568,7 +618,9 @@ the work. `listen`, `connect` and `accept` yield `Opened(id)`. `connect` resolve
 addresses. `accept` gives the new stream a fresh deadline. `read` yields `Read(bytes)` with up to 48 KiB for plain TCP
 or 16 KiB for TLS. A read can return fewer bytes, and an empty read means EOF. `write` yields `Written` after
 sending all bytes. A mismatched or consumed ticket fails with `WrongTicket`.
-Collect before starting another operation on that handle or closing it, or you get `Busy`. Close each handle on
+Collect before starting another operation on that handle or closing it, or you get `Busy`. `renew(id, timeout_ms)` is
+immediate: it gives an idle stream a new deadline and returns `true`, or returns `false` if its time has run out or if
+EOF or unread bytes wait. Close each handle on
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
 

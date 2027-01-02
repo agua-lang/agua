@@ -680,8 +680,24 @@ fn rt_cf_open(p: Int, host: Int, port: Int) -> Int {
     let input = rt_load(p + 40)
     let output = rt_load(p + 48)
     if input == 0 || output == 0 || bit_and(rt_loaded(rt_ptr("CFReadStreamSetProperty"), input, rt_load(key), rt_load(level), 0, 0, 0), 255) == 0 || bit_and(rt_loaded(rt_ptr("CFReadStreamOpen"), input, 0, 0, 0, 0, 0), 255) == 0 || bit_and(rt_loaded(rt_ptr("CFWriteStreamOpen"), output, 0, 0, 0, 0, 0), 255) == 0 { -4 } else {
-      rt_cf_ready(output, true, rt_load(p + 32))
+      let ready = rt_cf_ready(output, true, rt_load(p + 32))
+      rt_store(p + 16, rt_cf_socket(input))
+      ready
     }
+  }
+}
+// The descriptor below a stream, which still belongs to CFNetwork, or -1.
+fn rt_cf_socket(input: Int) -> Int {
+  let key = rt_symbol(rt_at(rt_ptr("kCFStreamPropertySocketNativeHandle")))
+  let data = if key == 0 { 0 } else { rt_loaded(rt_ptr("CFReadStreamCopyProperty"), input, rt_load(key), 0, 0, 0, 0) }
+  if data == 0 { -1 } else {
+    let out = rt_alloc(8)
+    rt_store(out, 0)
+    let _ = rt_loaded(rt_ptr("CFDataGetBytes"), data, 0, 4, out, 0, 0)
+    let _ = rt_loaded(rt_ptr("CFRelease"), data, 0, 0, 0, 0, 0)
+    let fd = rt_load(out)
+    rt_give_back(out, 8)
+    fd
   }
 }
 

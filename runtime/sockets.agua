@@ -65,23 +65,27 @@ fn rt_net_close(fd: Int) {
 fn rt_net_ready(fd: Int, writing: Bool, until: Int) -> Int { rt_net_ready_at(fd, writing, until - rt_now() / 1000000) }
 fn rt_net_ready_at(fd: Int, writing: Bool, left: Int) -> Int {
   if left <= 0 { -2 } else {
-    let p = rt_alloc(24)
-    rt_store(p, fd)
-    let result = if rt_on("windows") {
-      rt_store(p + 8, if writing { 16 } else { 256 })
-      rt_sock(rt_ptr("WSAPoll"), p, 1, left, 0, 0)
-    } else {
-      rt_store(p + 4, if writing { 4 } else { 1 })
-      if rt_on("macos") { rt_library("poll", p, 1, left, 0, 0, 0) }
-      else if rt_on("linux") {
-        rt_store(p + 8, left / 1000)
-        rt_store(p + 16, left % 1000 * 1000000)
-        rt_syscall(271, p, 1, p + 8, 0, 8, 0)
-      } else { rt_sock(rt_ptr("poll"), p, 1, left, 0, 0) }
-    }
-    rt_give_back(p, 24)
-    if rt_win(result) == 1 { 0 } else if rt_win(result) == 0 { -2 } else { -1 }
+    let n = rt_net_poll(fd, writing, left)
+    if n == 1 { 0 } else if n == 0 { -2 } else { -1 }
   }
+}
+fn rt_net_poll(fd: Int, writing: Bool, left: Int) -> Int {
+  let p = rt_alloc(24)
+  rt_store(p, fd)
+  let result = if rt_on("windows") {
+    rt_store(p + 8, if writing { 16 } else { 256 })
+    rt_sock(rt_ptr("WSAPoll"), p, 1, left, 0, 0)
+  } else {
+    rt_store(p + 4, if writing { 4 } else { 1 })
+    if rt_on("macos") { rt_library("poll", p, 1, left, 0, 0, 0) }
+    else if rt_on("linux") {
+      rt_store(p + 8, left / 1000)
+      rt_store(p + 16, left % 1000 * 1000000)
+      rt_syscall(271, p, 1, p + 8, 0, 8, 0)
+    } else { rt_sock(rt_ptr("poll"), p, 1, left, 0, 0) }
+  }
+  rt_give_back(p, 24)
+  rt_win(result)
 }
 
 fn rt_net_setup(fd: Int) -> Bool {
@@ -291,12 +295,53 @@ fn rt_net_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
   if writing && done > 0 && done < n { rt_net_move(p, at + done, n - done, true) } else if writing && n > 0 && done == 0 { -1 } else { done }
 }
 
+// Gives an idle stream a new deadline if its peer can still answer: the old deadline has not passed, and neither
+// EOF nor bytes that nobody asked for are waiting. When in doubt the answer is no.
+fn rt_net_renew(p: Int, tls: Bool, limit: Int) -> Int {
+  if p == 0 || rt_load(p + 24) != (if tls { 1 } else { 0 }) { -6 } else if rt_load(p + 56) != 0 { -8 }
+  else if rt_net_clock(p) >= rt_load(p + 32) || !rt_net_quiet(p, tls) { 0 } else {
+    rt_store(p + 32, rt_net_clock(p) + limit)
+    1
+  }
+}
+// Peeking without waiting is cheaper than asking whether a socket is ready, above all on macOS.
+fn rt_net_silent(fd: Int) -> Bool {
+  if rt_on("windows") { rt_net_poll(fd, false, 0) == 0 } else {
+    let byte = rt_alloc(8)
+    let n = if rt_on("macos") { if rt_narrow(rt_library("recv", fd, byte, 1, 130, 0, 0)) < 0 { rt_mistake() } else { 0 } }
+      else { rt_syscall(45, fd, byte, 1, 66, 0, 0) }
+    rt_give_back(byte, 8)
+    n == (if rt_on("macos") { -35 } else { -11 })
+  }
+}
+fn rt_net_quiet(p: Int, tls: Bool) -> Bool {
+  if !tls { rt_net_silent(rt_load(p + 16)) } else if rt_on("linux") {
+    // A peek takes in session tickets and key updates, which may arrive at any time. Part of a record may not stay.
+    let ssl = rt_load(p + 40)
+    let byte = rt_alloc(8)
+    let _ = rt_ssl(rt_ptr("ERR_clear_error"), 0, 0, 0, 0)
+    let n = rt_win(rt_ssl(rt_ptr("SSL_peek"), ssl, byte, 1, 0))
+    rt_give_back(byte, 8)
+    n != 1 && rt_win(rt_ssl(rt_ptr("SSL_get_error"), ssl, n, 0, 0)) == 2 && rt_win(rt_ssl(rt_ptr("SSL_has_pending"), ssl, 0, 0, 0)) == 0 &&
+      // A record's first five bytes count as read, so they are no longer pending. "RH" is waiting for those, "RB" for the rest.
+      rt_load_byte(rt_ssl(rt_ptr("SSL_rstate_string"), ssl, 0, 0, 0) + 1) == 72
+  } else if rt_on("macos") {
+    // Asking CFNetwork takes part of a record off the socket without saying so. Look at the socket first. What came
+    // along with the last reply is already gone from there, and nothing tells of it.
+    let input = rt_load(p + 40)
+    rt_net_silent(rt_load(p + 16)) && bit_and(rt_loaded(rt_ptr("CFReadStreamHasBytesAvailable"), input, 0, 0, 0, 0, 0), 255) == 0 &&
+      rt_loaded(rt_ptr("CFReadStreamGetStatus"), input, 0, 0, 0, 0, 0) == 2
+  } else if rt_on("windows") {
+    rt_load(rt_load(p + 40) + 56) == 0 && rt_net_silent(rt_load(p + 16))
+  } else { false }
+}
+
 // Keep TLS reads within one record. Each result also reserves eight status bytes.
 fn rt_net_read_size(tls: Bool) -> Int { if tls { 16384 } else { 49152 } }
 
 fn rt_net_op(op: Int, id: Int, limit: Int, host: Int, data: Int, dest: Int) -> Int {
   let until = if op <= 3 { rt_now() / 1000000 + limit } else { 0 }
-  if op <= 2 {
+  if op >= 8 { rt_net_renew(rt_load(rt_net_find(rt_global(17413), id)), op == 9, limit) } else if op <= 2 {
     let apple = if rt_on("macos") { op == 1 } else { false }
     if !rt_net_start() { -1 } else { rt_net_register(if apple { id } else { rt_net_open(host, id, op == 2, until) }, op, host, until) }
   } else {

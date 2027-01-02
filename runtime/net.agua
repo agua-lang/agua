@@ -14,6 +14,8 @@ pub service Tcp {
   fn request(r: HttpRequest) -> Ticket fails Problem
   fn reply(ticket: Ticket) -> Option<Reply> fails Problem
   fn cancel(ticket: Ticket) fails Problem
+  // Whether an idle stream can take another request, which then has this long. Any bytes or EOF waiting mean no.
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails Problem
   fn close(stream: Int) fails Problem
 }
 
@@ -25,6 +27,8 @@ pub service Tls {
   fn request(r: HttpRequest) -> Ticket fails Problem
   fn reply(ticket: Ticket) -> Option<Reply> fails Problem
   fn cancel(ticket: Ticket) fails Problem
+  // Whether an idle stream can take another request, which then has this long. Any bytes or EOF waiting mean no.
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails Problem
   fn close(stream: Int) fails Problem
 }
 
@@ -42,6 +46,7 @@ pub layer SystemTcp for Tcp {
   fn request(r: HttpRequest) -> Ticket fails Problem { request_ticket(r, 0)? }
   fn reply(ticket: Ticket) -> Option<Reply> fails Problem { take_reply(ticket, 0)? }
   fn cancel(ticket: Ticket) fails Problem { let _ = checked(socket_io(22, ticket.id, 0, "", empty_bytes()))? }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails Problem { renewed(8, stream, timeout_ms)? }
   fn close(stream: Int) fails Problem { let _ = checked(socket_io(6, stream, 0, "", empty_bytes()))? }
 }
 
@@ -53,6 +58,7 @@ pub layer SystemTls for Tls {
   fn request(r: HttpRequest) -> Ticket fails Problem { request_ticket(r, 1)? }
   fn reply(ticket: Ticket) -> Option<Reply> fails Problem { take_reply(ticket, 1)? }
   fn cancel(ticket: Ticket) fails Problem { let _ = checked(socket_io(22, ticket.id, 1, "", empty_bytes()))? }
+  fn renew(stream: Int, timeout_ms: Int) -> Bool fails Problem { renewed(9, stream, timeout_ms)? }
   fn close(stream: Int) fails Problem { let _ = checked(socket_io(6, stream, 1, "", empty_bytes()))? }
 }
 
@@ -93,6 +99,11 @@ fn take(ticket: Ticket, tls: Int) -> Option<Result> fails Problem {
 
 fn submit(op: Int, id: Int, limit: Int, host: Str, data: Bytes) -> Ticket fails Problem {
   Ticket { id: checked(socket_io(op + 10, id, limit, host, data))? }
+}
+
+fn renewed(op: Int, stream: Int, timeout_ms: Int) -> Bool fails Problem {
+  if timeout_ms <= 0 || timeout_ms > 2147483647 { fail Invalid }
+  checked(socket_io(op, stream, timeout_ms, "", empty_bytes()))? == 1
 }
 
 fn opened(kind: Int, host: Str, port: Int, timeout: Int) -> Ticket fails Problem {
@@ -565,7 +576,11 @@ fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b:
 fn stream_head(c: Connection, head: Bool, limit: Int, prefix: Bytes, scan: Int, reuse: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
   let data = receive(c)?
   if data.byte_count() == 0 { fail Truncated }
-  let b = prefix.push_all(data)
+  reply_from(c, head, limit, prefix.push_all(data), scan, reuse)?
+}
+
+// Goes on from the bytes of a reply that have already arrived.
+fn reply_from(c: Connection, head: Bool, limit: Int, b: Bytes, scan: Int, reuse: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
   let f = read_head(b, 0, scan, false)?
   match f.head {
     None => stream_head(c, head, limit, b, f.scan, reuse)?
@@ -644,6 +659,110 @@ pub fn session(first: Call, timeout_ms: Int, max_bytes: Int, max_requests: Int) 
   let end = replies(c, a, r.head, timeout_ms, max_bytes, max_requests) catch { e => { close_connection(c) catch { _ => () }; fail e } }
   close_connection(c)?
   end
+}
+
+// Connections that finished a reply and wait for another request to the same scheme, host and port. Nothing closes
+// them when a block ends, so whoever provides a pool calls `close_idle` last.
+pub service Pool {
+  // Hands over a connection that looks alive, with a new deadline. It is then the caller's to close or to keep.
+  fn take(secure: Bool, host: Str, port: Int, timeout_ms: Int) -> Option<Int>
+  fn keep(stream: Int, secure: Bool, host: Str, port: Int)
+  fn close_idle()
+}
+
+pub struct Resting { stream: Int, secure: Bool, host: Str, port: Int, since: Int }
+
+// The longest idle first. At most 8 for one origin and 64 in all stay, each for up to 30 seconds.
+pub layer Idle(resting: List<Resting>) for Pool needs Tcp, Tls, Clock {
+  fn take(secure: Bool, host: Str, port: Int, timeout_ms: Int) -> Option<Int> {
+    let now = Clock.monotonic_ms()
+    // The one used last is the least likely to have been closed by the server.
+    let found = for r in resting with found = None {
+      if r.secure == secure && r.port == port && r.host == host && now - r.since < 30000 { Some(r.stream) } else { found }
+    }
+    match found {
+      None => None
+      Some(stream) => {
+        become resting = for r in resting with out = [] { if r.stream == stream { out } else { out.push(r) } }
+        let alive = if secure { Tls.renew(stream, timeout_ms) catch { _ => false } } else { Tcp.renew(stream, timeout_ms) catch { _ => false } }
+        if alive { Some(stream) } else {
+          discard(Connection { id: stream, secure })
+          None
+        }
+      }
+    }
+  }
+  fn keep(stream: Int, secure: Bool, host: Str, port: Int) {
+    let now = Clock.monotonic_ms()
+    let same = for r in resting with n = 0 { if r.secure == secure && r.port == port && r.host == host { n + 1 } else { n } }
+    let first = for i in 0..resting.len() with first = -1 {
+      let r = resting[i]
+      if first < 0 && r.secure == secure && r.port == port && r.host == host { i } else { first }
+    }
+    let over = if same >= 8 { first } else if resting.len() >= 64 { 0 } else { -1 }
+    let stay = for i in 0..resting.len() with out = [] {
+      let r = resting[i]
+      if i == over || now - r.since >= 30000 {
+        discard(Connection { id: r.stream, secure: r.secure })
+        out
+      } else { out.push(r) }
+    }
+    become resting = stay.push(Resting { stream, secure, host, port, since: now })
+  }
+  fn close_idle() {
+    for r in resting { discard(Connection { id: r.stream, secure: r.secure }) }
+    become resting = []
+  }
+}
+
+fn discard(c: Connection) needs Tcp, Tls { close_connection(c) catch { _ => () } }
+
+// The start of the reply, or nothing if the server had already hung up.
+fn first_bytes(c: Connection, data: Bytes) -> Bytes needs Async, Tcp, Tls fails Problem {
+  write_part(c, data)?
+  receive(c)?
+}
+
+fn pooled_reply(c: Connection, a: Address, r: HttpRequest, b: Bytes) -> StreamEnd needs Pool, Async, Tcp, Tls, Consumer fails Problem {
+  let reply = reply_from(c, r.head, r.max_bytes, b, 0, true) catch { e => { discard(c); fail e } }
+  if reply.keep { Pool.keep(c.id, a.secure, a.host, a.port) } else { discard(c) }
+  reply.end
+}
+
+pub fn pooled(call: Call, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs Pool, Async, Tcp, Tls, Consumer, Clock fails Problem
+  ensures match result { Finished(n) => n >= 0 && n <= max_bytes, Stopped(n) => n >= 0 && n <= max_bytes }
+{
+  let a = address(call.url)?
+  let r = prepare(call, a, timeout_ms, max_bytes, false)?
+  let start = Clock.monotonic_ms()
+  match Pool.take(a.secure, a.host, a.port, timeout_ms) {
+    None => on_new(a, r, timeout_ms)?
+    Some(id) => {
+      let c = Connection { id, secure: a.secure }
+      // A server may hang up just as the request leaves, which says nothing about whether it has run. Only what is
+      // safe to repeat is sent again, once, and only if no byte of a reply arrived.
+      let again = call.method == "GET" || call.method == "HEAD"
+      let b = first_bytes(c, r.data) catch {
+        Io => if again { empty_bytes() } else { discard(c); fail Io }
+        TlsFailed => if again { empty_bytes() } else { discard(c); fail TlsFailed }
+        e => { discard(c); fail e }
+      }
+      if b.byte_count() > 0 { pooled_reply(c, a, r, b)? } else {
+        discard(c)
+        if !again { fail Truncated }
+        let left = timeout_ms - (Clock.monotonic_ms() - start)
+        if left <= 0 { fail Timeout }
+        on_new(a, r, left)?
+      }
+    }
+  }
+}
+
+fn on_new(a: Address, r: HttpRequest, timeout_ms: Int) -> StreamEnd needs Pool, Async, Tcp, Tls, Consumer fails Problem {
+  let c = begin_request(a, timeout_ms, r.data)?
+  let b = receive(c) catch { e => { discard(c); fail e } }
+  if b.byte_count() == 0 { discard(c); fail Truncated }
+  pooled_reply(c, a, r, b)?
 }
 
 fn size_digits(n: Int) -> Bytes {
