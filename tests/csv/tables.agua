@@ -1,0 +1,101 @@
+// Rules from RFC 4180, and cases from the tests of Blood v0.0.30 pkg/csv (LICENSE-Blood).
+
+fn bytes(s: Str) -> Bytes { empty_bytes().push_text(s) }
+fn cr() -> Str { bytes("").push_bytes(13, 1).copy_text(0, 1) }
+// Each row of a table, with `|` between fields.
+fn all(t: csv::Table) -> List<Str> {
+  for r in 0..csv::height(t) with out = [] { out.push("${csv::width(t, r)} " ++ (for c in 0..csv::width(t, r) with o = [] { o.push(csv::text(t, r, c).or("?")) }).join("|")) }
+}
+fn say(p: csv::Problem) -> List<Str> { ["${p.line}:${p.column} ${p.why}"] }
+fn whole(s: Str) -> List<Str> { all(csv::parse(bytes(s), csv::csv()) catch { p => trap(say(p)[0]) }) }
+fn refused(s: Str) -> Str { let t = table(s) catch { p => say(p) }; t[0] }
+fn table(s: Str) -> List<Str> fails csv::Problem { all(csv::parse(bytes(s), csv::csv())?) }
+
+// The same text in chunks of this size.
+fn chunks(s: Str, size: Int) -> List<Str> { pieces(bytes(s), size) catch { p => say(p) } }
+struct So { reader: csv::Reader, out: List<Str> }
+fn pieces(data: Bytes, size: Int) -> List<Str> fails csv::Problem {
+  let n = data.byte_count()
+  let end = for i in 0..(n + size - 1) / size with so = (So { reader: csv::reader(csv::csv()), out: [] }) {
+    let f = csv::feed(so.reader, data.copy_bytes(i * size, if (i + 1) * size > n { n } else { (i + 1) * size }))?
+    So { reader: f.reader, out: so.out ++ all(f.table) }
+  }
+  end.out ++ all(csv::finish(end.reader)?)
+}
+
+fn good() -> List<List<Str>> { [
+  ["", ""],
+  ["a,b\nc,d", "2 a|b\n2 c|d"],
+  ["a,b\nc,d\n", "2 a|b\n2 c|d"],
+  ["a\n\nb", "1 a\n0 \n1 b"],
+  [",\n\"\"\n,,", "2 |\n1 \n3 ||"],
+  ["a${cr()}\nb${cr()}c${cr()}${cr()}\nd${cr()}", "1 a\n1 b\n1 c\n0 \n1 d"],
+  ["\"a,b\",\"say \"\"hi\"\"\",\"\"\"\"", "3 a,b|say \"hi\"|\""],
+  ["\"one\ntwo\",3\n4", "2 one\ntwo|3\n1 4"],
+  ["\"a${cr()}\nb\"${cr()}\n\"${cr()}\",x", "1 a${cr()}\nb\n2 ${cr()}|x"],
+  ["a\tb;c,é💧", "2 a\tb;c|é💧"],
+] }
+fn bad() -> List<List<Str>> { [
+  ["a\"b", "1:2 a field with a quote in it has to start with one"],
+  ["x\n a, \"b\"", "2:5 a field with a quote in it has to start with one"],
+  ["\"a\"b", "1:4 only a separator can come after a closing quote"],
+  ["\"a\nb\" ,c", "2:3 only a separator can come after a closing quote"],
+  ["a\nb,\"c\nd", "2:3 this quote is never closed"],
+  ["\"a${cr()}\nb\",\"${cr()}c\"\n\"", "4:1 this quote is never closed"],
+  ["\"\"\"", "1:1 this quote is never closed"],
+] }
+
+test "whole files and every size of chunk" {
+  for p in good() {
+    let want = whole(p[0])
+    assert want.join("\n") == p[1]
+    for size in 1..12 { assert chunks(p[0], size) == want }
+  }
+  for p in bad() {
+    assert refused(p[0]) == p[1]
+    for size in 1..12 { let rows = chunks(p[0], size); assert rows[rows.len() - 1] == p[1] }
+  }
+}
+
+test "the mark at the start of a file" {
+  let mark = bytes("").push_bytes(12565487, 3).copy_text(0, 3)
+  assert whole(mark ++ "\"a\",b") == ["2 a|b"] && whole(mark) == [] && whole("a\n" ++ mark) == ["1 a", "1 " ++ mark]
+  let part = bytes("").push_bytes(48111, 2).push_text("a").copy_text(0, 3)
+  for size in 1..5 { assert chunks(mark ++ "\"a\",b\nc", size) == ["2 a|b", "1 c"] && chunks(mark, size) == [] && chunks(part, size) == ["1 " ++ part] }
+}
+
+test "fields and columns" {
+  let t = csv::parse(bytes("id,name,name\n7,\"a\"\"b\"\n"), csv::csv()) catch { _ => trap("parse") }
+  assert csv::column(t, "name") == Some(1) && csv::column(t, "Name") == None && csv::column(csv::parse(bytes(""), csv::csv()) catch { _ => trap("parse") }, "a") == None
+  assert csv::text(t, 1, 0) == Some("7") && csv::text(t, 1, 1) == Some("a\"b") && csv::text(t, 1, 2) == None && csv::text(t, 2, 0) == None && csv::text(t, 0, -1) == None && csv::field(t, 1, 1) == Some(bytes("a\"b"))
+  // The rows do not have to be text.
+  let odd = csv::parse(bytes("a,").push_bytes(255, 2), csv::csv()) catch { _ => trap("parse") }
+  assert csv::field(odd, 0, 1) == Some(bytes("").push_bytes(255, 2))
+}
+
+test "the limit of a row" {
+  let f = csv::Format { ..csv::tsv(), limit: 5 }
+  assert csv::height(csv::parse(bytes("ab\tcd\nab\tcd"), f) catch { _ => trap("5 bytes") }) == 2
+  for s in ["ab\tcde", "x\nab\tcde", "\"abcd\"", "\"ab\n\ncdefg"] {
+    let found = (limited(bytes(s), f) catch { p => p.why }) ++ (fed(bytes(s), f) catch { p => p.why })
+    assert found == "this row has more than 5 bytesthis row has more than 5 bytes"
+  }
+}
+fn limited(b: Bytes, f: csv::Format) -> Str fails csv::Problem { let _ = csv::parse(b, f)?; "fine" }
+// Without waiting for the end of the row.
+fn fed(b: Bytes, f: csv::Format) -> Str fails csv::Problem { let _ = csv::feed(csv::reader(f), b)?; "fine" }
+
+test "written rows are read back" {
+  let rows = [["a", "b c", ""], [""], [], ["x,y", "say \"hi\"", "one\ntwo", cr()], ["", ""], [" a", "é"]]
+  let out = for r in rows with out = empty_bytes() { csv::write(out, r, csv::csv()) }
+  assert out.copy_text(0, out.byte_count()) == "a,b c,\n\"\"\n\n\"x,y\",\"say \"\"hi\"\"\",\"one\ntwo\",\"${cr()}\"\n,\n a,é\n"
+  let t = csv::parse(out, csv::csv()) catch { p => trap("${p}") }
+  assert (for r in 0..csv::height(t) with o = [] { o.push(for c in 0..csv::width(t, r) with o = [] { o.push(csv::text(t, r, c).or("?")) }) }) == rows
+  let tabs = csv::write(empty_bytes(), ["a,b", "c\td", "'"], csv::Format { ..csv::tsv(), quote: 39 })
+  assert tabs.copy_text(0, tabs.byte_count()) == "a,b\t'c\td'\t''''\n"
+}
+
+test "many small chunks take time in proportion to them" {
+  let wide = for i in 0..20000 with b = empty_bytes() { b.push_text("ab,") }
+  assert (pieces(wide, 1) catch { p => say(p) }).len() == 1
+}

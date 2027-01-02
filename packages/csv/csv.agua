@@ -1,0 +1,171 @@
+// Tables of text, as in RFC 4180, from a whole file or from chunks of a stream.
+
+// `comma` is the byte between two fields, and `limit` the most bytes that a row can have.
+pub struct Format { comma: Int, quote: Int, limit: Int }
+pub fn csv() -> Format { Format { comma: 44, quote: 34, limit: 16777216 } }
+pub fn tsv() -> Format { Format { ..csv(), comma: 9 } }
+fn larger(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+fn usable(f: Format) -> Bool {
+  f.comma >= 0 && f.comma < 128 && f.quote >= 0 && f.quote < 128 && f.comma != f.quote && f.comma != 10 && f.comma != 13 && f.quote != 10 && f.quote != 13
+    && f.limit > 0 && f.limit < 1073741824
+}
+
+// The bytes of all rows stay where they were. Each of `fields` holds where it starts in `data` times 2^31, its length times 2,
+// and 1 if it has doubled quotes. `rows` says how many fields come before the end of each row.
+pub struct Table { data: Bytes, fields: List<Int>, rows: List<Int> }
+
+// `line` and `column` count from 1, and a column is a byte.
+pub struct Problem { line: Int, column: Int, why: Str }
+
+// What `feed` keeps for the next chunk: a row without an end, which starts at `row`, and the field in it where the chunk ended.
+// Before the first byte `row` is -1. `breaks` counts the lines that end inside the row.
+pub struct Reader { format: Format, kept: Bytes, fields: List<Int>, row: Int, start: Int, seen: Int, doubled: Bool, line: Int, breaks: Int }
+pub struct Fed { table: Table, reader: Reader }
+
+pub fn reader(f: Format) -> Reader requires usable(f) { Reader { format: f, kept: empty_bytes(), fields: [], row: -1, start: 0, seen: 0, doubled: false, line: 1, breaks: 0 } }
+
+// A whole file. A blank line is a row without fields, and rows can have different numbers of them.
+pub fn parse(data: Bytes, f: Format) -> Table fails Problem requires usable(f) { scan(reader(f), data, true)?.table }
+
+// The rows that end in this chunk. Start with `reader`, and go on with the one that comes back.
+pub fn feed(r: Reader, chunk: Bytes) -> Fed fails Problem {
+  if r.kept.byte_count() == 0 { scan(r, chunk, false)? } else { scan(Reader { ..r, kept: empty_bytes() }, r.kept.push_all(chunk), false)? }
+}
+
+// The last row, if nothing ended it.
+pub fn finish(r: Reader) -> Table fails Problem { scan(r, r.kept, true)?.table }
+
+// ---- Reading ----
+
+// The mark that some editors put at the start of a file, or as much of it as there is.
+fn mark(data: Bytes, n: Int) -> Int { if n < 3 && n < data.byte_count() && data.byte_at(n) == (if n == 0 { 239 } else if n == 1 { 187 } else { 191 }) { mark(data, n + 1) } else { n } }
+
+fn scan(r: Reader, data: Bytes, last: Bool) -> Fed fails Problem {
+  let size = data.byte_count()
+  if size >= 4294967296 { trap("4 GiB or more at once: pass chunks to `feed`") }
+  let marked = if r.row < 0 { mark(data, 0) } else { r.row }
+  if r.row < 0 && marked == size && !last { Fed { table: nothing(), reader: Reader { ..r, kept: data } } } else {
+    let row = if r.row < 0 && marked < 3 { 0 } else { marked }
+    let start = if r.row < 0 { row } else { r.start }
+    let s = walk(data, size, r.format, last, r.fields, [], row, start, if r.row < 0 { row } else { r.seen }, r.doubled, r.breaks)
+    if s.why != "" { fail place(data, s.seen, s.why, r.line) }
+    if last { Fed { table: Table { data, fields: s.fields, rows: s.rows }, reader: reader(r.format) } }
+    else if s.rows == [] { Fed { table: nothing(), reader: Reader { ..r, kept: data, fields: s.fields, row, start: s.start, seen: s.seen, doubled: s.doubled, breaks: s.breaks } } }
+    else {
+      let open = for i in s.rows[s.rows.len() - 1]..s.fields.len() with out = [] { out.push(s.fields[i] - shift_left(s.row, 31)) }
+      let breaks = line_breaks(data, s.row, s.start, 0)
+      let next = Reader { format: r.format, kept: data.copy_bytes(s.row, size), fields: open, row: 0, start: s.start - s.row, seen: s.seen - s.row, doubled: s.doubled, line: r.line + s.rows.len() + s.breaks - breaks, breaks }
+      Fed { table: Table { data, fields: s.fields, rows: s.rows }, reader: next }
+    }
+  }
+}
+fn nothing() -> Table { Table { data: empty_bytes(), fields: [], rows: [] } }
+
+// Where a problem or the data stopped `walk`.
+struct Stop { fields: List<Int>, rows: List<Int>, row: Int, start: Int, seen: Int, doubled: Bool, breaks: Int, why: Str }
+
+// Goes from field to field. `row` and `at` are where the row and the field start, and the field has been read up to `seen`.
+fn walk(data: Bytes, size: Int, f: Format, last: Bool, fields: List<Int>, rows: List<Int>, row: Int, at: Int, seen: Int, doubled: Bool, breaks: Int) -> Stop {
+  let quoted = at < size && data.byte_at(at) == f.quote
+  let end = if quoted { closing(data, if seen > at { seen } else { at + 1 }, size, f.quote) } else { plain(data, seen, size, f.comma, f.quote, larger(13, larger(f.comma, f.quote))) }
+  let after = if quoted { end + 1 } else { end }
+  let c = if after < size { data.byte_at(after) } else { -1 }
+  if (if after > size { size } else { after }) - row > f.limit { stop(fields, rows, row, at, row, breaks, "this row has more than ${f.limit} bytes") }
+  else if quoted && c == f.quote { walk(data, size, f, last, fields, rows, row, at, end + 2, true, breaks) }
+  else if quoted && end >= size && last { stop(fields, rows, row, at, at, breaks, "this quote is never closed") }
+  // Without the next byte, a quote could be the first of two, and a CR the start of CRLF.
+  else if !last && (after >= size || c == 13 && after + 1 == size) || at == size && at == row { Stop { fields, rows, row, start: at, seen: end, doubled, breaks, why: "" } }
+  else {
+    let from = if quoted { at + 1 } else { at }
+    let here = shift_left(from, 31) + (end - from) * 2 + if doubled { 1 } else { 0 }
+    let breaks = if quoted { line_breaks(data, from, end, breaks) } else { breaks }
+    if c == f.comma { walk(data, size, f, last, fields.push(here), rows, row, after + 1, after + 1, false, breaks) }
+    else if c == 10 || c == 13 || c < 0 {
+      let fields = if at == row && !quoted && end == at { fields } else { fields.push(here) }
+      let next = if c < 0 { size } else if c == 13 && after + 1 < size && data.byte_at(after + 1) == 10 { after + 2 } else { after + 1 }
+      walk(data, size, f, last, fields, rows.push(fields.len()), next, next, next, false, breaks)
+    }
+    else { stop(fields, rows, row, at, after, breaks, if quoted { "only a separator can come after a closing quote" } else { "a field with a quote in it has to start with one" }) }
+  }
+}
+fn stop(fields: List<Int>, rows: List<Int>, row: Int, start: Int, seen: Int, breaks: Int, why: Str) -> Stop { Stop { fields, rows, row, start, seen, doubled: false, breaks, why } }
+
+// Most bytes are larger than `top`, the largest that can end a field, so that one comparison is enough for them.
+fn plain(data: Bytes, at: Int, size: Int, comma: Int, quote: Int, top: Int) -> Int {
+  if at == size { at } else {
+    let c = data.byte_at(at)
+    if c > top || c != comma && c != quote && c != 10 && c != 13 { plain(data, at + 1, size, comma, quote, top) } else { at }
+  }
+}
+fn closing(data: Bytes, at: Int, size: Int, quote: Int) -> Int { if at >= size || data.byte_at(at) == quote { at } else { closing(data, at + 1, size, quote) } }
+
+// LF, CRLF and a CR alone each end a line.
+fn line_breaks(data: Bytes, at: Int, end: Int, n: Int) -> Int {
+  if at >= end { n } else {
+    let c = data.byte_at(at)
+    line_breaks(data, at + 1, end, if c == 10 || c == 13 && !(at + 1 < end && data.byte_at(at + 1) == 10) { n + 1 } else { n })
+  }
+}
+fn place(data: Bytes, at: Int, why: Str, line: Int) -> Problem {
+  let start = line_start(data, at)
+  Problem { line: line + line_breaks(data, 0, start, 0), column: at - start + 1, why }
+}
+fn line_start(data: Bytes, at: Int) -> Int { if at == 0 || data.byte_at(at - 1) == 10 || data.byte_at(at - 1) == 13 { at } else { line_start(data, at - 1) } }
+
+// ---- Fields ----
+
+pub fn height(t: Table) -> Int { t.rows.len() }
+fn first(t: Table, row: Int) -> Int { if row == 0 { 0 } else { t.rows[row - 1] } }
+pub fn width(t: Table, row: Int) -> Int requires row >= 0 && row < height(t) { t.rows[row] - first(t, row) }
+
+fn entry(t: Table, row: Int, column: Int) -> Int {
+  if row < 0 || row >= t.rows.len() || column < 0 || column >= t.rows[row] - first(t, row) { -1 } else { t.fields[first(t, row) + column] }
+}
+
+// Nothing if there is no such row, or if it has fewer fields. Both count from 0.
+pub fn field(t: Table, row: Int, column: Int) -> Option<Bytes> {
+  let f = entry(t, row, column)
+  if f < 0 { None } else {
+    let from = shift_right(f, 31)
+    let end = from + shift_right(bit_and(f, 2147483647), 1)
+    Some(if bit_and(f, 1) == 0 { t.data.copy_bytes(from, end) } else { single(t.data, from, end, t.data.byte_at(from - 1), empty_bytes()) })
+  }
+}
+// The same as text, which can be wrong UTF-8 if the file is.
+pub fn text(t: Table, row: Int, column: Int) -> Option<Str> {
+  let f = entry(t, row, column)
+  if f < 0 { None } else {
+    let from = shift_right(f, 31)
+    let end = from + shift_right(bit_and(f, 2147483647), 1)
+    Some(if bit_and(f, 1) == 0 { t.data.copy_text(from, end) } else { let b = single(t.data, from, end, t.data.byte_at(from - 1), empty_bytes()); b.copy_text(0, b.byte_count()) })
+  }
+}
+// Takes one of every two quotes.
+fn single(data: Bytes, from: Int, end: Int, quote: Int, out: Bytes) -> Bytes {
+  let next = closing(data, from, end, quote)
+  if next >= end { out.push_all(data.copy_bytes(from, end)) } else { single(data, next + 2, end, quote, out.push_all(data.copy_bytes(from, next + 1))) }
+}
+
+// The column with this name in the first row, and the first of two.
+pub fn column(t: Table, name: Str) -> Option<Int> {
+  if t.rows == [] { None } else { for i in 0..width(t, 0) with found = None { if found == None && text(t, 0, i) == Some(name) { Some(i) } else { found } } }
+}
+
+// ---- Writing ----
+
+// Adds a row with LF after it. A spreadsheet runs a field that starts with `=`, `+`, `-` or `@` as a formula, and nothing here
+// changes that.
+pub fn write(out: Bytes, row: List<Str>, f: Format) -> Bytes requires usable(f) {
+  let all = for i in 0..row.len() with out = out {
+    let s = row[i]
+    let out = if i == 0 { out } else { out.push_bytes(f.comma, 1) }
+    if s == "" && row.len() == 1 || special(s, 0, f.comma, f.quote) < s.size() { quotes(out.push_bytes(f.quote, 1), s, 0, f.quote).push_bytes(f.quote, 1) } else { out.push_text(s) }
+  }
+  all.push_bytes(10, 1)
+}
+fn special(s: Str, at: Int, comma: Int, quote: Int) -> Int {
+  if at == s.size() { at } else { let c = s.byte(at); if c == comma || c == quote || c == 10 || c == 13 { at } else { special(s, at + 1, comma, quote) } }
+}
+fn quotes(out: Bytes, s: Str, at: Int, quote: Int) -> Bytes {
+  if at == s.size() { out } else { let c = s.byte(at); quotes(if c == quote { out.push_bytes(c * 257, 2) } else { out.push_bytes(c, 1) }, s, at + 1, quote) }
+}
