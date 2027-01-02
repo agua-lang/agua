@@ -450,7 +450,10 @@ layer X64(
         98,241,254,72,127,0,98,241,254,72,127,72,1,98,241,254,72,127,80,2,98,241,254,72,127,88,3,
         72,129,193,0,1,0,0,72,5,0,1,0,0,72,129,234,0,1,0,0,72,129,250,0,1,0,0,115,173,
         72,131,250,64,114,26,98,241,254,72,111,1,98,241,254,72,127,0,72,131,193,64,72,131,192,64,
-        72,131,234,64,235,224,72,133,210,117,4,197,248,119,195]
+        72,131,234,64,235,224,
+        // Clear the upper halves before the ordinary loop too. Left in use, they make each later operation on a
+        // Float wait for the one before it in the same register.
+        197,248,119,72,133,210,117,1,195]
     } else if name == "rt_slice" {
       // Shared heap text: check unsigned from <= to <= length and both
       // UTF-8 boundaries (the trailing zero is also a boundary).
