@@ -10,7 +10,7 @@ fn windows() -> Bool needs Process { Process.platform().starts_with("windows-") 
 fn main() needs Clock, Console, Files, Process fails FileError {
   let under = Under { agua: Process.args().get(0).or("build/agua"), folder: Process.temp_dir() }
   let failed = if Process.args().get(1) == Some("--reference") { backends(under)? } else {
-    own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + everywhere(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
+    own_tests(under)? + examples(under)? + search(under)? + proofs(under)? + mistakes(under)? + traps(under)? + backends(under)? + walks(under)? + everywhere(under)? + phones(under)? + web(under)? + modules(under)? + gotas(under)? + cache(under)? + reloading(under)? + itself(under)?
   }
   let _ = Process.run(["rm", "-r", under.folder])
   Console.print(if failed == 0 { "all checks passed" } else { "${failed} checks failed" })
@@ -48,7 +48,7 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/encoding", "tests/encoding", "packages/url", "tests/url", "packages/io", "tests/io", "packages/mime", "tests/mime", "packages/route", "tests/route", "packages/time", "packages/tzdata", "tests/dates", "packages/collections", "packages/text", "tests/collections", "packages/mock", "tests/mocks", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/encoding", "tests/encoding", "packages/url", "tests/url", "packages/io", "tests/io", "packages/mime", "tests/mime", "packages/route", "tests/route", "packages/walk", "tests/walk", "packages/time", "packages/tzdata", "tests/dates", "packages/collections", "packages/text", "tests/collections", "packages/mock", "tests/mocks", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
   for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
@@ -327,6 +327,23 @@ fn traps(under: Under) -> Int needs Console, Files, Process fails FileError {
     let ran = program(under, "run", "${helpers}\n${options}\nfn cut(i: Int) -> Option<Str> { Some(\"é12345678\".slice(0, i)) }\nfn main() { ${t.body} }")?
     failed + verdict("traps: ${t.body}", ran.status == 101 && has_text(ran.output, t.message), ran)
   }
+}
+
+// The rules of ignore files have tests of their own. This compares a walk over real files with what Git finds.
+fn walks(under: Under) -> Int needs Console, Files, Process fails FileError {
+  let root = "${under.folder}/walked"
+  let git = Under { ..under, agua: "git" }
+  let made = agua(git, ["init", "-q", root])?
+  let all = [
+    [".gitignore", "*.log\n/build/\n!keep.log\ndeep/**/out\n"], [".git/info/exclude", "*.mine\n"], ["a.log", ""], ["a.mine", ""], ["keep.log", ""],
+    ["build/x", ""], ["src/build/x", ""], ["src/.gitignore", "[a-c].txt\n"], ["src/b.txt", ""], ["src/d.txt", ""], ["src-old/水 1", ""],
+    ["src.x", ""], ["deep/a/b/out/x", ""], ["deep/a/b/in/x", ""], ["deep/out.txt", ""], [".hidden/x", ""],
+  ]
+  for f in all { Files.replace("${root}/${f[0]}", empty_bytes().push_text(f[1]))? }
+  let theirs = agua(git, ["-C", root, "-c", "core.quotePath=false", "-c", "core.excludesFile=", "ls-files", "-o", "--exclude-standard"])?
+  let mine = agua(under, ["run", "tests/walk", root])?
+  let lines = for file in theirs.output.split("\n") with out = "" { if file == "" { out } else { "${out}${root}/${file}\n" } }
+  verdict("a walk finds what Git finds", made.status == 0 && theirs.status == 0 && has_text(theirs.output, "deep/a/b/in/x") && mine == Ran { status: 0, output: lines }, mine)
 }
 
 // Code from clang and code Agua writes itself must do the same.

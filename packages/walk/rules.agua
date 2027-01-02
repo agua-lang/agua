@@ -1,0 +1,364 @@
+// Rules of ignore files, as Git reads them. Instead of matching a whole path against every rule, each folder gets the
+// rules that are left once its own name is taken off their front. So an entry is only ever compared with its name.
+
+// Matches one name. The bytes of `Pattern` still hold `*`, `?`, `[..]` and `\`.
+enum Glob { Exact(Str), Ends(Str), Starts(Str), Has(Str), Every, Pattern(Str) }
+
+// A rule with a place in a tree: what the rest of a path has to be, one glob for each folder and one for the last name.
+// `None` stands for two or more stars, any number of folders.
+struct Placed { mark: Int, folders_only: Bool, parts: List<Option<Glob>> }
+// `first` has the bit `b % 64` for each byte `b` that a name can start with, to pass over most rules quickly.
+struct Named { mark: Int, folders_only: Bool, first: Int, glob: Glob }
+
+// Of two rules the one with the higher mark wins. A mark is twice the place of a rule, plus 1 if it keeps what it matches.
+// The place grows with the kind of file, then with the depth of its folder, then with the line.
+// `names` and `endings` hold, for a name and for what follows its last dot, the highest mark for a folder
+// times 2^32 plus the highest one for anything else. `last` and `last_folder` have the bit `b % 64` for
+// each byte `b` that one of them ends with for a file and for a folder, since most names end in none of them.
+struct Rules { next: Int, names: Map<Str, Int>, endings: Map<Str, Int>, last: Int, last_folder: Int, others: List<Named>, here: List<Named>, below: List<Placed> }
+
+enum Source { Exclude, GitIgnore, Ignore, Skip }
+
+fn no_rules() -> Rules { Rules { next: 0, names: map(), endings: map(), last: 0, last_folder: 0, others: [], here: [], below: [] } }
+
+fn level(source: Source) -> Int {
+  match source { Exclude => 0, GitIgnore => 268435456, Ignore => 536870912, Skip => 805306368 }
+}
+
+// Names and lines can hold any bytes, and `slice` stops the program at one that only goes on with a character.
+fn cut(s: Str, from: Int, to: Int) -> Str {
+  if goes_on(s, from) || goes_on(s, to) { empty_bytes().push_text(s).copy_text(from, to) } else { s.slice(from, to) }
+}
+fn goes_on(s: Str, i: Int) -> Bool { i < s.size() && bit_and(s.byte(i), 192) == 128 }
+
+// ---- Reading a file ----
+
+// Adds the rules of a file that lies in the folder these rules are for.
+fn with_file(r: Rules, text: Str, source: Source) -> Rules {
+  // Some editors start a file with a mark for its encoding.
+  let marked = text.size() > 2 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191
+  add_lines(r, text, if marked { 3 } else { 0 }, level(source))
+}
+
+fn add_lines(r: Rules, text: Str, from: Int, level: Int) -> Rules {
+  if from >= text.size() { r } else {
+    let end = text.find_text("\n", from).or(text.size())
+    let cut = if end > from && text.byte(end - 1) == 13 { end - 1 } else { end }
+    add_lines(with_line(r, text.cut(from, cut), level), text, end + 1, level)
+  }
+}
+
+fn with_line(r: Rules, line: Str, level: Int) -> Rules {
+  if line.size() == 0 || line.byte(0) == 35 { r } else {
+    match placed(trimmed(line), level + r.next) { Some(p) => with_rule(Rules { ..r, next: r.next + 1 }, p), None => r }
+  }
+}
+
+// Without spaces at the end, unless a backslash stands before them.
+fn trimmed(s: Str) -> Str { s.cut(0, last_ink(s, 0, 0)) }
+fn last_ink(s: Str, i: Int, end: Int) -> Int {
+  if i >= s.size() { end } else if s.byte(i) == 92 { last_ink(s, i + 2, least(i + 2, s.size())) }
+  else { last_ink(s, i + 1, if s.byte(i) == 32 { end } else { i + 1 }) }
+}
+fn least(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+// What a line means, or nothing if it can never match.
+fn placed(line: Str, place: Int) -> Option<Placed> {
+  let keep = line.starts_with("!")
+  let from = if keep { 1 } else { 0 }
+  let folders_only = line.size() > from && line.ends_with("/")
+  let body = line.cut(from, if folders_only { line.size() - 1 } else { line.size() })
+  let mark = place * 2 + (if keep { 1 } else { 0 })
+  if body.find_text("/", 0) == None {
+    match globs(body, 0, 0, []) {
+      Some(parts) => Some(Placed { mark, folders_only, parts: [None, Some(parts[0].or(Every))] })
+      None => None
+    }
+  } else {
+    match globs(body, if body.byte(0) == 47 { 1 } else { 0 }, 0, []) {
+      Some(parts) => Some(Placed { mark, folders_only, parts: settled(parts) })
+      None => None
+    }
+  }
+}
+
+// `**` at the end stands for everything below, so there has to be a name.
+fn settled(parts: List<Option<Glob>>) -> List<Option<Glob>> {
+  let once = for p in parts with out = [] { if p == None && out.len() > 0 && out[out.len() - 1] == None { out } else { out.push(p) } }
+  if once[once.len() - 1] == None { once.push(Some(Every)) } else { once }
+}
+
+// Cuts a pattern at its slashes, but not at one in brackets. `from` is where the current part starts.
+fn globs(s: Str, from: Int, at: Int, out: List<Option<Glob>>) -> Option<List<Option<Glob>>> {
+  let i = if at < from { from } else { at }
+  if i >= s.size() {
+    if from >= s.size() { None } else { Some(out.push(glob_of(s.cut(from, s.size())))) }
+  } else if s.byte(i) == 47 {
+    if i == from { None } else { globs(s, i + 1, i + 1, out.push(glob_of(s.cut(from, i)))) }
+  } else if s.byte(i) == 92 {
+    if i + 1 >= s.size() { None }
+    else if s.byte(i + 1) == 47 { if i == from { None } else { globs(s, i + 2, i + 2, out.push(glob_of(s.cut(from, i)))) } }
+    else { globs(s, from, i + 2, out) }
+  } else if s.byte(i) == 91 {
+    let end = set_end(s, i)
+    if end < 0 { None } else { globs(s, from, end, out) }
+  } else { globs(s, from, i + 1, out) }
+}
+
+fn is_special(c: Int) -> Bool { c == 42 || c == 63 || c == 91 || c == 92 }
+fn first_special(s: Str, i: Int) -> Int { if i >= s.size() || is_special(s.byte(i)) { i } else { first_special(s, i + 1) } }
+
+fn glob_of(s: Str) -> Option<Glob> {
+  let plain = first_special(s, 0)
+  let n = s.size()
+  if plain == n { Some(Exact(s)) }
+  else if only_stars(s, 0) { if n > 1 { None } else { Some(Every) } }
+  else if plain == 0 && s.byte(0) == 42 && first_special(s, 1) == n { Some(Ends(s.cut(1, n))) }
+  else if plain == n - 1 && s.byte(plain) == 42 { Some(Starts(s.cut(0, plain))) }
+  else if n > 2 && plain == 0 && s.byte(0) == 42 && first_special(s, 1) == n - 1 && s.byte(n - 1) == 42 { Some(Has(s.cut(1, n - 1))) }
+  else { match unescaped(s, 0, 0, "") { Some(name) => Some(Exact(name)), None => Some(Pattern(s)) } }
+}
+fn only_stars(s: Str, i: Int) -> Bool { i == s.size() || s.byte(i) == 42 && only_stars(s, i + 1) }
+
+// The name that a pattern stands for if only backslashes are special in it.
+fn unescaped(s: Str, from: Int, i: Int, out: Str) -> Option<Str> {
+  if i >= s.size() { Some(out ++ s.cut(from, s.size())) }
+  else if s.byte(i) == 92 { unescaped(s, i + 1, i + 2, out ++ s.cut(from, i)) }
+  else if is_special(s.byte(i)) { None }
+  else { unescaped(s, from, i + 1, out) }
+}
+
+// ---- Putting rules in their place ----
+
+fn with_rule(r: Rules, p: Placed) -> Rules {
+  if p.parts.len() == 1 {
+    match p.parts[0] { Some(glob) => Rules { ..r, here: r.here.push(Named { mark: p.mark, folders_only: p.folders_only, first: first_bits(glob), glob }) }, None => r }
+  } else if p.parts[0] != None { if is_below(r.below, p, r.below.len() - 1) { r } else { Rules { ..r, below: r.below.push(p) } } }
+  else if p.parts.len() == 2 {
+    match p.parts[1] { Some(glob) => anywhere(r, Named { mark: p.mark, folders_only: p.folders_only, first: first_bits(glob), glob }), None => r }
+  } else if is_below(r.below, p, r.below.len() - 1) { r } else { with_rule(Rules { ..r, below: r.below.push(p) }, without_first(p)) }
+}
+
+// What is left of one rule stays together, so this only has to look at the last ones.
+fn is_below(all: List<Placed>, p: Placed, i: Int) -> Bool {
+  i >= 0 && all[i].mark == p.mark && (all[i].parts == p.parts || is_below(all, p, i - 1))
+}
+
+fn without_first(p: Placed) -> Placed {
+  Placed { ..p, parts: for i in 1..p.parts.len() with rest = [] { rest.push(p.parts[i]) } }
+}
+
+fn anywhere(r: Rules, n: Named) -> Rules {
+  match n.glob {
+    Exact(name) => {
+      let more = with_last(r, n, name)
+      Rules { ..more, names: raised(more.names, name, n) }
+    }
+    Ends(end) => if end.size() > 1 && end.byte(0) == 46 && end.find_text(".", 1) == None {
+      let more = with_last(r, n, end)
+      Rules { ..more, endings: raised(more.endings, end.cut(1, end.size()), n) }
+    } else { Rules { ..r, others: r.others.push(n) } }
+    _ => Rules { ..r, others: r.others.push(n) }
+  }
+}
+fn with_last(r: Rules, n: Named, end: Str) -> Rules {
+  let bit = last_bit(end)
+  Rules { ..r, last: if n.folders_only { r.last } else { bit_or(r.last, bit) }, last_folder: bit_or(r.last_folder, bit) }
+}
+
+fn last_bit(s: Str) -> Int { bit_of(s, s.size() - 1) }
+fn bit_of(s: Str, i: Int) -> Int { shift_left(1, bit_and(s.byte(i), 63)) }
+fn first_bits(glob: Glob) -> Int {
+  match glob {
+    Exact(s) => bit_of(s, 0)
+    Starts(s) => bit_of(s, 0)
+    Pattern(s) => if is_special(s.byte(0)) { -1 } else { bit_of(s, 0) }
+    _ => -1
+  }
+}
+
+// Marks start at 1 here, so that 0 means no rule.
+fn raised(marks: Map<Str, Int>, key: Str, n: Named) -> Map<Str, Int> {
+  let old = marks.lookup(key).or(0)
+  let folder = most(shift_right(old, 32), n.mark + 1)
+  let file = if n.folders_only { bit_and(old, 4294967295) } else { most(bit_and(old, 4294967295), n.mark + 1) }
+  marks.put(key, folder * 4294967296 + file)
+}
+fn most(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+
+// The rules inside the folder `name` of the one that these are for.
+fn inside(r: Rules, name: Str) -> Rules {
+  if r.here == [] && r.below == [] { r } else {
+    let start = Rules { ..r, here: [], below: [] }
+    for p in r.below with out = start {
+      match p.parts[0] {
+        None => with_rule(out, p)
+        Some(glob) => if fits(glob, name) { with_rule(out, without_first(p)) } else { out }
+      }
+    }
+  }
+}
+
+// What a repository inside another one still has to respect.
+fn without_git(r: Rules) -> Rules {
+  let low = level(Ignore) * 2
+  Rules {
+    ..r,
+    names: kept_marks(r.names, low), endings: kept_marks(r.endings, low),
+    others: for n in r.others with out = [] { if n.mark >= low { out.push(n) } else { out } },
+    here: for n in r.here with out = [] { if n.mark >= low { out.push(n) } else { out } },
+    below: for p in r.below with out = [] { if p.mark >= low { out.push(p) } else { out } },
+  }
+}
+// A lower mark hides behind a higher one, so what is left of a pair is exact.
+fn kept_marks(marks: Map<Str, Int>, low: Int) -> Map<Str, Int> {
+  for key in marks.keys() with out = map() {
+    let both = marks.lookup(key).or(0)
+    let folder = if shift_right(both, 32) > low { shift_right(both, 32) } else { 0 }
+    let file = if bit_and(both, 4294967295) > low { bit_and(both, 4294967295) } else { 0 }
+    if folder + file == 0 { out } else { out.put(key, folder * 4294967296 + file) }
+  }
+}
+
+// ---- Asking ----
+
+// Whether the last rule that matches leaves the entry out.
+fn left_out(r: Rules, name: Str, folder: Bool) -> Bool {
+  let named = if bit_and(if folder { r.last_folder } else { r.last }, last_bit(name)) == 0 { 0 } else {
+    let shift = if folder { 32 } else { 0 }
+    let a = bit_and(shift_right(r.names.lookup(name).or(0), shift), 4294967295)
+    most(a, ending(r.endings, name, name.size() - 1, shift))
+  }
+  // 0 says that no rule matches. `highest` added 1 to the mark, so an odd number leaves out.
+  if r.others.len() + r.here.len() == 0 { named % 2 == 1 } else {
+    let bit = bit_of(name, 0)
+    highest(r.here, name, folder, bit, 0, highest(r.others, name, folder, bit, 0, named)) % 2 == 1
+  }
+}
+
+fn ending(marks: Map<Str, Int>, name: Str, i: Int, shift: Int) -> Int {
+  if i < 0 { 0 } else if name.byte(i) != 46 { ending(marks, name, i - 1, shift) }
+  else { bit_and(shift_right(marks.lookup(name.cut(i + 1, name.size())).or(0), shift), 4294967295) }
+}
+
+fn highest(all: List<Named>, name: Str, folder: Bool, bit: Int, i: Int, best: Int) -> Int {
+  if i == all.len() { best } else {
+    let n = all[i]
+    let wins = bit_and(n.first, bit) != 0 && n.mark >= best && (folder || !n.folders_only) && fits(n.glob, name)
+    highest(all, name, folder, bit, i + 1, if wins { n.mark + 1 } else { best })
+  }
+}
+
+fn fits(glob: Glob, name: Str) -> Bool {
+  match glob {
+    Exact(s) => s == name
+    Ends(s) => name.ends_with(s)
+    Starts(s) => name.starts_with(s)
+    Has(s) => name.find_text(s, 0) != None
+    Every => true
+    Pattern(s) => glob_fits(s, name, 0, 0, -1, 0)
+  }
+}
+
+// Goes back only to the last star, so the time is at most the product of both sizes.
+fn glob_fits(p: Str, s: Str, i: Int, j: Int, star: Int, from: Int) -> Bool {
+  if i < p.size() && p.byte(i) == 42 {
+    let start = next_start(p, i + 1, s, j)
+    glob_fits(p, s, i + 1, start, i + 1, start)
+  }
+  else if j == s.size() { i == p.size() }
+  else {
+    let next = if i == p.size() { -1 } else { one(p, i, s.byte(j)) }
+    if next >= 0 { glob_fits(p, s, next, j + 1, star, from) }
+    else if star < 0 { false }
+    else {
+      let again = next_start(p, star, s, from + 1)
+      if again == s.size() && star < p.size() { false } else { glob_fits(p, s, star, again, star, again) }
+    }
+  }
+}
+
+// The next byte of a name from which the part of a pattern after a star could fit.
+fn next_start(p: Str, star: Int, s: Str, j: Int) -> Int {
+  if star == p.size() || is_special(p.byte(star)) { j } else { place_of(s, p.byte(star), j) }
+}
+fn place_of(s: Str, c: Int, j: Int) -> Int { if j == s.size() || s.byte(j) == c { j } else { place_of(s, c, j + 1) } }
+
+// Where the pattern goes on after the byte `c`, or -1 if it does not fit.
+fn one(p: Str, i: Int, c: Int) -> Int {
+  let x = p.byte(i)
+  if x == 63 { i + 1 }
+  else if x == 92 { if p.byte(i + 1) == c { i + 2 } else { -1 } }
+  else if x == 91 {
+    let not = p.byte(i + 1) == 33 || p.byte(i + 1) == 94
+    if in_set(p, if not { i + 2 } else { i + 1 }, c, -1, false, true) != not { set_end(p, i) } else { -1 }
+  }
+  else if x == c { i + 1 } else { -1 }
+}
+
+// Where a pattern goes on after the set that starts at `i`, or -1 if the set has no end or names an unknown class.
+fn set_end(p: Str, i: Int) -> Int
+  requires i >= 0 && i < p.size()
+  ensures result == -1 || result > i + 2 && result <= p.size()
+{
+  let not = i + 1 < p.size() && (p.byte(i + 1) == 33 || p.byte(i + 1) == 94)
+  set_rest(p, if not { i + 2 } else { i + 1 }, true)
+}
+fn set_rest(p: Str, i: Int, first: Bool) -> Int {
+  if i >= p.size() { -1 }
+  else if p.byte(i) == 93 && !first { i + 1 }
+  else if p.byte(i) == 92 { set_rest(p, i + 2, false) }
+  else if p.byte(i) == 91 && p.has_at(i + 1, ":") {
+    match p.find_text("]", i + 2) {
+      None => -1
+      Some(end) => if end < i + 3 || p.byte(end - 1) != 58 { set_rest(p, i + 1, false) }
+        else if in_class(p.cut(i + 2, end - 1), 0) == None { -1 } else { set_rest(p, end + 1, false) }
+    }
+  }
+  else { set_rest(p, i + 1, false) }
+}
+
+// `last` is the byte that a `-` would start from, or -1.
+fn in_set(p: Str, i: Int, c: Int, last: Int, found: Bool, first: Bool) -> Bool {
+  let x = p.byte(i)
+  if x == 93 && !first { found }
+  else if x == 92 { in_set(p, i + 2, c, p.byte(i + 1), found || p.byte(i + 1) == c, false) }
+  else if x == 45 && last > 0 && p.byte(i + 1) != 93 {
+    let at = if p.byte(i + 1) == 92 { i + 2 } else { i + 1 }
+    in_set(p, at + 1, c, -1, found || c >= last && c <= p.byte(at), false)
+  }
+  else if x == 91 && p.has_at(i + 1, ":") {
+    let end = p.find_text("]", i + 2).or(0)
+    if end < i + 3 || p.byte(end - 1) != 58 { in_set(p, i + 1, c, x, found || x == c, false) }
+    else { in_set(p, end + 1, c, -1, found || in_class(p.cut(i + 2, end - 1), c) == Some(true), false) }
+  }
+  else { in_set(p, i + 1, c, x, found || x == c, false) }
+}
+
+fn in_class(name: Str, c: Int) -> Option<Bool> {
+  let digit = c >= 48 && c <= 57
+  let upper = c >= 65 && c <= 90
+  let lower = c >= 97 && c <= 122
+  let graph = c > 32 && c < 127
+  match name {
+    "alnum" => Some(digit || upper || lower)
+    "alpha" => Some(upper || lower)
+    "blank" => Some(c == 32 || c == 9)
+    "cntrl" => Some(c < 32 || c == 127)
+    "digit" => Some(digit)
+    "graph" => Some(graph)
+    "lower" => Some(lower)
+    "print" => Some(c == 32 || graph)
+    "punct" => Some(graph && !digit && !upper && !lower)
+    "space" => Some(c == 32 || c >= 9 && c <= 13)
+    "upper" => Some(upper)
+    "xdigit" => Some(digit || c >= 65 && c <= 70 || c >= 97 && c <= 102)
+    _ => None
+  }
+}
+
+test "a rule that keeps what the one before it leaves out" (rule: Str, folder: Bool, name: Str) {
+  let inner = inside(with_file(no_rules(), "${rule}\n!${rule}", GitIgnore), "a")
+  let one = rule.find_text("\n", 0) == None && !rule.starts_with("!") && !rule.starts_with("#")
+  assert !one || name == "" || !left_out(inner, name, folder)
+}

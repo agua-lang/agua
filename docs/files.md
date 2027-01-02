@@ -61,6 +61,41 @@ Tickets and handles belong to this runtime. Keep the values it gives you rather 
 | `ReadChunk(handle, limit)` | `FileChunk(bytes)` with up to `limit` bytes, or `FileEnd`. A short read alone does not mean EOF. |
 | `WriteChunk(handle, bytes)` or `CloseFile(handle)` | `FileChanged`. A failed write can leave a prefix. Collect the close even after a read or write fails. |
 
+## Find the files of a project
+
+The [walk gota](../packages/walk) finds the files in a folder that its ignore files leave. In a folder next to `packages`,
+put `walk ../packages/walk needs Async, Files, FileSystem` in `gotas.txt`, then run `agua lock` with the folder name.
+
+```agua
+fn sources() -> List<Str> needs Async, Console, Files, FileSystem fails walk::Problem {
+  let options = walk::Options { hidden: false, ignore_files: true, skip: ["*.snap", "/vendor/"], limit: 100000 }
+  let found = walk::files("src", options)?
+  for e in found.unread { Console.print_error("not read: ${e}") }
+  found.files
+}
+```
+
+`files` has the path of each regular file with the root in front, or without it if the root is `.`, in order of their bytes.
+Links are neither listed nor followed, except a root that is a link. **Look at `unread`**: it has each folder and ignore file
+that could not be read, so a list with something in `unread` may lack files or have too many.
+
+With `ignore_files`, the walk leaves out `.git` and follows `.gitignore`, `.ignore` and, where `.git` is a folder,
+`.git/info/exclude`. `.ignore` wins over `.gitignore`, which wins over `exclude`. Among files of one kind the deeper one
+wins, and in one file the last line that matches. Inside a repository, the files of the folders around the root count
+too, up to the one with `.git`. The Git rules of a repository end where another one starts inside it. Without a repository,
+the ignore files in the root and below it still count.
+
+Patterns mean what [Git's manual](https://git-scm.com/docs/gitignore) says. The walk never reads the ignore file in your
+home folder, so it gives the same on each machine. Case always matters. An ignore file that is a link does not count.
+
+`skip` has lines of the same kind for the root. They win over every file, so `"!keep.log"` brings back what an ignore
+file leaves out. It cannot bring back `.git`, or a hidden file while `hidden` is false. The walk fails with:
+
+- `BadPattern(line)` if a line of `skip` can never match. Lines in ignore files that cannot match do nothing, as in Git.
+- `TooMany(limit)` if there are more files than `limit`.
+- `NoRoot(error)` if the root cannot be read.
+- `NotStarted(error)` if the system takes no requests, such as when other work holds all of the queue.
+
 ## Stop waiting after a while
 
 `Timer.after(ms)` returns a ticket that gets ready once that many milliseconds have passed. Put it last, so that work
