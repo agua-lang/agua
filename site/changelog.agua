@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "settings", title: "Read flags, settings files and tables", date: "2027-01-02", version: "0.38.0",
+      summary: "One list of settings gives a program its flags, variables, settings file, help and completions. TOML, YAML, CSV and versions have gotas too.",
+      body: embed "changelog/settings.html",
+    },
+    Update {
       slug: "float-formulas", title: "Float formulas run several times faster", date: "2027-01-02", version: "0.37.3",
       summary: "Formulas stay in floating registers and are checked once. Sines and logarithms take a third of the time or less.",
       body: embed "changelog/float-formulas.html",

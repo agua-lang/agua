@@ -926,6 +926,124 @@ fn main() needs Console fails Str {
 For named zones and daylight saving changes, add `tzdata ../packages/tzdata` to `gotas.txt` too.
 See [time zones](time.md) for how to handle a skipped or repeated hour.
 
+## Settings from flags, variables and files
+
+The [cli gota](../packages/cli) reads the settings of a program from its arguments, the environment and a settings file,
+and writes its help. In a folder next to `packages`, list `cli ../packages/cli needs Process` and `toml ../packages/toml` on
+separate lines in `gotas.txt`, then run `agua lock` with the folder name.
+
+```rust
+enum Key { Port, Verbose, Token, Paths }
+struct Settings { port: Int, verbose: Bool, token: Bytes, paths: List<Str> }
+
+fn program() -> cli::Command<Key> {
+  cli::Command { ..cli::program("serve", "Serves files.", [
+    cli::Setting { ..cli::value(Port, "port", "N", "Port to listen on"), short: "p", env: "PORT", file: "server.port", default: Some("8080") },
+    cli::flag(Verbose, "verbose", "Say more"),
+    cli::secret(Token, "API_TOKEN", "Token for uploads"),
+    cli::Setting { ..cli::argument(Paths, "FILE", "Files to serve"), optional: true, many: true },
+  ]), version: "1.2.0" }
+}
+
+fn settings(inputs: List<cli::Input<Key>>) -> Settings fails cli::Problem {
+  for i in inputs with s = (Settings { port: 0, verbose: false, token: empty_bytes(), paths: [] }) {
+    match i.to {
+      Port => Settings { ..s, port: cli::int(i)? }
+      Verbose => Settings { ..s, verbose: true }
+      Token => Settings { ..s, token: i.data }
+      Paths => Settings { ..s, paths: s.paths.push(cli::text(i)) }
+    }
+  }
+}
+
+fn start(file: Str) -> Str needs Process fails cli::Problem {
+  match cli::read(program(), Process.args(), cli::environment(program()), file)? {
+    cli::Run(inputs) => "${settings(inputs)?}"
+    cli::Show(text) => text
+  }
+}
+
+fn main() needs Process, Console {
+  Console.print(start("") catch { p => { Console.print_error(cli::explain(program(), p)); Process.exit(2); "" } })
+}
+```
+
+Each setting leads to a value of your own type. With an enum, leaving one out of the `match` is a compile error. An argument
+goes before a variable, that before the settings file, and that before the default. `file` is the text of the file in TOML, or
+empty. A name in it that no setting has is an error, and so is an unknown flag. An empty variable counts as absent.
+
+`Show` has the text for `--help`, `-h`, `--version` and `--completions bash`, `zsh` or `fish`. Print it and end. The script for
+a shell asks the program on your `PATH` what can come next, so it never goes out of date.
+
+Make a command with `cli::command(Build, "build", "Builds it.", settings)` and put it into `commands` of the program. Its
+value comes first in `Run`. A setting is required unless it has a `default` or is `optional`, and comes once unless it is
+`many`. A flag with an `env` or a `file` also has `--no-NAME`. `choices` lists the only values there are.
+
+A `secret` comes only from a variable or the file, never from an argument, which every user of the machine could see. Its
+`data` prints as a length, and `cli::text` refuses it. No `Problem` holds a value. `read` stops the program if the settings
+contradict each other, such as two with one name, so call it once in a test.
+
+## TOML and YAML
+
+The [toml](../packages/toml) and [yaml](../packages/yaml) gotas read TOML 1.1 and YAML 1.2 with the same functions. List
+`toml ../packages/toml` or `yaml ../packages/yaml` in `gotas.txt` and run `agua lock`.
+
+```rust
+fn port(text: Str) -> Int fails yaml::Problem {
+  match yaml::field(yaml::parse(text)?, "server") { Some(s) => yaml::int_field(s, "port").or(8080), None => 8080 }
+}
+```
+
+`field`, `text_field`, `int_field` and `bool_field` look a name up, `items` gives the values of a list, and `count` says how many
+a list or map has. They return `None` if there is no such value or it has another type. Only what you ask for is decoded. `value`
+decodes everything into a `toml::Toml` or `yaml::Yaml` to `match` over. A `Problem` has a `line`, a `column` in bytes and `why`.
+
+Numbers that are not whole stay texts, as `Real`, since a `Float` would change some. In TOML, dates do too. `toml::write` turns a
+`toml::Toml` into text. It does not keep comments. YAML can only be read.
+
+`yaml::parse` refuses a second document, and `yaml::documents` reads them all. `no`, `on` and `12:30` are texts, as YAML 1.2
+says. A name that is there twice, a `<<` that would merge maps, and tags other than `!!str` and the like are errors. Neither
+format can nest more than 64 levels, and aliases can stand for at most 4 million values.
+
+## Tables in CSV
+
+The [csv gota](../packages/csv) reads and writes CSV, and TSV with `csv::tsv()`. List `csv ../packages/csv` in `gotas.txt` and
+run `agua lock`.
+
+```rust
+fn total(data: Bytes) -> Int fails csv::Problem {
+  let table = csv::parse(data, csv::csv())?
+  let amount = csv::column(table, "amount").or(0)
+  for row in 1..csv::height(table) with sum = 0 { sum + csv::text(table, row, amount).or("").parse_int().or(0) }
+}
+```
+
+`column` finds a name in the first row. `text` and `field` copy one field out, as a `Str` or as `Bytes`, and are `None` if the row is
+too short. Nothing checks that a field is UTF-8. Rows can have different widths, and a blank line is a row of width 0.
+
+For a stream, start with `csv::reader(csv::csv())` and pass each chunk to `csv::feed`. It returns the rows that end in the chunk as a
+`table`, and the `reader` for the next one. At the end, `csv::finish` has the last row if nothing ended it. A row can have 16 MiB
+unless you change `limit` in the `Format`.
+
+A quote inside a field without quotes, or text after a closing quote, is a `Problem` and never a guess.
+`csv::write(out, ["a", "b"], csv::csv())` adds a row to `out` with the quotes it needs. Spreadsheets run a field that starts with
+`=`, `+`, `-` or `@` as a formula, which `write` does not prevent.
+
+## Versions
+
+The [semver gota](../packages/semver) reads versions such as `1.4.0-rc.1` and ranges as Cargo writes them. List
+`semver ../packages/semver` in `gotas.txt` and run `agua lock`.
+
+```rust
+fn pick(wanted: Str, all: List<Str>) -> Option<semver::Version> fails semver::Problem {
+  let versions = for v in all with out = [] { out.push(semver::parse(v)?) }
+  semver::newest(versions, semver::range(wanted)?)
+}
+```
+
+`compare` orders two versions, `allows` says if a range has one, and `format` writes one. `1.2` means `^1.2`. A range allows a
+version such as `1.3.0-rc.1` only if it names a preview of `1.3.0` itself. Each number can have 18 digits.
+
 ## Tests
 
 A test has no access to the outside world, so it must `provide` every service it uses. A test with parameters runs with
