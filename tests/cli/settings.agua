@@ -1,0 +1,158 @@
+// Cases from the tests of Blood v0.0.30 std/cli and pkg/config (LICENSE-Blood), and some of our own.
+
+enum Key { Port, Level, Verbose, Color, Token, Tags, Query, Files, Build, Deploy, Release, Target }
+
+// A program with one setting of each sort.
+fn find() -> cli::Command<Key> {
+  cli::Command { ..cli::program("gfind", "Searches files.", [
+    cli::Setting { ..cli::value(Port, "port", "N", "Port to listen on"), short: "p", env: "PORT", file: "server.port", default: Some("8080") },
+    cli::Setting { ..cli::value(Level, "level", "LEVEL", "How much to log"), choices: ["debug", "info", "warn"], file: "level", default: Some("info") },
+    cli::Setting { ..cli::flag(Verbose, "verbose", "Say more"), short: "v" },
+    cli::Setting { ..cli::flag(Color, "color", "Use colors"), short: "c", env: "COLOR", file: "color" },
+    cli::Setting { ..cli::secret(Token, "API_TOKEN", "Token for the server"), file: "token", optional: true },
+    cli::Setting { ..cli::value(Tags, "tag", "TAG", "Keep only these"), short: "t", file: "tags", optional: true, many: true },
+    cli::argument(Query, "QUERY", "What to find"),
+    cli::Setting { ..cli::argument(Files, "FILE", "Where to look"), optional: true, many: true },
+  ]), version: "1.2.0" }
+}
+fn app() -> cli::Command<Key> {
+  cli::Command { ..cli::program("app", "Does things.", [cli::Setting { ..cli::flag(Verbose, "verbose", "Say more"), short: "v" }]), commands: [
+    cli::command(Build, "build", "Builds it.", [cli::Setting { ..cli::flag(Release, "release", "Make it fast"), short: "r" }, cli::Setting { ..cli::value(Target, "target", "TARGET", "For which machine"), choices: ["linux", "macos"], optional: true }]),
+    cli::command(Deploy, "deploy", "Deploys it.", [cli::argument(Files, "SITE", "Which one")]),
+  ] }
+}
+
+fn words(s: Str) -> List<Str> { if s == "" { [] } else { s.split(" ") } }
+// What was given, such as `Port=80 Verbose`, or the message.
+fn say(root: cli::Command<Key>, args: List<Str>, env: Map<Str, Str>, file: Str) -> Str {
+  let outcome = cli::read(root, args, env, file) catch { p => cli::Show(cli::explain(root, p)) }
+  match outcome {
+    cli::Show(s) => s
+    cli::Run(inputs) => (for i in inputs with out = [] { out.push("${i.to}" ++ if i.hidden { "=${i.data.byte_count()} hidden" } else if i.data.byte_count() == 0 { "" } else { "=" ++ cli::text(i) }) }).join(" ")
+  }
+}
+fn finds(args: Str) -> Str { say(find(), words(args), map(), "") }
+fn apps(args: Str) -> Str { say(app(), words(args), map(), "") }
+fn why(s: Str) -> Str { "gfind: ${s}${if s.ends_with("?") { "" } else { "." }} See `gfind --help`." }
+
+test "values, flags and arguments" {
+  for p in [
+    ["x", "Port=8080 Level=info Query=x"],
+    ["--port 1 x", "Level=info Port=1 Query=x"],
+    ["--port=1 x a b", "Level=info Port=1 Query=x Files=a Files=b"],
+    ["-p1 x", "Level=info Port=1 Query=x"],
+    ["-p=1 x", "Level=info Port=1 Query=x"],
+    ["-vp 1 x", "Level=info Verbose Port=1 Query=x"],
+    ["-vcp1 x", "Level=info Verbose Color Port=1 Query=x"],
+    ["-vvv x", "Port=8080 Level=info Verbose Verbose Verbose Query=x"],
+    ["x --tag a -t b --tag=c=d", "Port=8080 Level=info Query=x Tags=a Tags=b Tags=c=d"],
+    ["--port -5 -3", "Level=info Port=-5 Query=-3"],
+    ["--tag=-x -", "Port=8080 Level=info Tags=-x Query=-"],
+    ["-- --port -v --", "Port=8080 Level=info Query=--port Files=-v Files=--"],
+    ["x --color --no-color", "Port=8080 Level=info Query=x"],
+    ["--no-color -c x", "Port=8080 Level=info Color Query=x"],
+  ] { assert finds(p[0]) == p[1] }
+}
+
+test "mistakes in the arguments" {
+  for p in [
+    ["", "`<QUERY>` is missing"],
+    ["--verbos x", "there is no `--verbos`. Did you mean `--verbose`?"],
+    ["--prot 1", "there is no `--prot`. Did you mean `--port`?"],
+    ["--no-colr", "there is no `--no-colr`. Did you mean `--no-color`?"],
+    ["--bogus=secret", "there is no `--bogus`"],
+    ["--=x", "there is no `--`"],
+    ["--Z", "there is no `--Z`"],
+    ["-verbose", "there is no `-e`"],
+    ["-x", "there is no `-x`"],
+    ["--port", "`--port` needs a value"],
+    ["--port --verbose", "`--port` needs a value"],
+    ["-p -v", "`-p` needs a value"],
+    ["--port 1 -p 2 x", "`-p` is there twice"],
+    ["--verbose=yes", "`--verbose` takes no value"],
+    ["-v=yes", "`-v` takes no value"],
+    ["--no-verbose", "there is no `--no-verbose`. Did you mean `--verbose`?"],
+    ["--no-color=1", "`--no-color` takes no value"],
+    ["--level=loud x", "`--level` has to be one of debug, info, warn"],
+    ["--API_TOKEN=x", "there is no `--API_TOKEN`"],
+    ["--completions tcsh", "`--completions` has to be bash, zsh or fish"],
+  ] { assert finds(p[0]) == why(p[1]) }
+  assert apps("deploy a b") == "app: argument 3 is one too many. See `app --help`."
+  // Nobody can put a line or a command for the terminal into a message.
+  let odd = "--a" ++ empty_bytes().push_bytes(27, 1).push_text("[2J\n").push_bytes(39874, 2).copy_text(0, 7)
+  assert say(find(), [odd], map(), "") == why("there is no `--a?[2J???`")
+}
+
+test "commands" {
+  for p in [
+    ["build", "Build"], ["-v build -r", "Build Verbose Release"], ["build -v --target linux", "Build Verbose Target=linux"], ["deploy site", "Deploy Files=site"], ["deploy -- -v", "Deploy Files=-v"],
+    ["", "app: a command is missing. See `app --help`."],
+    ["-v", "app: a command is missing. See `app --help`."],
+    ["buld", "app: there is no command `buld`. Did you mean `build`? See `app --help`."],
+    ["nope", "app: there is no command `nope`. See `app --help`."],
+    ["deploy x --release", "app: there is no `--release`. See `app --help`."],
+    ["build x", "app: argument 2 is one too many. See `app --help`."],
+  ] { assert apps(p[0]) == p[1] }
+}
+
+test "the first of arguments, variables, file and default" {
+  let file = "level = \"warn\"\ncolor = true\ntags = [\"a\", \"b\"]\ntoken = \"hunter2\"\n[server]\nport = 1\n"
+  let env = map().put("PORT", "2").put("COLOR", "0").put("API_TOKEN", "tokens")
+  assert say(find(), ["x"], map(), file) == "Port=1 Level=warn Color Token=7 hidden Tags=a Tags=b Query=x"
+  assert say(find(), ["x"], env, file) == "Port=2 Level=warn Token=6 hidden Tags=a Tags=b Query=x"
+  assert say(find(), ["x", "-p3", "-tz", "--color"], env, file) == "Level=warn Token=6 hidden Query=x Port=3 Tags=z Color"
+  assert say(find(), ["x", "--no-color"], map(), file) == "Port=1 Level=warn Token=7 hidden Tags=a Tags=b Query=x"
+  // An empty variable is not there.
+  assert say(find(), ["x"], map().put("PORT", ""), "") == "Port=8080 Level=info Query=x"
+  assert say(find(), ["x"], map(), "tags = []") == "Port=8080 Level=info Query=x"
+}
+
+test "mistakes in the settings file" {
+  for p in [
+    ["prot = 1", "the settings file has an unknown name `prot`"],
+    ["levl = \"info\"", "the settings file has an unknown name `levl`. Did you mean `level`?"],
+    ["[server]\nhost = \"a\"", "the settings file has an unknown name `server.host`. Did you mean `server.port`?"],
+    ["[level]\nx = 1", "`level` in the settings file has to be a single value"],
+    ["level = [\"info\", \"warn\"]", "`level` in the settings file has to be a single value"],
+    ["tags = [[1]]", "`tags` in the settings file has to be a single value"],
+    ["level = \"loud\"", "`level` in the settings file has to be one of debug, info, warn"],
+    ["color = 2", "`color` in the settings file has to be true or false"],
+  ] { assert say(find(), ["x"], map(), p[0]) == why(p[1]) }
+  // A broken line does not show what is on it.
+  let broken = say(find(), ["x"], map(), "token = \"hunter2")
+  assert broken.starts_with("gfind: the settings file cannot be read: line 1, column ") && broken.find_text("hunter2", 0) == None
+}
+
+test "a secret is only its length" {
+  let inputs = match cli::read(find(), ["x"], map().put("API_TOKEN", "hunter2"), "") catch { _ => trap("read") } { cli::Run(i) => i, _ => [] }
+  assert "${inputs}".find_text("hunter2", 0) == None
+  let token = for i in inputs with t = empty_bytes() { if i.to == Token { i.data } else { t } }
+  assert token.copy_text(0, token.byte_count()) == "hunter2"
+}
+
+fn whole(i: cli::Input<Key>) -> Str fails cli::Problem { "${cli::int(i)?}" }
+test "numbers" {
+  let port = for i in (match cli::read(find(), ["x", "-p", "9x"], map(), "") catch { _ => trap("read") } { cli::Run(i) => i, _ => [] }) with s = "" { if i.to == Port { whole(i) catch { p => cli::explain(find(), p) } } else { s } }
+  assert port == why("`-p` has to be a whole number")
+}
+
+test "help and version" {
+  assert finds("--version") == "gfind 1.2.0"
+  assert finds("-vh") == finds("--help") && finds("--port --help") == finds("--help") && finds("--bogus -h") == finds("--help")
+  assert finds("-- --help") == "Port=8080 Level=info Query=--help" && finds("--tag=--help x") == "Port=8080 Level=info Tags=--help Query=x"
+  assert finds("--help") == embed "find.txt" && apps("build --help") == embed "build.txt" && apps("--help") == embed "app.txt"
+}
+
+fn completes(root: cli::Command<Key>, shell: Str, words: List<Str>) -> Str { say(root, ["--complete", shell] ++ words, map(), "") }
+
+test "completions" {
+  assert completes(app(), "fish", [""]) == "words\nbuild\tBuilds it.\ndeploy\tDeploys it."
+  assert completes(app(), "fish", ["-v", "b"]) == "words\nbuild\tBuilds it."
+  assert completes(app(), "fish", ["build", "--"]) == "words\n--help\tShow help\n--verbose\tSay more\n--release\tMake it fast\n--target\tFor which machine"
+  assert completes(app(), "fish", ["build", "--target", "l"]) == "words\nlinux" && completes(app(), "fish", ["build", "--target=l"]) == "words\n--target=linux"
+  assert completes(app(), "bash", ["build", "--target", "=", "l"]) == "words\nlinux" && completes(app(), "bash", ["build", "--target", "="]) == "words\nlinux\nmacos"
+  assert completes(app(), "fish", ["deploy", ""]) == "files" && completes(app(), "fish", ["deploy", "a", ""]) == "words" && completes(app(), "fish", ["build", ""]) == "words"
+  assert completes(find(), "fish", ["--port", ""]) == "files" && completes(find(), "fish", ["--", "--v"]) == "files" && completes(find(), "fish", ["--no-c"]) == "words\n--no-color\tUse colors"
+  assert completes(app(), "fish", []) == completes(app(), "fish", [""]) && say(app(), ["--complete"], map(), "") == "words"
+  for s in ["bash", "zsh", "fish"] { assert finds("--completions ${s}").find_text("gfind --complete ${s} ", 0) != None }
+}

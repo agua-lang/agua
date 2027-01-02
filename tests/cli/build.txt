@@ -1,0 +1,11 @@
+Builds it.
+
+Usage: app build [OPTIONS]
+
+Options:
+  -r, --release          Make it fast
+      --target <TARGET>  For which machine [one of linux, macos]
+  -h, --help             Show this page
+
+Options of app:
+  -v, --verbose          Say more

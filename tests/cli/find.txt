@@ -1,0 +1,20 @@
+Searches files.
+
+Usage: gfind [OPTIONS] <QUERY> [FILE]...
+
+Arguments:
+  <QUERY>                    What to find
+  [FILE]...                  Where to look
+
+Options:
+  -p, --port <N>             Port to listen on [default: 8080; env: $PORT; file: server.port]
+      --level <LEVEL>        How much to log [one of debug, info, warn; default: info; file: level]
+  -v, --verbose              Say more
+  -c, --[no-]color           Use colors [env: $COLOR; file: color]
+  -t, --tag <TAG>            Keep only these [can be repeated; file: tags]
+  -h, --help                 Show this page
+      --version              Show the version
+      --completions <SHELL>  Print what makes bash, zsh or fish complete this program
+
+Secrets, only from the environment or the settings file:
+  $API_TOKEN                 Token for the server [file: token]

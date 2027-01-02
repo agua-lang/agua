@@ -1,0 +1,133 @@
+// Completions for bash, zsh and fish. The script of a shell only asks the program what could come next, with `--complete`, so
+// that one function decides it for all of them and the answer always fits the program that is installed.
+
+fn shell(name: Str) -> Bool { name == "bash" || name == "zsh" || name == "fish" }
+
+// Where the last word is. `waiting` is the setting whose value it has to be.
+struct Spot<T> { path: List<Command<T>>, waiting: Option<Setting<T>>, arguments: Int, ended: Bool }
+
+fn spot<T>(words: List<Str>, i: Int, s: Spot<T>) -> Spot<T> {
+  let last = words.len() - 1
+  if i >= last { s } else {
+    let a = words[i]
+    if a == "--" { Spot { ..s, arguments: s.arguments + last - i - 1, ended: true } } else {
+      match takes_next(s.path, a) {
+        Some(v) => if i + 1 == last { Spot { ..s, waiting: Some(v) } } else { spot(words, if flag_like(words[i + 1]) { i + 1 } else { i + 2 }, s) }
+        None => if flag_like(a) { spot(words, i + 1, s) } else {
+          match command_of(s.path, a) { Some(c) => spot(words, i + 1, Spot { ..s, path: s.path.push(c) }), None => spot(words, i + 1, Spot { ..s, arguments: s.arguments + 1 }) }
+        }
+      }
+    }
+  }
+}
+
+// What could be the last of these words. The first line is `words`, with one of them and its help on each line after it, or
+// `files`, and then the shell completes the name of a file.
+fn complete<T>(root: Command<T>, shell: Str, given: List<Str>) -> Str {
+  let words = if shell == "bash" { joined(given) } else { given }
+  let now = if words == [] { "" } else { words[words.len() - 1] }
+  let s = spot(words, 0, Spot { path: [root], waiting: None, arguments: 0, ended: false })
+  let here = s.path[s.path.len() - 1]
+  let cut = if !s.ended && now.starts_with("--") { now.find_text("=", 0).or(0) } else { 0 }
+  let of = match s.waiting {
+    Some(v) => Some(v)
+    None => if cut > 0 { match long(s.path, now.slice(2, cut)) { Some(v) => if v.kind == Value { Some(v) } else { None }, None => None } }
+      else if here.commands == [] && (s.ended || !now.starts_with("-")) { place_of(here, s.arguments) } else { None }
+  }
+  match of {
+    Some(v) => if v.choices == [] { "files" } else { lines(for c in v.choices with out = [] { out.push(Row { left: now.slice(0, cut + if cut > 0 { 1 } else { 0 }) ++ c, right: "" }) }, now, shell) }
+    None => lines(if s.ended || cut > 0 { [] } else if now.starts_with("-") { flags(s.path) } else { for c in here.commands with out = [] { out.push(Row { left: c.name, right: c.help }) } }, now, shell)
+  }
+}
+
+fn flags<T>(path: List<Command<T>>) -> List<Row> {
+  for c in path with out = [Row { left: "--help", right: "Show help" }] { for s in c.settings with out = out {
+    if !flagged(s) { out } else {
+      let out = out.push(Row { left: "--" ++ s.name, right: s.help })
+      if can_be_off(s) { out.push(Row { left: "--no-" ++ s.name, right: s.help }) } else { out }
+    }
+  } }
+}
+
+fn lines(rows: List<Row>, now: Str, shell: Str) -> Str {
+  // Bash replaces only what comes after the last `=` or `:`.
+  let from = if shell != "bash" { 0 } else { for i in 0..now.size() with from = 0 { if now.byte(i) == 61 || now.byte(i) == 58 { i + 1 } else { from } } }
+  for r in rows with out = "words" {
+    // A line of the answer cannot hold a control character.
+    if !r.left.starts_with(now) || tidy(r.left) != r.left { out }
+    else { out ++ "\n" ++ r.left.slice(from, r.left.size()) ++ (if r.right == "" { "" } else { "\t" ++ tidy(r.right.split("\n")[0]) }) }
+  }
+}
+
+// Bash cuts `--level=info` into `--level`, `=` and `info`, and the same at `:`.
+fn joined(words: List<Str>) -> List<Str> {
+  for i in 0..words.len() with out = [] {
+    if i > 0 && out != [] && (breaks(words[i]) || breaks(words[i - 1])) { out.set(out.len() - 1, out[out.len() - 1] ++ words[i]) } else { out.push(words[i]) }
+  }
+}
+fn breaks(s: Str) -> Bool { for i in 0..s.size() with yes = s != "" { yes && (s.byte(i) == 61 || s.byte(i) == 58) } }
+
+// The scripts run the program that the PATH finds and never the one on the line, which nobody has started yet. `mistake` allows
+// nothing in the name that a shell would read as more than a name.
+fn script(name: Str, shell: Str) -> Str {
+  let all = if shell == "bash" { [
+    "_NAME() {",
+    "  local cur=\"\${COMP_WORDS[COMP_CWORD]}\" line kind=''",
+    "  COMPREPLY=()",
+    "  while IFS= read -r line || [ -n \"\$line\" ]; do",
+    "    if [ -z \"\$kind\" ]; then kind=\"\$line\"; else COMPREPLY+=(\"\$(printf %q \"\${line%%\$'\\t'*}\")\"); fi",
+    "  done < <(command NAME --complete bash \"\${COMP_WORDS[@]:1:COMP_CWORD}\" 2>/dev/null)",
+    "  if [ \"\$kind\" = files ]; then",
+    "    COMPREPLY=()",
+    "    case \"\$cur\" in =|:) cur='';; esac",
+    "    while IFS= read -r line; do COMPREPLY+=(\"\$line\"); done < <(compgen -f -- \"\$cur\")",
+    "    compopt -o filenames 2>/dev/null",
+    "  fi",
+    "  return 0",
+    "}",
+    "complete -F _NAME NAME",
+  ] } else if shell == "zsh" { [
+    "#compdef NAME",
+    "_NAME() {",
+    "  local -a lines items",
+    "  local line word",
+    "  lines=(\"\${(@f)\$(command NAME --complete zsh \"\${(@Q)words[2,CURRENT-1]}\" \"\${(Q)PREFIX}\" 2>/dev/null)}\")",
+    "  if [[ \$lines[1] == files ]]; then",
+    "    [[ \$PREFIX == --*=* ]] && compset -P '*='",
+    "    _files",
+    "  else",
+    "    for line in \"\${(@)lines[2,-1]}\"; do",
+    "      word=\${line%%\$'\\t'*}",
+    "      items+=(\"\${word//:/\\\\:}\${line#\$word}\")",
+    "    done",
+    "    items=(\"\${(@)items/\$'\\t'/:}\")",
+    "    _describe NAME items",
+    "  fi",
+    "}",
+    "if [[ \$funcstack[1] == _NAME ]]; then _NAME \"\$@\"; else compdef _NAME NAME; fi",
+  ] } else { [
+    "function __NAME_complete",
+    "  set -l now (commandline -ct)",
+    "  set -l before (commandline -opc)",
+    "  set -e before[1]",
+    "  set -l lines (command NAME --complete fish \$before \"\$now\" 2>/dev/null)",
+    "  if test \"\$lines[1]\" = files",
+    "    set -l parts (string match -r '^(--[^=]*=)(.*)\$' -- \"\$now\")",
+    "    if set -q parts[3]",
+    "      for path in (__fish_complete_path \"\$parts[3]\")",
+    "        echo \"\$parts[2]\$path\"",
+    "      end",
+    "    else",
+    "      __fish_complete_path \"\$now\"",
+    "    end",
+    "  else",
+    "    set -e lines[1]",
+    "    for line in \$lines",
+    "      echo \"\$line\"",
+    "    end",
+    "  end",
+    "end",
+    "complete -c NAME -f -a '(__NAME_complete)'",
+  ] }
+  all.join("\n").split("NAME").join(name)
+}

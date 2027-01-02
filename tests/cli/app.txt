@@ -1,0 +1,12 @@
+Does things.
+
+Usage: app [OPTIONS] <COMMAND>
+
+Commands:
+  build                      Builds it.
+  deploy                     Deploys it.
+
+Options:
+  -v, --verbose              Say more
+  -h, --help                 Show this page
+      --completions <SHELL>  Print what makes bash, zsh or fish complete this program

@@ -1,0 +1,360 @@
+// The settings of a program: one list says which there are, and `read` finds them in the arguments, the environment and a
+// settings file. Each one leads to a value of the program's own type, usually an enum, so a `match` over what was given has to
+// handle every setting.
+
+// How a setting is written. Arguments come without a name, such as the files to read.
+pub enum Kind { Flag, Value, Argument, Secret }
+
+// Make one with `flag`, `value`, `argument` or `secret`, and change the other fields as in `Setting { ..flag(..), short: "v" }`.
+pub struct Setting<T> {
+  to: T,
+  kind: Kind,
+  // `port` stands for `--port`. What an argument or a secret is called in messages.
+  name: Str,
+  // One letter: `p` stands for `-p`. A digit cannot be one, since `-5` is a number.
+  short: Str,
+  // What help shows in place of a value, such as `N`.
+  shows: Str,
+  help: Str,
+  // The environment variable that also sets it. An empty one counts as absent.
+  env: Str,
+  // Its name in the settings file, such as `server.port`.
+  file: Str,
+  default: Option<Str>,
+  // The only values there are, if not empty.
+  choices: List<Str>,
+  // Without this, a setting that is not there and has no default is a `Missing`.
+  optional: Bool,
+  // It can come more than once, and then each time counts.
+  many: Bool,
+}
+
+// The program itself, or one of its commands. Commands can have commands, and then no arguments.
+pub struct Command<T> { to: Option<T>, name: Str, help: Str, version: Str, settings: List<Setting<T>>, commands: List<Command<T>> }
+
+// A setting that is there. `from` says where: `--port`, `$PORT`, or `server.port` in the settings file.
+pub struct Input<T> { to: T, from: Str, data: Bytes, hidden: Bool }
+
+pub enum Outcome<T> {
+  // First the commands, then the settings in the order of the list, then what is in the arguments in their order.
+  Run(List<Input<T>>),
+  // Help, the version or a completion script was asked for. Print it and end.
+  Show(Str),
+}
+
+// None of them holds a value, since that could be a secret in the wrong place.
+pub enum Problem {
+  // An argument that looks like a flag, and the closest one there is.
+  UnknownFlag(Str, Option<Str>),
+  UnknownCommand(Str, Option<Str>),
+  // A name in the settings file, and the closest one there is.
+  UnknownName(Str, Option<Str>),
+  NoCommand,
+  // The position of an argument that has no place, counted from 1.
+  TooMany(Int),
+  NeedsValue(Str),
+  TakesNoValue(Str),
+  Twice(Str),
+  Missing(Str),
+  // Where the value is, and what it has to be.
+  Wrong(Str, Str),
+  // Why the settings file cannot be read.
+  BadFile(Str),
+}
+
+pub fn program<T>(name: Str, help: Str, settings: List<Setting<T>>) -> Command<T> { Command { to: None, name, help, version: "", settings, commands: [] } }
+pub fn command<T>(to: T, name: Str, help: Str, settings: List<Setting<T>>) -> Command<T> { Command { to: Some(to), name, help, version: "", settings, commands: [] } }
+
+fn setting<T>(to: T, kind: Kind, name: Str, shows: Str, help: Str) -> Setting<T> {
+  Setting { to, kind, name, short: "", shows, help, env: "", file: "", default: None, choices: [], optional: kind == Flag, many: kind == Flag }
+}
+// Is there an input only if it is on. With an `env` or a `file` there is also `--no-NAME`, which turns it off.
+pub fn flag<T>(to: T, name: Str, help: Str) -> Setting<T> { setting(to, Flag, name, "", help) }
+pub fn value<T>(to: T, name: Str, shows: Str, help: Str) -> Setting<T> { setting(to, Value, name, shows, help) }
+pub fn argument<T>(to: T, name: Str, help: Str) -> Setting<T> { setting(to, Argument, name, name, help) }
+// Never an argument, where every user of the machine could see it.
+pub fn secret<T>(to: T, env: Str, help: Str) -> Setting<T> { Setting { ..setting(to, Secret, env, "", help), env } }
+
+// The text of a value. A secret has none, so that it cannot end up in a message by mistake: take its `data`.
+pub fn text<T>(i: Input<T>) -> Str requires !i.hidden { i.data.copy_text(0, i.data.byte_count()) }
+pub fn int<T>(i: Input<T>) -> Int fails Problem requires !i.hidden {
+  match text(i).parse_int() { Some(n) => n, None => fail Wrong(i.from, "a whole number") }
+}
+// For what a program finds out itself, as in `fail cli::wrong(input, "a port below 1024")`.
+pub fn wrong<T>(i: Input<T>, wants: Str) -> Problem { Wrong(i.from, wants) }
+
+// The variables that the settings name, for `read`.
+pub fn environment<T>(root: Command<T>) -> Map<Str, Str> needs Process {
+  for s in everything(root, []) with out = map() {
+    if s.env == "" { out } else { match Process.variable(s.env) { Some(v) => out.put(s.env, v), None => out } }
+  }
+}
+fn everything<T>(c: Command<T>, out: List<Setting<T>>) -> List<Setting<T>> { for k in c.commands with out = out ++ c.settings { everything(k, out) } }
+
+// What the arguments have said so far. `path` is the program and the commands.
+struct Found<T> { path: List<Command<T>>, commands: List<Input<T>>, inputs: List<Input<T>>, off: List<Str>, arguments: Int }
+
+// `file` is the text of a settings file in TOML, or empty. An argument goes before a variable, that before the file, and that
+// before the default. Stops the program if the settings contradict each other, such as two with one name.
+pub fn read<T>(root: Command<T>, args: List<Str>, env: Map<Str, Str>, file: Str) -> Outcome<T> fails Problem {
+  let why = mistake(root, [])
+  if why != "" { trap(why) }
+  match special(root, args, 0, [root])? {
+    Some(page) => Show(page)
+    None => {
+      let f = walk(root, args, 0, Found { path: [root], commands: [], inputs: [], off: [], arguments: 0 })?
+      let here = f.path[f.path.len() - 1]
+      if here.commands != [] { fail NoCommand }
+      let values = from_file(root, file)?
+      let all = for c in f.path with out = [] { out ++ c.settings }
+      let rest = for s in all with out = f.commands {
+        if given(f.inputs, s) { out } else { elsewhere(s, env, values, f.off.contains(s.name) && s.kind == Flag, out)? }
+      }
+      Run(rest ++ f.inputs)
+    }
+  }
+}
+
+fn given<T>(inputs: List<Input<T>>, s: Setting<T>) -> Bool { for i in inputs with yes = false { yes || i.to == s.to } }
+
+fn elsewhere<T>(s: Setting<T>, env: Map<Str, Str>, values: Map<Str, List<Str>>, off: Bool, out: List<Input<T>>) -> List<Input<T>> fails Problem {
+  let variable = if s.env == "" { "" } else { env.lookup(s.env).or("") }
+  if off { out }
+  else if variable != "" { found(s, variable, "$" ++ s.env, out)? }
+  else {
+    match if s.file == "" { None } else { values.lookup(s.file) } {
+      Some(texts) => {
+        if texts.len() != 1 && !s.many { fail Wrong("`${s.file}` in the settings file", "a single value") }
+        if texts == [] && !s.optional { fail Missing(shown(s)) }
+        for t in texts with out = out { found(s, t, "`${s.file}` in the settings file", out)? }
+      }
+      None => match s.default {
+        Some(d) => found(s, d, "the default of `${shown(s)}`", out)?
+        None => if s.optional { out } else { fail Missing(shown(s)) }
+      }
+    }
+  }
+}
+
+// Adds a value that is allowed. A flag from a file or a variable has one too, and is there only if that is `true`.
+fn found<T>(s: Setting<T>, text: Str, from: Str, out: List<Input<T>>) -> List<Input<T>> fails Problem {
+  if s.kind == Flag {
+    if text == "true" || text == "1" { out.push(Input { to: s.to, from, data: empty_bytes(), hidden: false }) }
+    else if text == "false" || text == "0" { out } else { fail Wrong(from, "true or false") }
+  } else {
+    if s.choices != [] && !s.choices.contains(text) { fail Wrong(from, "one of ${s.choices.join(", ")}") }
+    out.push(Input { to: s.to, from, data: empty_bytes().push_text(text), hidden: s.kind == Secret })
+  }
+}
+
+// ---- Arguments ----
+
+// The setting that a flag names in the last command or one around it.
+fn long<T>(path: List<Command<T>>, name: Str) -> Option<Setting<T>> {
+  for c in path with out = None { for s in c.settings with out = out { if s.name == name && (s.kind == Flag || s.kind == Value) { Some(s) } else { out } } }
+}
+fn short<T>(path: List<Command<T>>, name: Str) -> Option<Setting<T>> {
+  for c in path with out = None { for s in c.settings with out = out { if s.short == name { Some(s) } else { out } } }
+}
+fn can_be_off<T>(s: Setting<T>) -> Bool { s.kind == Flag && (s.env != "" || s.file != "") }
+
+// How a person writes a setting.
+fn shown<T>(s: Setting<T>) -> Str { match s.kind { Argument => "<${s.name}>", Secret => if s.env == "" { s.file } else { "$" ++ s.env }, _ => "--" ++ s.name } }
+
+// Something like `-5` or `-.5`, which is a value and no flag.
+fn number(s: Str) -> Bool { s.size() > 1 && s.byte(0) == 45 && (s.byte(1) >= 48 && s.byte(1) <= 57 || s.byte(1) == 46) }
+fn flag_like(s: Str) -> Bool { s.size() > 1 && s.byte(0) == 45 && !number(s) }
+
+fn walk<T>(root: Command<T>, args: List<Str>, i: Int, f: Found<T>) -> Found<T> fails Problem {
+  if i >= args.len() { f } else {
+    let a = args[i]
+    if a == "--" { for j in i + 1..args.len() with f = f { positional(f, args[j], j)? } }
+    else if a.starts_with("--") {
+      let cut = a.find_text("=", 2).or(a.size())
+      let flag = a.slice(0, cut)
+      let name = a.slice(2, cut)
+      match long(f.path, name) {
+        Some(s) => {
+          if s.kind == Flag {
+            if cut < a.size() { fail TakesNoValue(flag) }
+            walk(root, args, i + 1, on(f, s, flag))?
+          } else if cut < a.size() { walk(root, args, i + 1, with_value(f, s, a.slice(cut + 1, a.size()), flag)?)? }
+          else { walk(root, args, i + 2, with_value(f, s, next_value(args, i, flag)?, flag)?)? }
+        }
+        None => {
+          let off = if name.starts_with("no-") { long(f.path, name.slice(3, name.size())) } else { None }
+          match off {
+            Some(s) => if can_be_off(s) {
+              if cut < a.size() { fail TakesNoValue(flag) }
+              let inputs = for x in f.inputs with out = [] { if x.to == s.to { out } else { out.push(x) } }
+              walk(root, args, i + 1, Found { ..f, inputs, off: f.off.push(s.name) })?
+            } else { fail unknown(f.path, flag) }
+            None => fail unknown(f.path, flag)
+          }
+        }
+      }
+    }
+    else if flag_like(a) { let next = cluster(f, args, i, 1)?; walk(root, args, i + 1 + next.skip, next.found)? }
+    else {
+      let here = f.path[f.path.len() - 1]
+      if here.commands == [] { walk(root, args, i + 1, positional(f, a, i)?)? } else {
+        match command_of(f.path, a) {
+          Some(c) => walk(root, args, i + 1, Found { ..f, path: f.path.push(c), commands: match c.to { Some(to) => f.commands.push(Input { to, from: a, data: empty_bytes(), hidden: false }), None => f.commands } })?
+          None => fail UnknownCommand(a, closest(a, for c in here.commands with out = [] { out.push(c.name) }))
+        }
+      }
+    }
+  }
+}
+
+// A flag that is on, even after `--no-NAME`.
+fn on<T>(f: Found<T>, s: Setting<T>, from: Str) -> Found<T> { Found { ..f, inputs: f.inputs.push(Input { to: s.to, from, data: empty_bytes(), hidden: false }) } }
+
+fn with_value<T>(f: Found<T>, s: Setting<T>, text: Str, from: Str) -> Found<T> fails Problem {
+  if !s.many && given(f.inputs, s) { fail Twice(from) }
+  Found { ..f, inputs: found(s, text, from, f.inputs)? }
+}
+
+// The argument after a flag, unless that is the next flag. `--name=-x` can still say `-x`.
+fn next_value(args: List<Str>, i: Int, flag: Str) -> Str fails Problem {
+  if i + 1 >= args.len() || flag_like(args[i + 1]) { fail NeedsValue(flag) }
+  args[i + 1]
+}
+
+struct After<T> { found: Found<T>, skip: Int }
+
+// `-vq` for two flags, and `-p80`, `-p=80` or `-p 80` for a value, also after flags.
+fn cluster<T>(f: Found<T>, args: List<Str>, i: Int, at: Int) -> After<T> fails Problem {
+  let a = args[i]
+  if at == a.size() { After { found: f, skip: 0 } } else {
+    let c = a.byte(at)
+    if !letter(c) { fail UnknownFlag(a.slice(0, at), None) }
+    let name = a.slice(at, at + 1)
+    let flag = "-" ++ name
+    match short(f.path, name) {
+      Some(s) => if s.kind == Flag { if at + 1 < a.size() && a.byte(at + 1) == 61 { fail TakesNoValue(flag) }; cluster(on(f, s, flag), args, i, at + 1)? }
+        else if at + 1 == a.size() { After { found: with_value(f, s, next_value(args, i, flag)?, flag)?, skip: 1 } }
+        else { After { found: with_value(f, s, a.slice(if a.byte(at + 1) == 61 { at + 2 } else { at + 1 }, a.size()), flag)?, skip: 0 } }
+      // One dash too few is a usual slip.
+      None => fail UnknownFlag(flag, if at == 1 && long(f.path, a.slice(1, a.find_text("=", 0).or(a.size()))) != None { Some("-" ++ a.slice(0, a.find_text("=", 0).or(a.size()))) } else { None })
+    }
+  }
+}
+fn letter(c: Int) -> Bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+// The setting that takes an argument with so many before it.
+fn place_of<T>(c: Command<T>, before: Int) -> Option<Setting<T>> {
+  let places = for s in c.settings with out = [] { if s.kind == Argument { out.push(s) } else { out } }
+  if before < places.len() { Some(places[before]) } else if places != [] && places[places.len() - 1].many { Some(places[places.len() - 1]) } else { None }
+}
+fn positional<T>(f: Found<T>, text: Str, i: Int) -> Found<T> fails Problem {
+  match place_of(f.path[f.path.len() - 1], f.arguments) {
+    Some(s) => Found { ..with_value(f, s, text, "<${s.name}>")?, arguments: f.arguments + 1 }
+    None => fail TooMany(i + 1)
+  }
+}
+
+// ---- The settings file ----
+
+fn from_file<T>(root: Command<T>, file: Str) -> Map<Str, List<Str>> fails Problem {
+  if file == "" { map() } else {
+    let doc = toml::parse(file) catch { e => fail BadFile("line ${e.line}, column ${e.column}: ${e.why}") }
+    let names = for s in everything(root, []) with out = map() { if s.file == "" { out } else { out.put(s.file, true) } }
+    tables(toml::value(doc), "", names, map())?
+  }
+}
+
+// The texts of each name with dots. Every name has to be one of a setting, since a slip would otherwise go unnoticed.
+fn tables(v: toml::Toml, name: Str, names: Map<Str, Bool>, out: Map<Str, List<Str>>) -> Map<Str, List<Str>> fails Problem {
+  match v {
+    toml::Fields(m) => {
+      if names.has(name) { fail Wrong("`${name}` in the settings file", "a single value") }
+      for k in m.keys() with out = out { match m.lookup(k) { Some(x) => tables(x, if name == "" { k } else { "${name}.${k}" }, names, out)?, None => out } }
+    }
+    toml::Items(xs) => {
+      if !names.has(name) { fail UnknownName(name, closest(name, names.keys())) }
+      out.put(name, for x in xs with texts = [] { texts.push(single(x, name)?) })
+    }
+    _ => { if !names.has(name) { fail UnknownName(name, closest(name, names.keys())) }; out.put(name, [single(v, name)?]) }
+  }
+}
+fn single(v: toml::Toml, name: Str) -> Str fails Problem {
+  match v {
+    toml::Text(s) => s
+    toml::Whole(n) => "${n}"
+    toml::Real(s) => s
+    toml::Truth(b) => "${b}"
+    toml::Date(s) => s
+    _ => fail Wrong("`${name}` in the settings file", "a single value")
+  }
+}
+
+// ---- Close names ----
+
+fn unknown<T>(path: List<Command<T>>, flag: Str) -> Problem {
+  let names = for c in path with out = ["--help"] { for s in c.settings with out = out {
+    if s.kind == Argument || s.kind == Secret { out } else if can_be_off(s) { out.push("--" ++ s.name).push("--no-" ++ s.name) } else { out.push("--" ++ s.name) }
+  } }
+  UnknownFlag(flag, closest(flag, names))
+}
+
+// The first of the names that few slips turn into this one, or nothing if they are all far away.
+fn closest(name: Str, names: List<Str>) -> Option<Str> {
+  let n = if name.starts_with("--") { name.size() - 2 } else { name.size() }
+  let limit = if n < 3 { 0 } else if n < 7 { 2 } else { 3 }
+  let none: Near = Near { name: "", slips: limit + 1 }
+  let best = for x in names with best = none { let d = slips(name, x, best.slips); if d < best.slips { Near { name: x, slips: d } } else { best } }
+  if best.name == "" || n > 64 { None } else { Some(best.name) }
+}
+struct Near { name: Str, slips: Int }
+
+// How many bytes to add, leave out, change or swap with the next one. `limit` stands for that many or more.
+fn slips(a: Str, b: Str, limit: Int) -> Int {
+  let n = b.size()
+  if a.size() - n >= limit || n - a.size() >= limit || a.size() > 80 { limit } else {
+    let first = for j in 0..n + 1 with row = [] { row.push(j) }
+    let rows = for i in 1..a.size() + 1 with r = (Rows { before: first, last: first }) {
+      let row = for j in 1..n + 1 with row = [i] {
+        let change = r.last[j - 1] + if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+        let add = least(row[j - 1], r.last[j]) + 1
+        let swap = if i > 1 && j > 1 && a.byte(i - 1) == b.byte(j - 2) && a.byte(i - 2) == b.byte(j - 1) { r.before[j - 2] + 1 } else { change }
+        row.push(least(swap, least(change, add)))
+      }
+      Rows { before: r.last, last: row }
+    }
+    least(limit, rows.last[n])
+  }
+}
+struct Rows { before: List<Int>, last: List<Int> }
+fn least(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+// ---- Messages ----
+
+fn meant(close: Option<Str>) -> Str { match close { Some(s) => ". Did you mean `${s}`?", None => "." } }
+
+// The message for a person, on one line.
+pub fn explain<T>(root: Command<T>, p: Problem) -> Str {
+  let why = match p {
+    UnknownFlag(s, close) => "there is no `${s}`${meant(close)}"
+    UnknownCommand(s, close) => "there is no command `${s}`${meant(close)}"
+    UnknownName(s, close) => "the settings file has an unknown name `${s}`${meant(close)}"
+    NoCommand => "a command is missing."
+    TooMany(i) => "argument ${i} is one too many."
+    NeedsValue(s) => "`${s}` needs a value."
+    TakesNoValue(s) => "`${s}` takes no value."
+    Twice(s) => "`${s}` is there twice."
+    Missing(s) => "`${s}` is missing."
+    Wrong(from, wants) => "${if from.starts_with("-") || from.starts_with("$") || from.starts_with("<") { "`${from}`" } else { from }} has to be ${wants}."
+    BadFile(s) => "the settings file cannot be read: ${s}."
+  }
+  tidy("${root.name}: ${why} See `${root.name} --help`.")
+}
+// Nothing that somebody typed can move the cursor or start a new line. U+0080 to U+009F can do that too, as two bytes.
+fn tidy(s: Str) -> Str {
+  let b = for i in 0..s.size() with b = empty_bytes() {
+    let c = s.byte(i)
+    let wide = c == 194 && i + 1 < s.size() && s.byte(i + 1) < 160 || i > 0 && s.byte(i - 1) == 194 && c < 160
+    b.push_bytes(if c < 32 || c == 127 || wide { 63 } else { c }, 1)
+  }
+  b.copy_text(0, b.byte_count())
+}
