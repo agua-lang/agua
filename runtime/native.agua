@@ -2057,13 +2057,25 @@ fn host_Files_list(path: Int, t: Int, e: Int) -> Int fails Int {
   if f < 0 { fail rt_file_error(path, f, e) }
   let buffer = rt_alloc(32768)
   if rt_on("wasm") { rt_store(rt_global(124), 0) } else {}
-  let out = rt_list_more(f, buffer, rt_list(t, 0, 8))
+  let stream = rt_folder_stream(f)
+  let out = if stream < 0 { stream } else { rt_list_more(stream, buffer, rt_list(t, 0, 8)) }
+  rt_folder_end(stream)
   rt_give_back(buffer, 32768)
   rt_close(f)
   if out < 0 { fail rt_file_error(path, out, e) }
   rt_rel(path)
   rt_sort(out, rt_load(out + 16) / 2)
   out
+}
+// What getdents64 reads from: the folder itself, except for macOS and iOS, where the C library reads ahead.
+fn rt_folder_stream(f: Int) -> Int {
+  if rt_on("macos") { rt_folder_opened(f) } else if rt_on("ios") { rt_folder_opened(f) } else { f }
+}
+fn rt_folder_end(stream: Int) {
+  if stream > 0 {
+    if rt_on("macos") { let _ = rt_library("closedir", stream, 0, 0, 0, 0, 0) }
+    else if rt_on("ios") { let _ = rt_library("closedir", stream, 0, 0, 0, 0, 0) } else {}
+  } else {}
 }
 fn rt_list_more(f: Int, buffer: Int, out: Int) -> Int {
   let n = rt_syscall(217, f, buffer, 32768, 0, 0, 0)

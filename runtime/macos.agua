@@ -61,32 +61,40 @@ fn rt_system_8(f: Int, at: Int, from: Int) -> Int { rt_wide(rt_library("lseek", 
 fn rt_system_16(f: Int) -> Int { if bit_and(rt_library("isatty", f, 0, 0, 0, 0, 0), 1) == 1 { 0 } else { -25 } }
 // ftruncate
 fn rt_system_77(f: Int, n: Int) -> Int { rt_narrow(rt_library("ftruncate", f, n, 0, 0, 0, 0)) }
-// getdents64
-fn rt_system_217(f: Int, buffer: Int, n: Int) -> Int {
-  // Asks for the names and types, and for which attributes each entry has, which is not optional.
-  let wanted = rt_alloc(24)
-  rt_store(wanted, 5 + rt_shl(2147483657, 32))
-  rt_store(wanted + 8, 0)
-  rt_store(wanted + 16, 0)
-  let count = rt_narrow(rt_library("getattrlistbulk", f, wanted, buffer, n, 0, 0))
-  rt_give_back(wanted, 24)
-  if count < 0 { count } else { rt_entries(buffer, count) - buffer }
+// getdents64, from a stream of `readdir` that `rt_folder_stream` opened. getattrlistbulk takes three times as long.
+fn rt_system_217(stream: Int, buffer: Int, n: Int) -> Int {
+  let mistake = rt_library("__error", 0, 0, 0, 0, 0, 0)
+  rt_entries(stream, buffer, buffer, buffer + n, mistake)
 }
-// Moves each name to where Linux has it. An entry starts with its size.
-fn rt_entries(at: Int, count: Int) -> Int {
-  if count == 0 {
-    at
+// Moves each name to where Linux has it. The longest name has 1023 bytes.
+fn rt_entries(stream: Int, start: Int, at: Int, end: Int, mistake: Int) -> Int {
+  if end - at < 1048 {
+    at - start
   } else {
-    let size = rt_low(at)
-    let name = at + 24 + rt_low(at + 24)
-    let letters = rt_low(at + 28)
-    // VREG, VDIR and VLNK, if this file system knows, as the numbers that Linux has for them
-    let type = if bit_and(rt_low(at + 4), 8) == 0 { 0 } else { rt_low(at + 32) }
-    rt_store_byte(at + 16, size)
-    rt_store_byte(at + 17, rt_shr(size, 8))
-    rt_copy(at + 19, name, letters)
-    rt_store_byte(at + 18, if type == 1 { 8 } else if type == 2 { 4 } else if type == 5 { 10 } else if type == 0 { 0 } else { 1 })
-    rt_entries(at + size, count - 1)
+    // Only the mistake tells a failure from the end.
+    rt_store_byte(mistake, 0)
+    let entry = if rt_on("macos-x64") { rt_library("readdir$INODE64", stream, 0, 0, 0, 0, 0) }
+      else { rt_library("readdir", stream, 0, 0, 0, 0, 0) }
+    if entry == 0 {
+      if rt_load_byte(mistake) != 0 { rt_mistake() } else { at - start }
+    } else {
+      let letters = rt_load_byte(entry + 18) + rt_load_byte(entry + 19) * 256
+      let size = letters + 20
+      rt_store_byte(at + 16, size)
+      rt_store_byte(at + 17, rt_shr(size, 8))
+      rt_store_byte(at + 18, rt_load_byte(entry + 20))
+      rt_copy(at + 19, entry + 21, letters + 1)
+      rt_entries(stream, start, at + size, end, mistake)
+    }
+  }
+}
+// The stream gets a descriptor of its own, which closes with it. F_DUPFD_CLOEXEC is 67.
+fn rt_folder_opened(f: Int) -> Int {
+  let own = rt_narrow(rt_library("fcntl", f, 67, 0, 0, 0, 0))
+  if own < 0 { own } else {
+    let stream = if rt_on("macos-x64") { rt_library("fdopendir$INODE64", own, 0, 0, 0, 0, 0) }
+      else { rt_library("fdopendir", own, 0, 0, 0, 0, 0) }
+    if stream == 0 { let code = rt_mistake(); let _ = rt_system_3(own); code } else { stream }
   }
 }
 // openat, mkdirat, unlinkat, renameat and fchmodat, always from the current folder
