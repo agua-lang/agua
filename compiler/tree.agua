@@ -118,7 +118,7 @@ fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edit
 fn built_in_modules() -> List<Str> {
   [
     "cli", "collections", "csv", "decimal", "encoding", "io", "json", "math", "mime", "mock", "net", "paths", "route", "seeded",
-    "semver", "text", "time", "toml", "ui", "url", "worker", "yaml",
+    "semver", "text", "time", "toml", "ui", "url", "walk", "worker", "yaml",
   ]
 }
 

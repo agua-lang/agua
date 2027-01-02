@@ -1,0 +1,331 @@
+// Cases from Blood v0.0.30 pkg/walk/walk_tests.blood (LICENSE-Blood) and from the Rust crate ignore 0.4.35 (LICENSE-ignore),
+// with the answers that Git 2.43 gives where they differ. Agua has no braces in patterns, and reads no `.rgignore` and no
+// ignore file of the user's own, so that a walk gives the same on every machine.
+
+// ---- A file system in memory ----
+
+enum Thing { Text(Str), Empty, Linked, Pipe, Locked }
+struct Item { path: Str, thing: Thing }
+
+// The program runs in `/w`.
+fn whole(path: Str) -> Str {
+  let full = if path == "." { "/w" } else if path.starts_with("./") { "/w" ++ path.slice(1, path.size()) } else if path.starts_with("/") { path } else { "/w/" ++ path }
+  if full.ends_with("/") { full.slice(0, full.size() - 1) } else { full }
+}
+fn thing_at(all: List<Item>, path: Str) -> Option<Thing> {
+  for item in all with found = None { if item.path == whole(path) { Some(item.thing) } else { found } }
+}
+fn is_folder(all: List<Item>, path: Str) -> Bool {
+  for item in all with found = false { found || item.path.starts_with(whole(path) ++ "/") }
+}
+fn entries(all: List<Item>, folder: Str) -> List<FolderEntry> {
+  let base = whole(folder) ++ "/"
+  for item in all with out = [] {
+    if !item.path.starts_with(base) { out } else {
+      let end = item.path.find_text("/", base.size()).or(item.path.size())
+      let name = empty_bytes().push_text(item.path).copy_text(base.size(), end)
+      if name == "" || has_name(out, name) { out } else {
+        let kind = match thing_at(all, base ++ name) {
+          Some(Linked) => EntryLink
+          Some(Pipe) => EntryOther
+          Some(Text(_)) => EntryFile
+          _ => EntryFolder
+        }
+        sorted_in(out, FolderEntry { name, kind })
+      }
+    }
+  }
+}
+fn has_name(all: List<FolderEntry>, name: Str) -> Bool { for e in all with seen = false { seen || e.name == name } }
+fn sorted_in(all: List<FolderEntry>, e: FolderEntry) -> List<FolderEntry> {
+  let start = for x in all with out = [] { if x.name < e.name { out.push(x) } else { out } }
+  for x in all with out = start.push(e) { if x.name < e.name { out } else { out.push(x) } }
+}
+
+// `busy` is how many more requests the queue refuses, and `open` has the tickets that nobody has collected.
+layer Disk(all: List<Item>, next: Int, asked: Map<Int, FileRequest>, open: Int, most: Int, room: Int) for FileSystem {
+  fn start(request: FileRequest) -> Ticket fails AsyncError {
+    if open >= room { fail QueueFull }
+    let id = next
+    become next = id + 1
+    become asked = asked.put(id, request)
+    become open = open + 1
+    become most = if open > most { open } else { most }
+    Ticket { id }
+  }
+  fn collect(ticket: Ticket) -> Option<FileResult> fails AsyncError {
+    let request = asked.lookup(ticket.id)
+    become open = open - 1
+    match request {
+      Some(ReadFolder(path)) => if thing_at(all, path) == Some(Locked) { fail FileFailure(Denied(path)) }
+        else if is_folder(all, path) || thing_at(all, path) == Some(Empty) { Some(FolderEntries(entries(all, path))) }
+        else { fail FileFailure(NotFound(path)) }
+      Some(ResolvePath(path)) => Some(ResolvedPath(whole(path)))
+      Some(FileStat(path)) => match thing_at(all, path) {
+        Some(Text(text)) => Some(FileMetadata(FileInfo { is_directory: false, is_link: false, size: text.size(), modified_ms: 0 }))
+        Some(Linked) => Some(FileMetadata(FileInfo { is_directory: false, is_link: true, size: 9, modified_ms: 0 }))
+        Some(Pipe) => Some(FileMetadata(FileInfo { is_directory: false, is_link: false, size: 0, modified_ms: 0 }))
+        _ => if is_folder(all, path) { Some(FileMetadata(FileInfo { is_directory: true, is_link: false, size: 0, modified_ms: 0 })) }
+          else { fail FileFailure(NotFound(path)) }
+      }
+      _ => trap("an unexpected request")
+    }
+  }
+  fn cancel(_ticket: Ticket) fails AsyncError { fail TooLate }
+}
+layer Now() for Async {
+  fn ready(tickets: List<Ticket>, _wait: Bool) -> Option<Ticket> fails AsyncError { tickets.get(0) }
+}
+layer Texts(all: List<Item>) for Files {
+  fn read(path: Str) -> Str fails FileError {
+    match thing_at(all, path) { Some(Text(text)) => if text == "secret" { fail Denied(path) } else { text }, _ => trap("read ${path}") }
+  }
+  fn read_bytes(_path: Str) -> Bytes fails FileError { trap("unused") }
+  fn write(_path: Str, _text: Str) fails FileError { trap("unused") }
+  fn write_program(_path: Str, _code: Bytes) fails FileError { trap("unused") }
+  fn replace(_path: Str, _data: Bytes) fails FileError { trap("unused") }
+  fn write_at(_path: Str, _at: Int, _data: Bytes) fails FileError { trap("unused") }
+  fn list(_folder: Str) -> List<Str> fails FileError { trap("unused") }
+  fn remove(_path: Str) fails FileError { trap("unused") }
+}
+
+fn on_disk(items: List<Item>) -> List<Item> { for i in items with out = [] { out.push(Item { ..i, path: whole(i.path) }) } }
+fn text(path: Str, text: Str) -> Item { Item { path, thing: Text(text) } }
+fn plain() -> walk::Options { walk::Options { hidden: false, ignore_files: true, skip: [], limit: 1000 } }
+fn all() -> walk::Options { walk::Options { ..plain(), hidden: true } }
+
+struct Seen { found: walk::Found, problem: Option<walk::Problem>, most: Int, open: Int }
+fn look(items: List<Item>, root: Str, options: walk::Options, room: Int) -> Seen {
+  let all = on_disk(items)
+  provide Now() { provide Texts(all) { provide Disk(all, 1, map(), 0, 0, room) {
+    let none = Seen { found: walk::Found { files: [], unread: [] }, problem: None, most: 0, open: 0 }
+    let seen = found(root, options, none) catch { e => Seen { ..none, problem: Some(e) } }
+    Seen { ..seen, most: Disk.most, open: Disk.open }
+  } } }
+}
+fn found(root: Str, options: walk::Options, none: Seen) -> Seen needs Async, Files, FileSystem fails walk::Problem {
+  Seen { ..none, found: walk::files(root, options)? }
+}
+// The files with spaces between them, and what could not be read after a `!`.
+fn walked(items: List<Item>, root: Str, options: walk::Options) -> Str {
+  let seen = look(items, root, options, 16)
+  if seen.problem != None { trap("${seen.problem}") }
+  for e in seen.found.unread with out = seen.found.files.join(" ") { "${out} !${e}" }
+}
+fn problem(items: List<Item>, root: Str, options: walk::Options, room: Int) -> Option<walk::Problem> {
+  let seen = look(items, root, options, room)
+  if seen.open != 0 { trap("${seen.open} tickets left") }
+  seen.problem
+}
+
+// Whether `rules` leave out a file, or a folder if `path` ends with a slash.
+fn leaves_out(rules: Str, path: Str) -> Bool {
+  let file = if path.ends_with("/") { path ++ "the probe" } else { path }
+  let items = [text(".gitignore", if path.ends_with("/") { rules ++ "\n!the probe" } else { rules }), text(file, "")]
+  let found = look(items, ".", all(), 16).found
+  !found.files.contains(file)
+}
+
+// ---- Patterns ----
+
+struct Case { rules: Str, out: List<Str>, kept: List<Str> }
+fn check(c: Case) {
+  for path in c.out { if !leaves_out(c.rules, path) { trap("`${c.rules}` keeps `${path}`") } }
+  for path in c.kept { if leaves_out(c.rules, path) { trap("`${c.rules}` leaves out `${path}`") } }
+}
+
+test "names, folders and places" {
+  check(Case { rules: "months", out: ["months", "a/months", "months/"], kept: ["amonths", "monthsa"] })
+  check(Case { rules: "*.lock", out: ["Cargo.lock", "a/b/Cargo.lock", ".lock"], kept: ["Cargo.locks", "lock"] })
+  check(Case { rules: "src/*.rs", out: ["src/main.rs"], kept: ["src/grep/src/main.rs", "a/src/main.rs"] })
+  check(Case { rules: "/src/*.rs", out: ["src/main.rs"], kept: ["src/grep/src/main.rs"] })
+  check(Case { rules: "/*.c", out: ["cat-file.c"], kept: ["mozilla-sha1/sha1.c"] })
+  check(Case { rules: "path1/*", out: ["path1/foo"], kept: ["path2/path1/foo"] })
+  check(Case { rules: "s*.rs", out: ["sfoo.rs", "s.rs"], kept: ["src/foo.rs"] })
+  check(Case { rules: "foo/", out: ["foo/", "xyz/foo/"], kept: ["foo", "xyz/foo", "foo.rs/"] })
+  check(Case { rules: "/build/", out: ["build/"], kept: ["build", "src/build/"] })
+  check(Case { rules: "m4/ltoptions.m4", out: ["m4/ltoptions.m4"], kept: ["csharp/src/packages/repositories.config"] })
+  check(Case { rules: "a\\/b", out: ["a/b"], kept: ["ab", "x/a/b"] })
+  check(Case { rules: "*.html", out: ["foo.html"], kept: ["foo.HTML", "foo.htm"] })
+  check(Case { rules: "*.tar.gz\n*a*b*", out: ["x.tar.gz", "aabb", "xaxb", "ab"], kept: ["x.gz", "tar.gz", "ba", "a"] })
+}
+
+test "two stars" {
+  check(Case { rules: "**/foo", out: ["foo", "src/foo", "a/b/foo"], kept: ["afoo", "fooa"] })
+  check(Case { rules: "**/foo/**", out: ["src/foo/bar", "wat/src/foo/bar/baz"], kept: ["wat/src/afoo/bar/baz", "wat/src/fooa/bar/baz", "foo"] })
+  check(Case { rules: "**/foo/bar", out: ["foo/bar", "src/foo/bar"], kept: ["foo/src/bar"] })
+  check(Case { rules: "abc/**", out: ["abc/x", "abc/x/y", "abc/x/y/z"], kept: ["abc", "x/abc/y"] })
+  check(Case { rules: "a/**/b", out: ["a/b", "a/x/b", "a/x/y/b"], kept: ["b", "x/a/b", "a/xb"] })
+  check(Case { rules: "a/**/b/**/c", out: ["a/b/c", "a/x/b/y/b/z/c", "a/b/b/c"], kept: ["a/c", "a/x/c", "b/c", "a/b/x"] })
+  check(Case { rules: "**", out: ["foo.rs", "a/"], kept: [] })
+  check(Case { rules: "**/**/*", out: ["a/foo.rs", "foo"], kept: [] })
+  check(Case { rules: "**/", out: ["foo/bar/", "foo/"], kept: ["foo"] })
+  check(Case { rules: "/**\n!sub/\n!sub/deep/\n!keep.txt", out: ["top.txt", "sub/nested.txt", "other/keep.txt"], kept: ["keep.txt", "sub/deep/keep.txt"] })
+  check(Case { rules: "/***/x\n***.y", out: ["x", "a/b/x", "a/.y"], kept: ["xx"] })
+  // As Git's manual says. Git itself lets these stars cross folders, because of how it skips the `a`.
+  check(Case { rules: "a**/x", out: ["ab/x", "a/x"], kept: ["a/b/x", "ab/c/x"] })
+}
+
+test "the last rule that matches decides" {
+  check(Case { rules: "!src/main.rs\n*.rs", out: ["src/main.rs"], kept: [] })
+  check(Case { rules: "*.rs\n!src/main.rs", out: ["src/a.rs", "main.rs"], kept: ["src/main.rs"] })
+  check(Case { rules: "*\n!**/", out: ["foo"], kept: ["foo/"] })
+  check(Case { rules: "!/bar", out: [], kept: ["foo/bar", "bar"] })
+  check(Case { rules: "*.log\n!keep.log\nkeep.log", out: ["keep.log"], kept: [] })
+  check(Case { rules: "*.a\n!x.a\n/x.a", out: ["x.a", "b.a"], kept: ["s/x.a"] })
+  check(Case { rules: "foo\n!foo/", out: ["foo"], kept: ["foo/"] })
+  check(Case { rules: "foo/\n!foo", out: [], kept: ["foo/", "foo"] })
+  // A folder that is left out is not looked into.
+  check(Case { rules: "foo/\n!foo/bar", out: ["foo/bar"], kept: [] })
+  check(Case { rules: ".venv\n!", out: ["a/.venv"], kept: [] })
+  check(Case { rules: "!\n*.tmp\n!\n/\n!/", out: ["a/x.tmp"], kept: ["a", "b/"] })
+}
+
+test "escapes, spaces and ends of lines" {
+  let r = empty_bytes().push_bytes(13, 1).copy_text(0, 1)
+  check(Case { rules: "\\!xy\n\\#foo\n#bar", out: ["!xy", "#foo"], kept: ["xy", "foo", "#bar", "bar"] })
+  check(Case { rules: "\\[\n\\?\n\\*\n\\a", out: ["[", "?", "*", "a"], kept: ["b", "\\a"] })
+  check(Case { rules: "a.tmp   ${r}\nb.tmp\\ \nb.more\\   \nr\\\\ \nc.tmp\t\n   \n\\ \n", out: ["a.tmp", "b.tmp ", "b.more ", "r\\", "c.tmp\t", " "], kept: ["a.tmp   ", "b.tmp", "b.more   ", "r\\ ", "c.tmp"] })
+  check(Case { rules: "d\\*star\ne\\?q\nf\\[br\n\\**", out: ["d*star", "e?q", "f[br", "*anything"], kept: ["dxstar", "exq", "a/b"] })
+  check(Case { rules: "a${r}\nb${r}", out: ["a", "b"], kept: ["a${r}", "b${r}"] })
+  check(Case { rules: "\n\n${r}\n", out: [], kept: ["foo", "${r}"] })
+  check(Case { rules: "node_modules/ ", out: ["node_modules/"], kept: ["node_modules"] })
+  check(Case { rules: "keep\\\n\\\n!\\\nfoo\\\\\\\nd\\/\nbar\\\\\nok\\\\/", out: ["bar\\", "ok\\/"], kept: ["keep", "keep\\", "\\", "foo\\", "foo\\\\", "ok\\"] })
+  check(Case { rules: "*.t\\mp\n*\\z", out: ["x.tmp", "z", "zzz"], kept: ["x.t\\mp"] })
+  let mark = empty_bytes().push_bytes(239, 1).push_bytes(187, 1).push_bytes(191, 1).copy_text(0, 3)
+  check(Case { rules: "${mark}*.log\n${mark}*.tmp", out: ["a.log"], kept: ["b.tmp"] })
+  check(Case { rules: "${mark}#comment\n*.tmp", out: ["x.tmp"], kept: ["#comment"] })
+}
+
+test "sets" {
+  check(Case { rules: "*.[oa]\n*.py[cod]", out: ["foo.o", "lib.a", "mod.pyc"], kept: ["foo.c", "foo.oa", "mod.py"] })
+  check(Case { rules: "[a-z][0-9]\nn[!0-9].txt\nm[^0-9].txt", out: ["k7", "na.txt", "ma.txt"], kept: ["K7", "n5.txt", "m5.txt"] })
+  check(Case { rules: "r[]a].txt\nd[!]-z].txt\n[!]]", out: ["r].txt", "ra.txt", "d-.txt", "x"], kept: ["rb.txt", "d].txt", "da.txt", "]"] })
+  check(Case { rules: "a[-z].txt\nb[a-].txt\nc[\\!a].txt\n[a\\]]\nf[c-a].txt", out: ["a-.txt", "az.txt", "ba.txt", "b-.txt", "c!.txt", "ca.txt", "]", "a"], kept: ["am.txt", "cb.txt", "fb.txt"] })
+  check(Case { rules: "a[/x]b\nsub/a[y/z]b\na[/x]b/leaf.txt", out: ["axb", "sub/ayb", "sub/azb", "axb/leaf.txt"], kept: ["a/b", "a[/x]b", "sub/axb", "sub/a/b", "a/b/leaf.txt"] })
+  check(Case { rules: "a[.-0]b\nc[!x/y]d", out: ["a.b", "a0b", "czd"], kept: ["a/b", "cxd", "cyd", "c/d"] })
+  // Without its end, a set matches nothing, not even itself.
+  check(Case { rules: "u[abc.txt\nu[\nu[!\nu[]\na[b\\]\n[[:nothing:]]", out: [], kept: ["u[abc.txt", "ua.txt", "u[", "u[!", "u[]", "a[b]", "n"] })
+  check(Case { rules: "*[\\<\\>\\:\\\"\\/\\\\\\|\\?\\*]*", out: ["a<b", "a\\b", "?"], kept: ["folder/bar.txt", "foo.txt"] })
+  check(Case { rules: "[[:upper:]]*\n!Keep.txt\n[[:digit:]_]", out: ["ABC.txt", "7", "_"], kept: ["abc.txt", "1.txt", "Keep.txt"] })
+  check(Case { rules: "[![:digit:]]*", out: ["abc.txt"], kept: ["1.txt"] })
+  check(Case { rules: "[[:punct:]]x\n[x[a]\n[[:blank:]]z\n[[:cntrl:]]y", out: ["-x", "[", "x", "\tz", "\ty"], kept: ["ax", "b", "\nz", " y"] })
+  check(Case { rules: "[[:alpha:]-z]1\n[[:xdigit:]]2", out: ["b1", "-1", "z1", "F2"], kept: ["11", "G2"] })
+}
+
+test "bytes that are no characters" {
+  let b = empty_bytes().push_bytes(128, 1).copy_text(0, 1)
+  let e = empty_bytes().push_bytes(233, 1).copy_text(0, 1)
+  check(Case { rules: "*.log\n${e}\\${b}*[${b}-${e}]\n*.${b}\nx*${b}c\nd/${b}y", out: ["caf${e}.log", "${e}${b}${b}", "x.${b}", "x${b}c", "d/${b}y"], kept: ["a${e}.txt", "${b}.a.${b}b", "${b}${e}"] })
+  check(Case { rules: "${b}\n!${b}x", out: ["${b}", "${b}/"], kept: ["${b}x"] })
+  assert walked([text(".git/HEAD", ""), text(".gitignore", "${b}/x"), text("${b}/x", ""), text("${b}/${b}.y", "")], b, plain()) == "${b}/${b}.y"
+}
+
+test "many stars do not take long" {
+  let name = for _ in 0..200 with s = "" { s ++ "a" }
+  let stars = for _ in 0..60 with s = "" { s ++ "*a" }
+  check(Case { rules: stars ++ "*b", out: [], kept: [name] })
+  let folders = for _ in 0..40 with s = "" { s ++ "a/" }
+  let rule = for _ in 0..20 with s = "" { s ++ "**/a/" }
+  check(Case { rules: rule ++ "b", out: [folders ++ "b"], kept: [folders ++ "c"] })
+}
+
+// ---- Trees ----
+
+test "nested ignore files" {
+  let tree = [
+    text("t/.gitignore", "*.log\n/build/\n"), text("t/.git/info/exclude", "*.excluded\n"), text("t/.git/HEAD", ""),
+    text("t/a.log", ""), text("t/build/x.rs", ""), text("t/x.excluded", ""), text("t/.hid/h.txt", ""), text("t/README.md", ""),
+    text("t/src/main.rs", ""), text("t/src/build/y.rs", ""), text("t/src/nested/.gitignore", "!keep.log\n"),
+    text("t/src/nested/keep.log", ""), text("t/src/nested/drop.log", ""), text("t/.ignore", "!a.log\n*.md\n"),
+  ]
+  assert walked(tree, "t", plain()) == "t/a.log t/src/build/y.rs t/src/main.rs t/src/nested/keep.log"
+  assert walked(tree, "t/", all()) == "t/.gitignore t/.hid/h.txt t/.ignore t/a.log t/src/build/y.rs t/src/main.rs t/src/nested/.gitignore t/src/nested/keep.log"
+  let whole = look(tree, "/w/t", walk::Options { ..all(), ignore_files: false }, 16).found
+  assert whole.files.len() == 14 && whole.files[0] == "/w/t/.git/HEAD"
+}
+
+test "ignore files have a rank, and then the deeper one wins" {
+  let tree = [
+    text(".git/info/exclude", "*.c\n!x.d\n"), text(".gitignore", "!x.c\n*.d\n*.p\n*.q\n*.e\n"), text(".ignore", "!*.p\n*.a\n"),
+    text("sub/.gitignore", "!x.a\n!x.e\n"), text("sub/x.a", ""), text("sub/x.c", ""), text("sub/x.d", ""), text("sub/x.p", ""), text("sub/x.q", ""), text("sub/x.e", ""),
+    text("x.e", ""),
+  ]
+  assert walked(tree, ".", plain()) == "sub/x.c sub/x.e sub/x.p"
+}
+
+test "a walk below a repository follows its rules" {
+  let tree = [
+    text("../.gitignore", "*.outer\n"), text("repo/.git/info/exclude", "*.excl\n"),
+    text("out/.gitignore", "*.outer\n"), text("out/.ignore", "*.outer\n"),
+    text("out/repo/.git/info/exclude", "*.excl\n"),
+    text("out/repo/.gitignore", "*.[oa]\n/sub/only_sub.txt\n/only_root.txt\nsub/deep/x.txt\n!keep.o\n"),
+    text("out/repo/sub/.gitignore", "*.sub_drop\n!sub_keep.a\n"),
+    text("out/repo/sub/a.outer", ""), text("out/repo/sub/a.excl", ""), text("out/repo/sub/drop.o", ""), text("out/repo/sub/keep.o", ""),
+    text("out/repo/sub/drop.a", ""), text("out/repo/sub/sub_keep.a", ""), text("out/repo/sub/only_sub.txt", ""), text("out/repo/sub/only_root.txt", ""),
+    text("out/repo/sub/drop.sub_drop", ""), text("out/repo/sub/deep/only_sub.txt", ""), text("out/repo/sub/deep/x.txt", ""),
+  ]
+  assert walked(tree, "out/repo/sub", plain()) == "out/repo/sub/a.outer out/repo/sub/deep/only_sub.txt out/repo/sub/keep.o out/repo/sub/only_root.txt out/repo/sub/sub_keep.a"
+  assert walked(tree, "out/repo/sub/deep", plain()) == "out/repo/sub/deep/only_sub.txt"
+  // The root is looked into even if its repository ignores it.
+  let ignored = [text("r/.git/HEAD", ""), text("r/.gitignore", "out/\n*.o\n"), text("r/out/a.o", ""), text("r/out/a.js", "")]
+  assert walked(ignored, "r/out", plain()) == "r/out/a.js" && walked(ignored, "r", plain()) == ""
+  assert walked([text("n/.gitignore", "b\n"), text("n/a/b", "")], "n/a", plain()) == "n/a/b"
+}
+
+test "the rules of a repository end where another one starts" {
+  let tree = [
+    text("o/.git/HEAD", ""), text("o/.gitignore", "*.git_rule\nmod/x\nlib/*.q\n"), text("o/.ignore", "*.rule\nmod/y\n"), text("o/a.git_rule", ""),
+    text("o/mod/.git", "gitdir: ../.git/modules/mod\n"), text("o/mod/.gitignore", "*.own\n"), text("o/mod/a.git_rule", ""), text("o/mod/a.rule", ""),
+    text("o/mod/a.own", ""), text("o/mod/x", ""), text("o/mod/y", ""), text("o/lib/.git/info/exclude", "*.e\n"), text("o/lib/z.q", ""), text("o/lib/z.e", ""),
+  ]
+  assert walked(tree, "o", plain()) == "o/lib/z.q o/mod/a.git_rule o/mod/x"
+  assert walked(tree, "o/mod", plain()) == "o/mod/a.git_rule o/mod/a.rule o/mod/x o/mod/y"
+}
+
+test "lines of the program itself win" {
+  let tree = [text(".ignore", "*.log\n"), text("keep/a.txt", ""), text("keep/drop", ""), text("drop/b.txt", ""), text("nested/drop/c.txt", ""), text("a.log", ""), text("b.log", "")]
+  assert walked(tree, ".", walk::Options { ..plain(), skip: ["drop/"] }) == "keep/a.txt keep/drop"
+  assert walked(tree, ".", walk::Options { ..plain(), skip: ["/drop", "!b.log"] }) == "b.log keep/a.txt keep/drop nested/drop/c.txt"
+  assert walked(tree, ".", walk::Options { ..plain(), ignore_files: false, skip: ["drop/", "!drop"] }) == "a.log b.log drop/b.txt keep/a.txt keep/drop nested/drop/c.txt"
+  assert walked([text(".git/a", ""), text(".git/info/exclude", "x"), text("x", "")], ".", walk::Options { ..all(), skip: ["!.git", "!.git/"] }) == ""
+  for bad in ["", "#a", "!", "/", "a//b", "[a", "a\\"] {
+    assert problem(tree, ".", walk::Options { ..plain(), skip: ["*.x", bad] }, 16) == Some(walk::BadPattern(bad))
+  }
+}
+
+test "only regular files, and ignore files that are links or pipes count for nothing" {
+  let tree = [
+    text("a", ""), Item { path: "link", thing: Linked }, Item { path: "pipe", thing: Pipe }, Item { path: "empty", thing: Empty },
+    Item { path: "p/.gitignore", thing: Pipe }, text("p/x", ""), Item { path: "l/.gitignore", thing: Linked }, text("l/x", ""),
+    text("d/.gitignore/inner", ""), text("d/x", ""), Item { path: ".git/info/exclude", thing: Linked },
+  ]
+  assert walked(tree, ".", plain()) == "a d/x l/x p/x"
+  assert walked(tree, ".", all()) == "a d/.gitignore/inner d/x l/x p/x"
+}
+
+test "files come in order of their paths" {
+  let names = ["a/z", "a-b", "a.b", "a b/c", "a0", "a/b/c", "a/b.c", "ab", "a/b-c/d", "a!/x", "a-/y", "a"]
+  let tree = for n in names.slice_to(11) with out = [] { out.push(text(n, "")) }
+  let got = look(tree, ".", plain(), 16).found.files
+  assert got.len() == 11
+  for i in 1..got.len() { assert got[i - 1] < got[i] }
+}
+fn slice_to(xs: List<Str>, n: Int) -> List<Str> { for i in 0..n with out = [] { out.push(xs[i]) } }
+
+test "what could not be read is listed" {
+  let tree = [text("a/x", ""), Item { path: "b", thing: Locked }, text("c/.gitignore", "secret"), text("c/y", "")]
+  assert walked(tree, ".", plain()) == "a/x c/y !Denied(\"b\") !Denied(\"c/.gitignore\")"
+  assert problem(tree, "b", plain(), 16) == Some(walk::NoRoot(Denied("b/")))
+  assert problem(tree, "none", plain(), 16) == Some(walk::NoRoot(NotFound("none/")))
+}
+
+test "a limit, and a queue that others fill" {
+  let tree = for i in 0..30 with out = [] { out.push(text("${i % 10}/${i}", "")) }
+  let found = look(tree, ".", walk::Options { ..plain(), limit: 30 }, 16)
+  assert found.found.files.len() == 30 && found.open == 0 && found.most == 8
+  for room in 1..9 { assert look(tree, ".", plain(), room).found == found.found }
+  assert problem(tree, ".", walk::Options { ..plain(), limit: 29 }, 16) == Some(walk::TooMany(29))
+  assert problem(tree, ".", walk::Options { ..plain(), limit: 0 }, 16) == Some(walk::TooMany(0))
+  assert problem(tree, ".", plain(), 0) == Some(walk::NotStarted(QueueFull))
+}

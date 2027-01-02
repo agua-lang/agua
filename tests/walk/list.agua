@@ -1,0 +1,6 @@
+// Prints the files below a folder that its ignore files leave.
+fn main() needs Async, Console, Files, FileSystem, Process fails walk::Problem {
+  let found = walk::files(Process.args()[0], walk::Options { hidden: true, ignore_files: true, skip: [], limit: 1000000 })?
+  for file in found.files { Console.print(file) }
+  for e in found.unread { Console.print("${e}") }
+}

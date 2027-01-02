@@ -196,6 +196,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 
 `Files` waits for each operation. With [`FileSystem` and `Async`](files.md), you can start several operations and
 collect whichever finishes first. The built-in `paths` module joins and cleans Unix and Windows paths without any service.
+The built-in `walk` module [finds the files of a project](files.md#find-the-files-of-a-project) that its ignore files leave.
 
 `Clock.now_ms()` counts milliseconds since 1970-01-01 at midnight UTC. It can move backwards when the system adjusts
 its clock. To measure elapsed time, subtract two `Clock.monotonic_ms()` readings in the same program. They can be equal.

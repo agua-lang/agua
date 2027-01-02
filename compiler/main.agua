@@ -238,6 +238,7 @@ fn built_in(name: Str) -> List<Written> {
     ]
     "ui" => [in_agua("ui", embed "../runtime/ui.agua"), in_agua("ui/gpu", embed "../runtime/gpu.agua")]
     "url" => [in_agua("url/host", embed "../runtime/url/host.agua"), in_agua("url/url", embed "../runtime/url/url.agua")]
+    "walk" => [in_agua("walk/rules", embed "../runtime/walk/rules.agua"), in_agua("walk/walk", embed "../runtime/walk/walk.agua")]
     "worker" => [in_agua("worker", embed "../runtime/worker.agua")]
     "yaml" => [
       in_agua("yaml/document", embed "../runtime/yaml/document.agua"),

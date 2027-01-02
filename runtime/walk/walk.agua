@@ -1,0 +1,243 @@
+// Finds the files of a folder that its ignore files leave.
+
+// `hidden` also takes names that start with a dot. `ignore_files` follows `.gitignore`, `.ignore` and `.git/info/exclude`, and
+// leaves out `.git`. `skip` has lines like those of an ignore file, for the folder that the walk starts in. They come last,
+// so they win. More files than `limit` are a failure.
+pub struct Options { hidden: Bool, ignore_files: Bool, skip: List<Str>, limit: Int }
+// `files` has regular files, in order of the bytes of their paths. Links are not followed and not listed. `unread` has
+// each folder and ignore file that could not be read. If there is one, `files` may have too few files, or too many.
+pub struct Found { files: List<Str>, unread: List<FileError> }
+pub enum Problem { BadPattern(Str), TooMany(Int), NoRoot(FileError), NotStarted(AsyncError) }
+
+// A folder to read. `prefix` is its path with a slash at the end, or nothing for the current folder.
+struct Todo { prefix: Str, rules: Rules }
+// What one folder has. The files of the inner folder `id` come before its own file number `before`.
+struct Inner { before: Int, id: Int }
+struct Node { files: List<Str>, folders: List<Inner> }
+// The folder `i` of `todo` has its request in `tickets` and its result in `nodes`, each as soon as there is one. `None`
+// stands for a path that the system cannot even be asked about.
+struct Walk { todo: List<Todo>, tickets: List<Option<Ticket>>, nodes: List<Node>, count: Int, unread: List<FileError> }
+struct Ruled { rules: Rules, unread: List<FileError> }
+
+pub fn files(root: Str, options: Options) -> Found needs Async, Files, FileSystem fails Problem {
+  let skips = for line in options.skip with r = no_rules() {
+    let more = with_line(r, line, level(Skip))
+    if more.next == r.next { fail BadPattern(line) }
+    more
+  }
+  let prefix = if root == "." { "" } else if root == "" || root.ends_with("/") { root } else { root ++ "/" }
+  // A root that is a link counts as the folder it leads to. The slash at the end does that.
+  let ticket = FileSystem.start(ReadFolder(if root == "." { "./" } else { prefix })) catch { e => fail NotStarted(e) }
+  let first = entries(ticket) catch { e => fail NoRoot(e) }
+  let start = if options.ignore_files && !is_repository(first) { above(root, skips)? } else { Ruled { rules: skips, unread: [] } }
+  let walk = Walk { todo: [Todo { prefix, rules: start.rules }], tickets: [None], nodes: [], count: 0, unread: start.unread }
+  let done = walked(visited(walk, first, options)?, options)?
+  Found { files: gathered(done.nodes, Open(Place { id: 0, file: 0, folder: 0 }, Closed), []), unread: done.unread }
+}
+
+// ---- Reading folders ----
+
+enum Listing { Entries(List<FolderEntry>), Unread(FileError) }
+
+// Reads folders ahead, but looks at them in the order in which it found them, so that every walk does the same.
+fn walked(w: Walk, options: Options) -> Walk needs Async, Files, FileSystem fails Problem {
+  let i = w.nodes.len()
+  if w.count > options.limit { abandon(w.tickets, i); fail TooMany(options.limit) }
+  if i == w.todo.len() { w } else {
+    let ahead = started(w)?
+    let listing = match ahead.tickets[i] {
+      Some(ticket) => listed(ticket) catch { e => Unread(e) }
+      None => Unread(Other(ahead.todo[i].prefix))
+    }
+    walked(match listing {
+      Entries(all) => visited(ahead, all, options)?
+      Unread(e) => Walk { ..ahead, nodes: ahead.nodes.push(Node { files: [], folders: [] }), unread: ahead.unread.push(e) }
+    }, options)?
+  }
+}
+
+// Eight requests keep the four workers busy and leave room in the queue for other work of the program.
+fn started(w: Walk) -> Walk needs Async, FileSystem fails Problem {
+  let n = w.tickets.len()
+  let waiting = n - w.nodes.len()
+  if n == w.todo.len() || waiting >= 8 { w } else {
+    let prefix = w.todo[n].prefix
+    // Without the slash, so that a folder which has become a link is not followed.
+    match requested(prefix.cut(0, prefix.size() - 1)) catch { e => {
+      // Other work may hold the rest of the queue. One request is enough to go on.
+      if e != QueueFull || waiting == 0 { abandon(w.tickets, w.nodes.len()); fail NotStarted(e) }
+      Full
+    } } {
+      Full => w
+      Asked(ticket) => started(Walk { ..w, tickets: w.tickets.push(ticket) })?
+    }
+  }
+}
+enum Requested { Full, Asked(Option<Ticket>) }
+fn requested(path: Str) -> Requested needs FileSystem fails AsyncError {
+  let ticket = FileSystem.start(ReadFolder(path)) catch { InvalidRequest => Ticket { id: 0 }, e => fail e }
+  Asked(if ticket.id == 0 { None } else { Some(ticket) })
+}
+
+fn abandon(tickets: List<Option<Ticket>>, from: Int) needs Async, FileSystem {
+  for i in from..tickets.len() {
+    match tickets[i] {
+      Some(ticket) => {
+        FileSystem.cancel(ticket) catch { _ => () }
+        let _ = Async.ready([ticket], true) catch { e => trap("waiting for a folder: ${e}") }
+        let _ = FileSystem.collect(ticket) catch { _ => None }
+      }
+      None => ()
+    }
+  }
+}
+
+fn listed(ticket: Ticket) -> Listing needs Async, FileSystem fails FileError { Entries(entries(ticket)?) }
+fn entries(ticket: Ticket) -> List<FolderEntry> needs Async, FileSystem fails FileError {
+  match answer(ticket)? { FolderEntries(all) => all, _ => trap("expected the entries of a folder") }
+}
+fn answer(ticket: Ticket) -> FileResult needs Async, FileSystem fails FileError {
+  let _ = Async.ready([ticket], true) catch { e => trap("waiting for a file: ${e}") }
+  match FileSystem.collect(ticket) catch { FileFailure(e) => fail e, e => trap("asking about a file: ${e}") } {
+    Some(value) => value
+    None => trap("lost an answer")
+  }
+}
+
+// ---- Looking at a folder ----
+
+fn visited(w: Walk, all: List<FolderEntry>, options: Options) -> Walk needs Async, Files, FileSystem fails Problem {
+  let here = w.todo[w.nodes.len()]
+  let ruled = if options.ignore_files { with_files(all, here)? } else { Ruled { rules: here.rules, unread: [] } }
+  let more = Walk { ..w, unread: if ruled.unread.len() == 0 { w.unread } else { w.unread ++ ruled.unread } }
+  visit(in_order(all), 0, here.prefix, ruled.rules, options, more, [], [])
+}
+
+fn visit(all: List<FolderEntry>, i: Int, prefix: Str, rules: Rules, options: Options, w: Walk, files: List<Str>, folders: List<Inner>) -> Walk {
+  if i == all.len() {
+    Walk { ..w, nodes: w.nodes.push(Node { files, folders }), count: w.count + files.len() }
+  } else {
+    let e = all[i]
+    if e.kind == EntryFile {
+      let taken = (options.hidden || e.name.byte(0) != 46) && !left_out(rules, e.name, false)
+      visit(all, i + 1, prefix, rules, options, w, if taken { files.push(prefix ++ e.name) } else { files }, folders)
+    } else if e.kind == EntryFolder && (options.hidden || e.name.byte(0) != 46) && !(options.ignore_files && e.name == ".git") && !left_out(rules, e.name, true) {
+      let more = Walk { ..w, todo: w.todo.push(Todo { prefix: prefix ++ e.name ++ "/", rules: inside(rules, e.name) }) }
+      visit(all, i + 1, prefix, rules, options, more, files, folders.push(Inner { before: files.len(), id: more.todo.len() - 1 }))
+    } else { visit(all, i + 1, prefix, rules, options, w, files, folders) }
+  }
+}
+
+// In a path, a folder's name goes on with a slash. So the files `a-b` and `a.b` come before those of the folder `a`.
+fn in_order(all: List<FolderEntry>) -> List<FolderEntry> {
+  for i in 1..all.len() with out = all { if out[i - 1].kind == EntryFolder { moved(out, i) } else { out } }
+}
+// Moves the entry `i` in front of folders whose files come later.
+fn moved(all: List<FolderEntry>, i: Int) -> List<FolderEntry> {
+  if i == 0 || all[i - 1].kind != EntryFolder || !all[i].name.starts_with(all[i - 1].name) || as_path(all[i - 1]) < as_path(all[i]) { all } else {
+    let folder = all[i - 1]
+    moved(all.set(i - 1, all[i]).set(i, folder), i - 1)
+  }
+}
+fn as_path(e: FolderEntry) -> Str { if e.kind == EntryFolder { e.name ++ "/" } else { e.name } }
+
+// Puts together what the folders have, each in the place where its parent has it.
+struct Place { id: Int, file: Int, folder: Int }
+enum Path { Closed, Open(Place, Path) }
+fn gathered(nodes: List<Node>, path: Path, out: List<Str>) -> List<Str> {
+  match path {
+    Closed => out
+    Open(at, outer) => {
+      let node = nodes[at.id]
+      if at.folder == node.folders.len() { gathered(nodes, outer, with_part(out, node.files, at.file, node.files.len())) } else {
+        let inner = node.folders[at.folder]
+        let rest = Open(Place { ..at, file: inner.before, folder: at.folder + 1 }, outer)
+        gathered(nodes, Open(Place { id: inner.id, file: 0, folder: 0 }, rest), with_part(out, node.files, at.file, inner.before))
+      }
+    }
+  }
+}
+fn with_part(out: List<Str>, files: List<Str>, from: Int, to: Int) -> List<Str> {
+  for i in from..to with out = out { out.push(files[i]) }
+}
+
+// ---- Ignore files ----
+
+fn is_repository(all: List<FolderEntry>) -> Bool { kind_of(all, ".git", 0) != None }
+fn kind_of(all: List<FolderEntry>, name: Str, i: Int) -> Option<EntryKind> {
+  if i == all.len() || all[i].name > name { None } else if all[i].name == name { Some(all[i].kind) } else { kind_of(all, name, i + 1) }
+}
+
+// Adds the rules of the ignore files in a folder with these entries. Like Git, it ignores an ignore file that is a link, which
+// could lead out of the tree.
+fn with_files(all: List<FolderEntry>, here: Todo) -> Ruled needs Async, Files, FileSystem fails Problem {
+  let git = kind_of(all, ".git", 0)
+  // The rules of a repository end where another one starts.
+  let start = Ruled { rules: if git == None { here.rules } else { without_git(here.rules) }, unread: [] }
+  let one = if git == Some(EntryFolder) { if_file(start, here.prefix ++ ".git/info/exclude", Exclude)? } else { start }
+  let two = if kind_of(all, ".gitignore", 0) == Some(EntryFile) { with_text(one, here.prefix ++ ".gitignore", GitIgnore) } else { one }
+  if kind_of(all, ".ignore", 0) == Some(EntryFile) { with_text(two, here.prefix ++ ".ignore", Ignore) } else { two }
+}
+fn with_text(r: Ruled, path: Str, source: Source) -> Ruled needs Files {
+  match text_of(path) catch { e => Lost(e) } {
+    Text(text) => Ruled { ..r, rules: with_file(r.rules, text, source) }
+    Lost(e) => Ruled { ..r, unread: r.unread.push(e) }
+  }
+}
+enum Content { Text(Str), Lost(FileError) }
+fn text_of(path: Str) -> Content needs Files fails FileError { Text(Files.read(path)?) }
+
+// Adds the rules of a file if there is one.
+fn if_file(r: Ruled, path: Str, source: Source) -> Ruled needs Async, Files, FileSystem fails Problem {
+  match looked_up(path)? {
+    There(info) => if info.is_directory || info.is_link || info.size == 0 { r } else { with_text(r, path, source) }
+    Missing => r
+    Unknown(e) => Ruled { ..r, unread: r.unread.push(e) }
+  }
+}
+enum Fact { There(FileInfo), Missing, Unknown(FileError) }
+fn looked_up(path: Str) -> Fact needs Async, FileSystem fails Problem {
+  let ticket = FileSystem.start(FileStat(path)) catch { e => fail NotStarted(e) }
+  info_of(ticket) catch { NotFound(_) => Missing, e => Unknown(e) }
+}
+fn info_of(ticket: Ticket) -> Fact needs Async, FileSystem fails FileError {
+  match answer(ticket)? { FileMetadata(info) => There(info), _ => trap("expected what a file is") }
+}
+
+// The rules for `root` from the folders around it, up to the repository that it is in. Without one, there are none.
+fn above(root: Str, skips: Rules) -> Ruled needs Async, Files, FileSystem fails Problem {
+  let ticket = FileSystem.start(ResolvePath(root)) catch { e => fail NotStarted(e) }
+  match where_is(ticket) catch { e => Lost(e) } {
+    Lost(e) => Ruled { rules: skips, unread: [e] }
+    Text(full) => {
+      let clean = if full.ends_with("/") { full } else { full ++ "/" }
+      from_outside(clean, last_slash(clean, clean.size() - 2), Ruled { rules: skips, unread: [] })?
+    }
+  }
+}
+fn where_is(ticket: Ticket) -> Content needs Async, FileSystem fails FileError {
+  match answer(ticket)? { ResolvedPath(full) => Text(full), _ => trap("expected a path") }
+}
+fn last_slash(s: Str, i: Int) -> Int { if i < 0 || s.byte(i) == 47 { i } else { last_slash(s, i - 1) } }
+
+// `at` is the last slash of the folder to look at. It goes outwards until there is a repository.
+fn from_outside(full: Str, at: Int, r: Ruled) -> Ruled needs Async, Files, FileSystem fails Problem {
+  // `//` in front of the name of another computer is no folder.
+  if at < 0 || at == 1 && full.byte(0) == 47 { r } else {
+    let folder = full.cut(0, at + 1)
+    match looked_up(folder ++ ".git")? {
+      Missing => from_outside(full, last_slash(full, at - 1), r)?
+      Unknown(e) => from_outside(full, last_slash(full, at - 1), Ruled { ..r, unread: r.unread.push(e) })?
+      There(git) => inwards(full, at, if git.is_directory { if_file(r, folder ++ ".git/info/exclude", Exclude)? } else { r })?
+    }
+  }
+}
+// The last folder is the root itself, whose files are read with the folder.
+fn inwards(full: Str, at: Int, r: Ruled) -> Ruled needs Async, Files, FileSystem fails Problem {
+  if at == full.size() - 1 { r } else {
+    let folder = full.cut(0, at + 1)
+    let all = if_file(if_file(r, folder ++ ".gitignore", GitIgnore)?, folder ++ ".ignore", Ignore)?
+    let next = full.find_text("/", at + 1).or(full.size() - 1)
+    inwards(full, next, Ruled { ..all, rules: inside(all.rules, full.cut(at + 1, next)) })?
+  }
+}
