@@ -222,6 +222,7 @@ fn with_modules(
           "seeded" => embed "../runtime/seeded.agua"
           "math" => (embed "../runtime/math.agua") ++ "\n" ++ (embed "fraction.agua")
           "decimal" => embed "../runtime/decimal.agua"
+          "walk" => (embed "../runtime/walk/rules.agua") ++ "\n" ++ (embed "../runtime/walk/walk.agua")
           _ => worker_module()
         }
         let part = Written { path: "(${name})", home: "${name}::", text, gota: None }
