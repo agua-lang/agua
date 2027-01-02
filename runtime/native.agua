@@ -2431,14 +2431,14 @@ fn host_Subprocess_start(commands: Int, input: Int, dir: Int, t: Int, e: Int) ->
 // One thread starts all children and serves their pipes. More of them only get in the way of each other. At 14800 in the
 // async page is its block: a bell, the stack of the program, whether a child needs another look soon, the slot of each job,
 // the async page, how many signals want all children ended and how many times that was done, whether the worker waits for
-// pipes, and a pipe to wake it up.
+// pipes, a pipe to wake it up, and the children on Windows.
 fn rt_process_reactor(page: Int) -> Int {
   let old = rt_load(page + 14800)
   if old != 0 { old } else { rt_process_begin(page) }
 }
 fn rt_process_begin(page: Int) -> Int {
-  let r = rt_alloc(592)
-  for i in 0..74 { rt_store(r + i * 8, 0) }
+  let r = rt_alloc(600)
+  for i in 0..75 { rt_store(r + i * 8, 0) }
   rt_store(r + 16, rt_load(rt_global(1)))
   rt_store(r + 544, page)
   rt_store(r + 576, -1)
@@ -2454,7 +2454,7 @@ fn rt_process_begin(page: Int) -> Int {
   } else {
     rt_shut(r + 576)
     rt_shut(r + 584)
-    rt_give_back(r, 592)
+    rt_give_back(r, 600)
     0
   }
 }
@@ -2551,8 +2551,8 @@ fn rt_transfer(j: Int, i: Int) -> Int {
   }
 }
 fn rt_process_worker(r: Int) -> Int {
-  // Windows keeps a private list of child handles just before the argument block.
-  rt_store(rt_global(1), if rt_on("windows") { r + 32 } else { rt_load(r + 16) })
+  // Windows keeps a private list of child handles just before the argument block, here at r + 592.
+  rt_store(rt_global(1), if rt_on("windows") { r + 600 } else { rt_load(r + 16) })
   rt_store(rt_global(17416), rt_load(r + 544))
   rt_store(rt_global(123), 4096)
   let mask = if rt_on("windows") { 0 } else if rt_on("macos") { 0 } else if rt_on("ios") { 0 }

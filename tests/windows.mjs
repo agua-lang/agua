@@ -23,7 +23,7 @@ if (mode === 'dev') {
     appendFileSync(file, `status ${code}\n`)
   })
 } else {
-  const options = { env, stdio: ['ignore', out, mode === 'stdout' ? 'ignore' : out] }
+  const options = { env, stdio: ['ignore', out, mode === 'stdout' ? openSync(`${file}.errors`, 'w') : out] }
   if (mode === 'input') {
     options.stdio[0] = 'pipe'
     options.input = 'one\n\n1234567\n12345678\nlast'

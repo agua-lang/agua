@@ -73,16 +73,18 @@ fn run(mine: Str, others: Option<Str>, c: Case) -> Int needs Console, Files, Pro
   let exe = file_of(others.or(mine), c.name, here)
   let status = if here.starts_with("windows-") {
     Process.run(["node", "tests/windows.mjs", "stdout", said, "", exe])
-  } else { Process.run(["sh", "-c", "chmod +x \"\$0\" && \"\$0\" >\"\$1\" 2>/dev/null </dev/null", exe, said]) }
+  } else { Process.run(["sh", "-c", "chmod +x \"\$0\" && \"\$0\" >\"\$1\" 2>\"\$1.errors\" </dev/null", exe, said]) }
   Files.write("${said}.status", "${status}")?
+  let errors = Files.read("${said}.errors")?
   match others {
     Some(folder) => {
       // One of them prints where it runs.
       let there = Files.read("${folder}/${c.name}.txt")?.split("linux-x64\n").join("${here}\n")
       let ok = Files.read(said)? == there && "${status}" == Files.read("${folder}/${c.name}.txt.status")?
-      verdict("${c.name} from another machine runs here", ok, "status ${status}\n${Files.read(said)?}")
+      verdict("${c.name} from another machine runs here", ok, "status ${status}\n${Files.read(said)?}${errors}There it printed:\n${there}${Files.read("${folder}/${c.name}.txt.errors")?}")
     }
-    None => 0
+    // Two of them end in a trap. Without this, nobody would see why another one did.
+    None => { if status != 0 { Console.print("${c.name} ended with ${status}: ${errors.trim()}") }; 0 }
   }
 }
 
