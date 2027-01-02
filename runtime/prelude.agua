@@ -48,11 +48,13 @@ service Timer {
 
 struct FileHandle { id: Int }
 struct FileInfo { is_directory: Bool, is_link: Bool, size: Int, modified_ms: Int }
+enum EntryKind { EntryFile, EntryFolder, EntryLink, EntryOther }
+struct FolderEntry { name: Str, kind: EntryKind }
 enum FileRequest {
-  FileStat(Str), MakeDirectory(Str), RenameFile(Str, Str), WalkTree(Str),
+  FileStat(Str), MakeDirectory(Str), RenameFile(Str, Str), ReadFolder(Str), ResolvePath(Str),
   OpenReader(Str), OpenWriter(Str), ReadChunk(FileHandle, Int), WriteChunk(FileHandle, Bytes), CloseFile(FileHandle),
 }
-enum FileResult { FileChanged, FileMetadata(FileInfo), FileEntries(List<Str>), FileOpened(FileHandle), FileChunk(Bytes), FileEnd }
+enum FileResult { FileChanged, FileMetadata(FileInfo), FolderEntries(List<FolderEntry>), ResolvedPath(Str), FileOpened(FileHandle), FileChunk(Bytes), FileEnd }
 service FileSystem {
   fn start(request: FileRequest) -> Ticket fails AsyncError
   fn collect(ticket: Ticket) -> Option<FileResult> fails AsyncError

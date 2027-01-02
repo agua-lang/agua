@@ -31,8 +31,44 @@ fn stalled(root: Str) needs Async, FileSystem, Files, Process fails AsyncError {
     FileMetadata(info) => { if !info.is_link || info.is_directory { trap("stat followed a link") } }
     _ => trap("expected link metadata")
   }
-  if run_file(WalkTree(root))? != FileEntries(["${root}/loop"]) { trap("followed a link") }
+  if run_file(ReadFolder(root))? != FolderEntries([FolderEntry { name: "loop", kind: EntryLink }]) { trap("followed a link") }
+  let through = run_file(ReadFolder("${root}/loop")) catch { FileFailure(_) => FileEnd, e => fail e }
+  if through != FileEnd { trap("read a folder through a link") }
+  if run_file(ReadFolder("${root}/loop/"))? != run_file(ReadFolder(root))? { trap("a slash at the end follows the link") }
+  if run_file(ResolvePath("${root}/loop/loop/."))? != run_file(ResolvePath(root))? { trap("resolved elsewhere") }
+  if Process.run(["mkfifo", "${root}/a-pipe"]) != 0 { trap("mkfifo") }
+  let kinds = [FolderEntry { name: "a-pipe", kind: EntryOther }, FolderEntry { name: "loop", kind: EntryLink }]
+  if run_file(ReadFolder(root))? != FolderEntries(kinds) { trap("kinds") }
+  Files.remove("${root}/a-pipe") catch { e => fail FileFailure(e) }
   Files.remove("${root}/loop") catch { e => fail FileFailure(e) }
+}
+// Names that start alike, and enough of them to outgrow the first buffer, come back in order of their bytes.
+fn many(dir: Str) needs Async, FileSystem, Files fails AsyncError {
+  let folder = "${dir}/many"
+  let _ = run_file(MakeDirectory(folder))?
+  if run_file(ReadFolder(folder))? != FolderEntries([]) { trap("an empty folder") }
+  let long = for _ in 0..19 with s = "" { s ++ "0123456789" }
+  let some = for n in ["b", "a", "ab", "aé", "a b", "abcdefgh", "abcdefg", "abcdefghi", "abcdefgha", "Z", ".x", "..x"] with out = [] { out.push(n) }
+  let all = for i in 0..900 with out = some { out.push("${long}-${(i * 7919) % 900}") }
+  for name in all { Files.write("${folder}/${name}", "") catch { e => fail FileFailure(e) } }
+  match run_file(ReadFolder(folder))? {
+    FolderEntries(got) => {
+      if got.len() != all.len() { trap("lost names: ${got.len()}") }
+      for i in 1..got.len() { if got[i - 1].name >= got[i].name { trap("order of ${got[i].name}") } }
+      let names = for e in got with names = map() { names.put(e.name, ()) }
+      for name in all { if !names.has(name) { trap("lost ${name}") } }
+    }
+    _ => trap("expected entries")
+  }
+  for name in all { Files.remove("${folder}/${name}") catch { e => fail FileFailure(e) } }
+  Files.remove(folder) catch { e => fail FileFailure(e) }
+}
+fn absolute(dir: Str) needs Async, FileSystem fails AsyncError {
+  let whole = run_file(ResolvePath(dir))?
+  if run_file(ResolvePath("${dir}/../水/."))? != whole { trap("dots") }
+  match whole { ResolvedPath(p) => { if !p.ends_with("/水") { trap("resolved to ${p}") } }, _ => trap("expected a path") }
+  let missing = run_file(ResolvePath("${dir}/none")) catch { FileFailure(NotFound(_)) => FileEnd, e => fail e }
+  if missing != FileEnd { trap("resolved a missing file") }
 }
 fn main() needs Async, FileSystem, Files, Process, Console fails AsyncError {
   let root = Process.temp_dir()
@@ -51,13 +87,16 @@ fn main() needs Async, FileSystem, Files, Process, Console fails AsyncError {
   let _ = run_file(CloseFile(writer))?
   let _ = run_file(RenameFile(path, moved))?
   let stat = FileSystem.start(FileStat(moved))?
-  let tree = FileSystem.start(WalkTree(root))?
+  let tree = FileSystem.start(ReadFolder(root))?
   if Async.ready([tree, stat], true)? == None { trap("wait for either") }
   match finish(stat)? {
     FileMetadata(info) => { if info.is_directory || info.is_link || info.size != 5 || info.modified_ms <= 0 { trap("metadata") } }
     _ => trap("expected metadata")
   }
-  if finish(tree)? != FileEntries([dir, moved]) { trap("walk") }
+  if finish(tree)? != FolderEntries([FolderEntry { name: "水", kind: EntryFolder }]) { trap("folder") }
+  if run_file(ReadFolder(dir))? != FolderEntries([FolderEntry { name: "two", kind: EntryFile }]) { trap("file") }
+  many(dir)?
+  absolute(dir)?
   let reader = opened(run_file(OpenReader(moved))?)
   let nul = empty_bytes().push_bytes(0, 1).copy_text(0, 1)
   if Process.platform().starts_with("windows-") {

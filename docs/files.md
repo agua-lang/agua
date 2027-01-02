@@ -55,7 +55,8 @@ Tickets and handles belong to this runtime. Keep the values it gives you rather 
 | `FileStat(path)` | `FileMetadata(info)` with `is_directory`, `is_link`, `size` in bytes and `modified_ms` since the Unix epoch. A link reports its own metadata. |
 | `MakeDirectory(path)` | `FileChanged`. The parent must exist and the new name must be free. |
 | `RenameFile(from, to)` | `FileChanged`. The system can replace an existing file. There is no copy across volumes. |
-| `WalkTree(root)` | `FileEntries(names)` in byte order, including the root prefix on each descendant. Includes links and Windows reparse points without descending into them. |
+| `ReadFolder(path)` | `FolderEntries(entries)`, in byte order of their names. Each has its `name` without the path and a `kind`: `EntryFile`, `EntryFolder`, `EntryLink` or `EntryOther`. A link is not followed, and Windows reparse points count as links. |
+| `ResolvePath(path)` | `ResolvedPath(path)`, absolute and without links. The path must exist. |
 | `OpenReader(path)` or `OpenWriter(path)` | `FileOpened(handle)`. A writer creates or truncates the file when opened. Use `Files.replace` for atomic replacement. |
 | `ReadChunk(handle, limit)` | `FileChunk(bytes)` with up to `limit` bytes, or `FileEnd`. A short read alone does not mean EOF. |
 | `WriteChunk(handle, bytes)` or `CloseFile(handle)` | `FileChanged`. A failed write can leave a prefix. Collect the close even after a read or write fails. |
@@ -95,6 +96,6 @@ collect the actual outcome. No timeout interrupts a running call. `FileFailure(e
   even if the system reports an error. Cancelling a queued close leaves the handle open.
 - `InvalidRequest` covers stale handles, the wrong direction, empty paths, embedded NULs, paths over 65,535 bytes,
   malformed UTF-8 on Windows, reads below one byte and chunks over 1 MiB. The system may impose shorter paths.
-- A walk returns one list. It fails rather than returning partial results past 64 directory levels including the root
-  or 1 MiB of names including a zero byte per name. The caller chooses a trusted root; the walk is not a snapshot.
+- `ReadFolder` returns a whole folder or fails; it never returns part of one. It is not a snapshot: a name that comes or
+  goes meanwhile may be missing or present.
 - `WorkerUnavailable` means a worker could not start or the target has no native filesystem workers, as on WebAssembly.

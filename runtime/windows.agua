@@ -280,6 +280,8 @@ fn rt_win_entries(from: Int, to: Int) -> Int {
   let size = n + 20
   rt_store_byte(to + 16, size)
   rt_store_byte(to + 17, rt_shr(size, 8))
+  let flags = rt_win(rt_load(from + 56))
+  rt_store_byte(to + 18, if bit_and(flags, 1024) != 0 { 10 } else if bit_and(flags, 16) != 0 { 4 } else { 8 })
   rt_copy(to + 19, name + 32, n + 1)
   rt_rel(name)
   let more = rt_win(rt_load(from))
@@ -311,6 +313,26 @@ fn rt_windows_257(_folder: Int, path: Int, flags: Int, _mode: Int) -> Int {
     rt_give_back(info, 64)
     if safe { done } else { rt_close(f); if ok < 0 { ok } else { -20 } }
   } else { done }
+}
+fn rt_windows_resolve(path: Int, out: Int) -> Int {
+  let f = rt_windows_257(-100, path, 0, 0)
+  if f < 0 { f } else {
+    let units = rt_win(rt_library("GetFinalPathNameByHandleW", f, out, 32768, 0, 0, 0))
+    let text = rt_from_wide(out, units)
+    rt_close(f)
+    // Without the prefix for long paths: \\?\C:\a is C:/a, and \\?\UNC\host\share is //host/share.
+    let n = rt_load(text + 16)
+    let share = n > 8 && rt_load_byte(text + 36) == 85 && rt_load_byte(text + 37) == 78 && rt_load_byte(text + 38) == 67 && rt_load_byte(text + 39) == 92
+    let from = if share { 6 } else { 4 }
+    let size = n - from
+    if units == 0 || units >= 32768 || n < 5 { rt_rel(text); -36 } else {
+      rt_copy(out, text + 32 + from, size)
+      if share { rt_store_byte(out, 92) }
+      rt_slashes(out, size)
+      rt_rel(text)
+      size
+    }
+  }
 }
 fn rt_windows_332(_folder: Int, path: Int, _flags: Int, _mask: Int, out: Int) -> Int {
   let wide = rt_wide_path(path)
