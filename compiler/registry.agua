@@ -237,6 +237,7 @@ fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, A
   let program = without_slash(path)
   let names = Files.list(program) catch { e => fail "cannot read ${path}: ${explain(e)}" }
   let name = gota.split("/")[1]
+  if is_built_in("${name}::") { fail "`${name}` is a module of Agua. To use ${gota} as well, write it into ${program}/gotas.txt under another name, as in `my_${name} ${gota} 1.0.0`, and run `agua lock ${program}`" }
   if grant_for(grants_of(program, names)?, name) != None { fail "${program}/gotas.txt has a line for `${name}` already; change its version there and run `agua lock ${program}`" }
   let all = listed_versions(gota)?
   let version = match settled(all, Clock.now_ms() / 1000) {
@@ -259,6 +260,7 @@ fn add_gota(gota: Str, path: Str) -> Int needs Clock, Console, Files, Process, A
 // Sends a gota to the registry, where a member of its organization decides whether it becomes public.
 fn offer(path: Str, gota: Str, version: Str) -> Int needs Console, Files, Process, Async, net::Tcp, net::Tls fails Str {
   if !is_full_name(gota) || !is_version(version) { fail "name the gota and its version, as in `agua offer ${path} agua-lang/web 1.2.0`" }
+  if is_built_in("${gota.split("/")[1]}::") { fail "`${gota.split("/")[1]}` is a module of Agua, so the gota needs another name" }
   let folder = without_slash(path)
   // It gets every service here. What it needs is up to those who use it.
   let g = Grant { name: gota.split("/")[1], folder, release: "", allowed: grantable_services() }

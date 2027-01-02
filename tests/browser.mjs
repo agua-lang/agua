@@ -18,11 +18,9 @@ const compiler = readFileSync(wasm)
 const revision = () => 'snapshot'
 const sources = new Map()
 for (const dir of ['compiler', 'runtime']) {
-  for (const file of readdirSync(dir, { withFileTypes: true })) {
-    if (file.isFile() && /\.(agua|txt|js|c)$/.test(file.name)) {
-      const path = `${dir}/${file.name}`
-      sources.set(path, readFileSync(path))
-    }
+  for (const file of readdirSync(dir, { recursive: true })) {
+    const path = `${dir}/${file.replaceAll('\\', '/')}`
+    if (/\.(agua|txt|js|c)$/.test(path)) sources.set(path, readFileSync(path))
   }
 }
 const self = { name: 'agua', entry: 'compiler', target: 'wasm' }
@@ -31,7 +29,7 @@ assert.ok(compiler.equals(Buffer.from(await rebuilt.get('agua').arrayBuffer())),
 if (WebAssembly.Suspending) {
   const dynamic = await runner.run({ graph: { nodes: [self] }, provider: {
     revision,
-    async list(path) { return [...sources.keys()].filter(p => p.startsWith(path + '/')).map(p => p.split('/')[1]).reverse() },
+    async list(path) { return [...new Set([...sources.keys()].filter(p => p.startsWith(path + '/')).map(p => p.slice(path.length + 1).split('/')[0]))].reverse() },
     async read(path) { return sources.get(path) },
   } })
   assert.ok(compiler.equals(Buffer.from(await dynamic.get('agua').arrayBuffer())), 'dynamic compiler reproduces itself')

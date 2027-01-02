@@ -9,7 +9,7 @@ from then on it never changes. There are no publishing tokens, so none can be st
 ## Publishing
 
 1. Sign in with GitHub.
-2. Create an organization, which also makes your first passkey. Every gota belongs to one, as in `agua-lang/json`. You
+2. Create an organization, which also makes your first passkey. Every gota belongs to one, as in `agua-lang/tzdata`. You
    choose its name, and whoever comes first gets it. So a name does not show who is behind it: the page of a gota says which
    repository it comes from. A name that differs from another one only in its hyphens is refused.
 3. Trust a pipeline: a repository and a workflow file on GitHub or GitLab. This creates the gota.

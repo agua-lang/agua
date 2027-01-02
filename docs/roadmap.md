@@ -230,7 +230,7 @@ and leaves the same repair in the source.
 
 ## 8. A standard library that agents can find their way in
 
-The library will ship as source inside the compiler, after Zig, and a program will contain only what it uses. An agent does
+The library ships as source inside the compiler, after Zig, and a program contains only what it uses. An agent does
 not read a library first. It guesses a name, and today a wrong guess tells it nothing: `xs.length()` answers only that there
 is no function `length`. So discovery starts where the mistake is.
 

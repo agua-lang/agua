@@ -1,11 +1,11 @@
 # Time zones
 
-Only `Clock` reads the system. The [time gota](language.md#dates-and-times) does calendar arithmetic and
-handles fixed offsets. Add the separate [tzdata gota](../packages/tzdata) for names like `Europe/Madrid`.
+Only `Clock` reads the system. The module [`time`](language.md#dates-and-times) does calendar arithmetic and
+handles fixed offsets. Add the [tzdata gota](../packages/tzdata) for names like `Europe/Madrid`.
 That keeps the tables out of programs that just need timestamps. A locked copy gives the same results on
-every host, even when the host has no time zone files. Neither gota infers the user's location.
+every host, even when the host has no time zone files. Neither infers the user's location.
 
-Put both paths in `gotas.txt` as in [the tests](../tests/dates/gotas.txt), adjusting them relative to your
+Put its path in `gotas.txt` as in [the tests](../tests/dates/gotas.txt), adjusting it relative to your
 program. Load a zone once and reuse it. Names are case sensitive. An unknown name fails with a `Str`.
 
 ```rust

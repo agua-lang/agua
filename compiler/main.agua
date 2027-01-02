@@ -156,10 +156,6 @@ fn windows_text() -> Str { embed "../runtime/windows.agua" }
 fn web_text() -> Str { embed "../runtime/web.agua" }
 fn server_text() -> Str { embed "../runtime/server.agua" }
 fn worker_text() -> Str { embed "../runtime/worker.js" }
-fn worker_module() -> Str { embed "../runtime/worker.agua" }
-fn ui_module() -> Str { embed "../runtime/ui.agua" }
-fn net_module() -> Str { embed "../runtime/net.agua" }
-fn gpu_part() -> Str { embed "../runtime/gpu.agua" }
 
 struct Written { path: Str, home: Str, text: Str, gota: Option<Gota> }
 
@@ -198,6 +194,78 @@ fn read_folder(folder: Str, names: List<Str>, home: Str) -> List<Written> needs 
   for n in names with out = [] { if n.ends_with(".agua") { out.push(read_file("${folder}/${n}", home)?) } else { out } }
 }
 
+// The files of a module that is part of Agua. Only a program that mentions the module reads them.
+fn built_in(name: Str) -> List<Written> {
+  match name {
+    "cli" => [
+      in_agua("cli/cli", embed "../runtime/cli/cli.agua"),
+      in_agua("cli/completions", embed "../runtime/cli/completions.agua"),
+      in_agua("cli/help", embed "../runtime/cli/help.agua"),
+    ]
+    "collections" => [
+      in_agua("collections/collections", embed "../runtime/collections/collections.agua"),
+      in_agua("collections/sort", embed "../runtime/collections/sort.agua"),
+    ]
+    "csv" => [in_agua("csv", embed "../runtime/csv/csv.agua")]
+    "decimal" => [in_agua("decimal", embed "../runtime/decimal.agua")]
+    "encoding" => [
+      in_agua("encoding/base32", embed "../runtime/encoding/base32.agua"),
+      in_agua("encoding/base64", embed "../runtime/encoding/base64.agua"),
+      in_agua("encoding/hex", embed "../runtime/encoding/hex.agua"),
+      in_agua("encoding/percent", embed "../runtime/encoding/percent.agua"),
+    ]
+    "io" => [
+      in_agua("io/fields", embed "../runtime/io/fields.agua"),
+      in_agua("io/lines", embed "../runtime/io/lines.agua"),
+      in_agua("io/output", embed "../runtime/io/output.agua"),
+    ]
+    "json" => [
+      in_agua("json/document", embed "../runtime/json/document.agua"),
+      in_agua("json/json", embed "../runtime/json/json.agua"),
+      in_agua("json/visit", embed "../runtime/json/visit.agua"),
+      in_agua("json/write", embed "../runtime/json/write.agua"),
+    ]
+    "math" => [in_agua("math", (embed "../runtime/math.agua") ++ "\n" ++ (embed "fraction.agua"))]
+    "mime" => [
+      in_agua("mime/names", embed "../runtime/mime/names.agua"),
+      in_agua("mime/sniff", embed "../runtime/mime/sniff.agua"),
+      in_agua("mime/table", embed "../runtime/mime/table.agua"),
+    ]
+    "mock" => [in_agua("mock", embed "../runtime/mock/mock.agua")]
+    "net" => [in_agua("net", embed "../runtime/net.agua")]
+    "paths" => [in_agua("paths", embed "../runtime/paths.agua")]
+    "route" => [in_agua("route", embed "../runtime/route/route.agua")]
+    "seeded" => [in_agua("seeded", embed "../runtime/seeded.agua")]
+    "semver" => [in_agua("semver", embed "../runtime/semver/semver.agua")]
+    "text" => [in_agua("text", embed "../runtime/text/text.agua")]
+    "time" => [
+      in_agua("time/rfc3339", embed "../runtime/time/rfc3339.agua"),
+      in_agua("time/time", embed "../runtime/time/time.agua"),
+    ]
+    "toml" => [
+      in_agua("toml/document", embed "../runtime/toml/document.agua"),
+      in_agua("toml/toml", embed "../runtime/toml/toml.agua"),
+      in_agua("toml/values", embed "../runtime/toml/values.agua"),
+      in_agua("toml/write", embed "../runtime/toml/write.agua"),
+    ]
+    "ui" => [in_agua("ui", embed "../runtime/ui.agua"), in_agua("ui/gpu", embed "../runtime/gpu.agua")]
+    "url" => [in_agua("url/host", embed "../runtime/url/host.agua"), in_agua("url/url", embed "../runtime/url/url.agua")]
+    "worker" => [in_agua("worker", embed "../runtime/worker.agua")]
+    "yaml" => [
+      in_agua("yaml/document", embed "../runtime/yaml/document.agua"),
+      in_agua("yaml/scalars", embed "../runtime/yaml/scalars.agua"),
+      in_agua("yaml/yaml", embed "../runtime/yaml/yaml.agua"),
+    ]
+    _ => trap("`${name}` has no files")
+  }
+}
+
+fn in_agua(file: Str, text: Str) -> Written { Written { path: "(${file})", home: "${file.split("/")[0]}::", text, gota: None } }
+
+test "every module of Agua has its files" {
+  for name in built_in_modules() { for f in built_in(name) { assert f.home == "${name}::" && f.text != "" } }
+}
+
 // Adds the modules that the files from `i` on mention. A folder that no code mentions is not part of the program.
 fn with_modules(
   folder: Str, others: List<Str>, grants: List<Grant>, files: List<Written>, i: Int,
@@ -213,19 +281,13 @@ fn with_modules(
       }
       let known = for f in all with known = hidden { known || f.home == "${name}::" }
       let grant = grant_for(grants, name)
-      if !known && is_built_in("${name}::") {
-        if others.contains(name) || grant != None { fail "`${name}` is a part of Agua, so a module or gota needs another name" }
-        let text = match name {
-          "ui" => ui_module()
-          "net" => net_module()
-          "paths" => embed "../runtime/paths.agua"
-          "seeded" => embed "../runtime/seeded.agua"
-          "math" => (embed "../runtime/math.agua") ++ "\n" ++ (embed "fraction.agua")
-          "decimal" => embed "../runtime/decimal.agua"
-          _ => worker_module()
+      if is_built_in("${name}::") {
+        // Gotas and the modules of Agua mean Agua's own, whatever folders the program has.
+        let asks = files[i].gota == None && !files[i].path.starts_with("(")
+        if asks && others.contains(name) && has_code("${folder}/${name}") {
+          fail "`${name}` is a module of Agua, so the folder ${folder}/${name} needs another name"
         }
-        let part = Written { path: "(${name})", home: "${name}::", text, gota: None }
-        if name == "ui" { all.push(part).push(Written { ..part, path: "(ui/gpu)", text: gpu_part() }) } else { all.push(part) }
+        if known { all } else { all ++ built_in(name) }
       } else if known || grant == None && !others.contains(name) {
         all
       } else if grant != None {
@@ -237,6 +299,11 @@ fn with_modules(
     }
     with_modules(folder, others, grants, all, i + 1)?
   }
+}
+
+fn has_code(folder: Str) -> Bool needs Files {
+  let names = Files.list(folder) catch { _ => [] }
+  for n in names with found = false { found || n.ends_with(".agua") }
 }
 
 // Adds the modules that the text mentions from `i` on. Only code can introduce a dependency, so this reads tokens, but only those

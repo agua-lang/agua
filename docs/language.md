@@ -199,7 +199,7 @@ collect whichever finishes first. The built-in `paths` module joins and cleans U
 `Clock.now_ms()` counts milliseconds since 1970-01-01 at midnight UTC. It can move backwards when the system adjusts
 its clock. To measure elapsed time, subtract two `Clock.monotonic_ms()` readings in the same program. They can be equal.
 The starting point is unspecified, and whether sleep of the machine counts depends on the system. For calendar dates
-and timestamps, see [the time gota](#dates-and-times).
+and timestamps, see [the module `time`](#dates-and-times).
 
 `Process.run` waits for a program and returns its exit status: 127 if it could not start, 128 + n if signal n ended it.
 `Process.start` returns the number of the new program at once. `Process.ended` gives its exit status, or `None` while it runs.
@@ -306,7 +306,24 @@ fn title(page: web::Page) -> Str {
 - A module cannot reuse a built-in name, such as `len` or `Some`.
 - Modules do not nest, and their names start with a lowercase letter.
 - Only modules that the code mentions are read, so a mistake or a test in any other folder goes unnoticed. A program that
-  is one file has no modules.
+  is one file has no modules of its own.
+
+### Modules that come with Agua
+
+These modules are part of the compiler. Any program can use them, even one that is a single file, without a line in
+`gotas.txt`. Your program contains only the functions it uses.
+
+| Modules | For |
+| --- | --- |
+| `json`, `toml`, `yaml`, `csv` | Data in text |
+| `encoding`, `mime`, `url`, `io` | Base64, hex and forms, media types, links, and bytes in chunks |
+| `collections`, `text`, `time`, `semver` | Sorting and sets, Unicode, dates, and versions |
+| `math`, `decimal`, `seeded` | Floats, exact decimals and repeatable random numbers |
+| `cli`, `paths`, `mock` | Settings of a program, file names, and layers for tests |
+| `net`, `route`, `worker`, `ui` | HTTP, routes, Cloudflare Workers and views |
+
+No module or gota of yours can have one of these names. If one does, the compiler asks you to rename it. A new version
+of Agua can bring fixes to these modules, and new ones.
 
 ## Gotas
 
@@ -316,7 +333,7 @@ the same machine. The program lists its gotas in `gotas.txt`, next to its `.agua
 ```
 # name, where it comes from, and the services it may use
 web agua-lang/web 1.2.0 needs Clock, Console
-text ../text
+shop ../shop
 ```
 
 - **A gota uses only the services after `needs`.** If any of its functions needs another one, the program does not compile.
@@ -626,9 +643,7 @@ shared tickets are in use.
 
 ## Reading lines across chunks
 
-The [io gota](../packages/io) reads raw bytes without a service. In a folder next to `packages`, put
-`io ../packages/io` in `gotas.txt` and run `agua lock` with the folder name. Start with `io::lines(limit)`
-and byte offset zero. The nonnegative limit counts bytes in one line, excluding LF or CRLF.
+The module `io` reads raw bytes without a service. Start with `io::lines(limit)` and byte offset zero. The nonnegative limit counts bytes in one line, excluding LF or CRLF.
 
 ```agua
 fn consume(reader: io::Lines, chunk: Bytes, from: Int) -> io::Lines needs Console fails io::Problem {
@@ -651,7 +666,7 @@ or after a final LF. Empty lines are real lines. Neither operation decodes UTF-8
 
 ## Buffering output
 
-The same `io` gota groups small byte chunks before you write them. Start with `empty_bytes()` and carry
+The same module groups small byte chunks before you write them. Start with `empty_bytes()` and carry
 the returned bytes into the next call. Here `Sink` is a service your program supplies:
 
 ```rust
@@ -674,7 +689,7 @@ reporting progress, stop: replaying the batch might duplicate bytes.
 
 ## Reading binary fields at byte offsets
 
-The [io gota](../packages/io) reads a complete field from `Bytes` at a zero-based offset. No call changes
+The module `io` reads a complete field from `Bytes` at a zero-based offset. No call changes
 the offset. For example, a packet with a two-byte big-endian length followed by a payload can use:
 
 ```agua
@@ -696,9 +711,7 @@ means the offset was valid but there were too few bytes. `BadBool(at, byte)` rep
 
 ## Media types from names and bytes
 
-The [mime gota](../packages/mime) returns a bare media type without a charset. In a folder next to
-`packages`, put `mime ../packages/mime` in `gotas.txt` and run `agua lock` with the folder name.
-No lookup reads a file or uses the host's media type database.
+The module `mime` returns a bare media type without a charset. No lookup reads a file or uses the host's media type database.
 
 ```agua
 let by_name = mime::from_path("icons/logo.PNG") // Some("image/png")
@@ -722,9 +735,8 @@ validates an upload. For untrusted downloads, use `Content-Disposition: attachme
 
 ## Routes
 
-The [route gota](../packages/route) finds which route of a table answers a request, in a native server or a Worker. It
-opens no connection and needs no services. In a folder next to `packages`, list `route ../packages/route` and
-`encoding ../packages/encoding` on separate lines in `gotas.txt`, then run `agua lock` with the folder name.
+The module `route` finds which route of a table answers a request, in a native server or a Worker. It opens no connection
+and needs no services.
 
 ```rust
 enum Page { Home, User, AddUser, Asset }
@@ -775,9 +787,7 @@ program if the route has no parameter of that name, so test each route once.
 
 ## HTTP and HTTPS URLs
 
-The [url gota](../packages/url) parses links without opening a connection. In a folder next to `packages`,
-list `url ../packages/url` and `encoding ../packages/encoding` on separate lines in `gotas.txt`, then run
-`agua lock` with the folder name. Neither gota needs services.
+The module `url` parses links without opening a connection. It needs no services.
 
 ```rust
 let base = url::parse("HTTPS://Example.org:443/docs/start")?
@@ -800,9 +810,7 @@ Check the resolved destination against your own policy before connecting, includ
 
 ## URL components, form queries and binary encodings
 
-The [encoding gota](../packages/encoding) needs no services. In a folder next to `packages`, put
-`encoding ../packages/encoding` in `gotas.txt` and run `agua lock` with the folder name. Use a component for a
-single path segment, not a whole URL. A query has no leading `?`.
+The module `encoding` needs no services. Use a component for a single path segment, not a whole URL. A query has no leading `?`.
 
 ```rust
 let segment = encoding::percent("a/b +", encoding::Component) // a%2Fb%20%2B
@@ -859,8 +867,7 @@ words initialize xoshiro256++. Seeds and outputs use all 64 bits, interpreted as
 
 ## Collections and Unicode text
 
-The local `collections` and `text` gotas need no services. Add their paths to `gotas.txt` as in
-[the tests](../tests/collections/gotas.txt) and lock the program. Neither is published yet.
+The modules `collections` and `text` need no services.
 
 ```rust
 fn main() needs Console fails Int {
@@ -886,8 +893,7 @@ on `Str` validate UTF-8 and fail with the zero-based byte offset of the first ma
 
 ## Dates and times
 
-The [time gota](../packages/time) needs no services. For a program in a folder next to `packages`, put
-`time ../packages/time` in `gotas.txt` and lock the program. The gota is not published yet.
+The module `time` needs no services.
 
 ```rust
 fn main() needs Console fails Str {
@@ -923,14 +929,13 @@ fn main() needs Console fails Str {
   in nanoseconds. `format(t, offset_minutes)?` writes `Z` for UTC and uses 0, 3, 6 or 9 fractional digits. Conversion
   fails if the requested local year needs more than four digits. All these failures carry a `Str`.
 
-For named zones and daylight saving changes, add `tzdata ../packages/tzdata` to `gotas.txt` too.
-See [time zones](time.md) for how to handle a skipped or repeated hour.
+For named zones and daylight saving changes, add the gota [tzdata](../packages/tzdata), whose tables change several times
+a year. See [time zones](time.md) for how to handle a skipped or repeated hour.
 
 ## Settings from flags, variables and files
 
-The [cli gota](../packages/cli) reads the settings of a program from its arguments, the environment and a settings file,
-and writes its help. In a folder next to `packages`, list `cli ../packages/cli needs Process` and `toml ../packages/toml` on
-separate lines in `gotas.txt`, then run `agua lock` with the folder name.
+The module `cli` reads the settings of a program from its arguments, the environment and a settings file, and writes its
+help.
 
 ```rust
 enum Key { Port, Verbose, Token, Paths }
@@ -985,8 +990,7 @@ contradict each other, such as two with one name, so call it once in a test.
 
 ## TOML and YAML
 
-The [toml](../packages/toml) and [yaml](../packages/yaml) gotas read TOML 1.1 and YAML 1.2 with the same functions. List
-`toml ../packages/toml` or `yaml ../packages/yaml` in `gotas.txt` and run `agua lock`.
+The modules `toml` and `yaml` read TOML 1.1 and YAML 1.2 with the same functions.
 
 ```rust
 fn port(text: Str) -> Int fails yaml::Problem {
@@ -1007,8 +1011,7 @@ format can nest more than 64 levels, and aliases can stand for at most 4 million
 
 ## Tables in CSV
 
-The [csv gota](../packages/csv) reads and writes CSV, and TSV with `csv::tsv()`. List `csv ../packages/csv` in `gotas.txt` and
-run `agua lock`.
+The module `csv` reads and writes CSV, and TSV with `csv::tsv()`.
 
 ```rust
 fn total(data: Bytes) -> Int fails csv::Problem {
@@ -1031,8 +1034,7 @@ A quote inside a field without quotes, or text after a closing quote, is a `Prob
 
 ## Versions
 
-The [semver gota](../packages/semver) reads versions such as `1.4.0-rc.1` and ranges as Cargo writes them. List
-`semver ../packages/semver` in `gotas.txt` and run `agua lock`.
+The module `semver` reads versions such as `1.4.0-rc.1` and ranges as Cargo writes them.
 
 ```rust
 fn pick(wanted: Str, all: List<Str>) -> Option<semver::Version> fails semver::Problem {
@@ -1057,8 +1059,7 @@ test "reversing twice changes nothing" (xs: List<Int>) {
 
 ### Reusable mocks
 
-Add `mock ../packages/mock` to `gotas.txt` (adjust the path to your checkout). Each `provide` starts with the
-values you give it, even inside another test layer or on a new generated input.
+The module `mock` has layers that record and replay. Each `provide` starts with the values you give it, even inside another test layer or on a new generated input.
 
 ```rust
 test "reading a blank line is different from reaching EOF" {

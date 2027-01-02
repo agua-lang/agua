@@ -1,2 +1,0 @@
-encoding ../../packages/encoding
-url ../../packages/url

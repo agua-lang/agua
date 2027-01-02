@@ -67,6 +67,10 @@ A new feature should reuse an existing idea before adding one. Processes, for ex
   only then use it in the compiler.
 - A folder inside a program is a module. The parser gives its items their full names, `meant` in `check` finds what a name
   stands for, and `named_in` in `units` must look names up in the same way, or the cache serves old code.
+- The standard library is modules inside the compiler, in `runtime/NAME/`, with their tests and the licenses of ported ones in `tests/NAME/`.
+  To add one, list it in `built_in_modules` in `compiler/tree.agua` and its files in `built_in` in `compiler/main.agua`, test both folders in
+  `tests/run.agua`, and describe it in `docs/language.md`. Its name is then taken in every program. What changes more often than the
+  language, such as `tzdata`, stays a gota in `packages/`.
 - To add a runtime function, declare it in `runtime/prelude.agua`, write `rt_NAME` in both `runtime/native.agua` and
   `runtime/runtime.c`, and list it in `is_builtin` in `compiler/check.agua`.
 - Before adding an API to the standard library, read how the standard libraries of other languages solve it: their code,

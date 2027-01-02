@@ -1,3 +1,2 @@
 # Agua's own site. It needs nothing.
 site ../site
-json ../packages/json

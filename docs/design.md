@@ -132,6 +132,16 @@ one order, and a module cannot give a built-in name another meaning.
 **Private is the default.** Whatever other modules can use is a promise to them, and `pub` marks the few lines where a change
 can break someone else's code.
 
+## Why the standard library is in the compiler
+
+An agent guesses `json::parse` before it looks for a package. When the modules come with the compiler, that guess works in a
+program of one file, and there is no version to choose, no lock to update and nobody else's code to trust. They can also use
+each other, as `cli` uses `toml`. A program that mentions none of them builds to the same bytes as before.
+
+This has two costs. Each name, such as `json` or `time`, is taken in every program, so the compiler refuses a folder or a
+gota with that name instead of choosing between the two. And a fix reaches people only with a new compiler. That is why
+`tzdata` is a gota: governments change clocks more often than people update a compiler.
+
 ## Why a gota cannot do more than the program allows
 
 Every effect is in a signature, so the compiler compares the signatures of a gota with the line in `gotas.txt`. Nothing has
