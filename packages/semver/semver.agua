@@ -1,0 +1,227 @@
+// Versions as in Semantic Versioning 2.0.0, and ranges of them as Cargo writes them.
+
+// `pre` and `build` are the texts after `-` and `+`, or empty. `==` compares `build` too, and `compare` does not.
+// Only `parse` checks them, and `format` stops the program if they could not be read back.
+pub struct Version { major: Int, minor: Int, patch: Int, pre: Str, build: Str }
+
+fn valid(v: Version) -> Bool {
+  let limit = 1000000000000000000
+  v.major >= 0 && v.minor >= 0 && v.patch >= 0 && v.major < limit && v.minor < limit && v.patch < limit
+    && (v.pre == "" || tags_end(v.pre, 0, true) == v.pre.size()) && (v.build == "" || tags_end(v.build, 0, false) == v.build.size())
+}
+
+// Each has the byte where the problem starts.
+pub enum Problem {
+  // A byte that cannot be there, or the end of the text.
+  Unexpected(Int),
+  LeadingZero(Int),
+  // A number of more than 18 digits.
+  TooLarge(Int),
+  // More than 32 parts between commas.
+  TooMany(Int),
+}
+
+fn digit(c: Int) -> Bool { c >= 48 && c <= 57 }
+fn in_tag(c: Int) -> Bool { c >= 97 && c <= 122 || c >= 45 && c <= 57 && c != 47 && c != 46 || c >= 65 && c <= 90 }
+
+fn digits_end(s: Str, at: Int) -> Int { if at < s.size() && digit(s.byte(at)) { digits_end(s, at + 1) } else { at } }
+
+// Where the number at a byte ends.
+fn number_end(s: Str, at: Int) -> Int fails Problem {
+  let end = digits_end(s, at)
+  if end == at { fail Unexpected(at) }
+  if end - at > 1 && s.byte(at) == 48 { fail LeadingZero(at) }
+  if end - at > 18 { fail TooLarge(at) }
+  end
+}
+fn number(s: Str, at: Int, end: Int, n: Int) -> Int { if at == end { n } else { number(s, at + 1, end, n * 10 + s.byte(at) - 48) } }
+
+// Where the names between dots from a byte on end, or -1 minus the byte with a problem. `strict` refuses `01`.
+fn tags_end(s: Str, at: Int, strict: Bool) -> Int {
+  let end = tag_end(s, at)
+  if end == at { -1 - at }
+  else if strict && s.byte(at) == 48 && end - at > 1 && digits_end(s, at) == end { -1 - at }
+  else if end < s.size() && s.byte(end) == 46 { tags_end(s, end + 1, strict) }
+  else { end }
+}
+fn tag_end(s: Str, at: Int) -> Int { if at < s.size() && in_tag(s.byte(at)) { tag_end(s, at + 1) } else { at } }
+
+fn checked_tags(s: Str, at: Int, strict: Bool) -> Int fails Problem {
+  let end = tags_end(s, at, strict)
+  if end < 0 {
+    let bad = -1 - end
+    if tag_end(s, bad) == bad { fail Unexpected(bad) }
+    fail LeadingZero(bad)
+  }
+  end
+}
+
+// A whole version, such as `1.4.0-rc.1+build.5`, without a `v` or spaces around it.
+pub fn parse(s: Str) -> Version fails Problem { numbers(s, 0, -1, 0, 0, 0)? }
+
+// Reads `n`, which is -1 before its first digit, after the numbers `a` and `b`. Nearly every version ends here, and `checked`
+// finds out what is wrong with any other.
+fn numbers(s: Str, at: Int, n: Int, a: Int, b: Int, dots: Int) -> Version fails Problem {
+  if at == s.size() {
+    if dots == 2 && n >= 0 { Version { major: a, minor: b, patch: n, pre: "", build: "" } } else { fail Unexpected(at) }
+  } else {
+    let c = s.byte(at)
+    if c >= 48 && c <= 57 {
+      if n > 0 && n < 100000000000000000 { numbers(s, at + 1, n * 10 + c - 48, a, b, dots)? }
+      else if n < 0 { numbers(s, at + 1, c - 48, a, b, dots)? }
+      else if n == 0 { fail LeadingZero(at - 1) } else { fail TooLarge(at - 18) }
+    }
+    else if n < 0 { fail Unexpected(at) }
+    else if dots < 2 { if c == 46 { numbers(s, at + 1, -1, b, n, dots + 1)? } else { fail Unexpected(at) } }
+    else { with_tags(s, at, a, b, n)? }
+  }
+}
+fn with_tags(s: Str, at: Int, major: Int, minor: Int, patch: Int) -> Version fails Problem {
+  let f = if s.byte(at) == 45 { checked_tags(s, at + 1, true)? } else { at }
+  let g = if f < s.size() && s.byte(f) == 43 { checked_tags(s, f + 1, false)? } else { f }
+  if g < s.size() { fail Unexpected(g) }
+  Version { major, minor, patch, pre: if f == at { "" } else { s.slice(at + 1, f) }, build: if g == f { "" } else { s.slice(f + 1, g) } }
+}
+
+pub fn format(v: Version) -> Str requires valid(v) {
+  "${v.major}.${v.minor}.${v.patch}" ++ (if v.pre == "" { "" } else { "-" ++ v.pre }) ++ (if v.build == "" { "" } else { "+" ++ v.build })
+}
+
+// Below 0 if `a` comes before `b`, 0 if neither does, and above 0 otherwise. Build texts make no difference.
+pub fn compare(a: Version, b: Version) -> Int {
+  if a.major != b.major { if a.major < b.major { -1 } else { 1 } }
+  else if a.minor != b.minor { if a.minor < b.minor { -1 } else { 1 } }
+  else if a.patch != b.patch { if a.patch < b.patch { -1 } else { 1 } }
+  else if a.pre == b.pre { 0 } else if a.pre == "" { 1 } else if b.pre == "" { -1 } else { order(a.pre, b.pre, 0, 0) }
+}
+
+// Two different lists of names, which agree up to `i`, in a name that starts at `from`.
+fn order(a: Str, b: Str, from: Int, i: Int) -> Int {
+  if i == a.size() && b.byte(i) == 46 { -1 }
+  else if i == b.size() && a.byte(i) == 46 { 1 }
+  else if i < a.size() && i < b.size() && a.byte(i) == b.byte(i) { order(a, b, if a.byte(i) == 46 { i + 1 } else { from }, i + 1) }
+  else {
+    let x = tag_end(a, i)
+    let y = tag_end(b, i)
+    let plain_a = digits_end(a, from) == x
+    let plain_b = digits_end(b, from) == y
+    // Numbers have no leading zeros, so a longer one is larger.
+    let less = if plain_a && plain_b && x != y { x < y } else if plain_a != plain_b { plain_a }
+      else { i == x || i < y && a.byte(i) < b.byte(i) }
+    if less { -1 } else { 1 }
+  }
+}
+
+// The versions from `from` on that come before `below`. One with a `pre` also needs its three numbers in `previews`, so that
+// `^1.2` does not find `1.3.0-rc.1`, but `^1.3.0-rc.1` does.
+pub struct Range { from: Version, below: Option<Version>, previews: List<Version> }
+
+// The first of all versions with these numbers, since no `pre` comes before `0`.
+fn first(major: Int, minor: Int, patch: Int) -> Version { Version { major, minor, patch, pre: "0", build: "" } }
+fn release(major: Int, minor: Int, patch: Int) -> Version { Version { major, minor, patch, pre: "", build: "" } }
+// Nothing comes between a version and this one.
+fn after(v: Version) -> Version { if v.pre == "" { first(v.major, v.minor, v.patch + 1) } else { Version { ..v, pre: v.pre ++ ".0", build: "" } } }
+
+fn skip(s: Str, at: Int) -> Int { if at < s.size() && s.byte(at) == 32 { skip(s, at + 1) } else { at } }
+fn is_star(s: Str, at: Int) -> Bool { at < s.size() && (s.byte(at) == 42 || s.byte(at) == 120 || s.byte(at) == 88) }
+
+enum Sign { Exact, Above, From, Below, UpTo, Tilde, Caret }
+// What one part says. `low` has 0 for numbers that are missing, and `given` says how many are there. `end` is the next byte.
+struct Part { sign: Sign, low: Version, given: Int, end: Int }
+
+fn part(s: Str, at: Int) -> Part fails Problem {
+  let c = if at < s.size() { s.byte(at) } else { 0 }
+  let two = at + 1 < s.size() && s.byte(at + 1) == 61
+  let bare = c != 61 && c != 62 && c != 60 && c != 126 && c != 94
+  let sign = if c == 61 { Exact } else if c == 62 { if two { From } else { Above } } else if c == 60 { if two { UpTo } else { Below } } else if c == 126 { Tilde } else { Caret }
+  let a = skip(s, if bare { at } else if two && (c == 62 || c == 60) { at + 2 } else { at + 1 })
+  let b = number_end(s, a)?
+  let major = number(s, a, b, 0)
+  if b == s.size() || s.byte(b) != 46 { Part { sign, low: release(major, 0, 0), given: 1, end: skip(s, b) } }
+  else if is_star(s, b + 1) {
+    let end = if b + 2 < s.size() && s.byte(b + 2) == 46 { if is_star(s, b + 3) { b + 4 } else { fail Unexpected(b + 3) } } else { b + 2 }
+    Part { sign: if bare { Exact } else { sign }, low: release(major, 0, 0), given: 1, end: skip(s, end) }
+  } else {
+    let d = number_end(s, b + 1)?
+    let minor = number(s, b + 1, d, 0)
+    if d == s.size() || s.byte(d) != 46 { Part { sign, low: release(major, minor, 0), given: 2, end: skip(s, d) } }
+    else if is_star(s, d + 1) { Part { sign: if bare { Exact } else { sign }, low: release(major, minor, 0), given: 2, end: skip(s, d + 2) } }
+    else {
+      let e = number_end(s, d + 1)?
+      let patch = number(s, d + 1, e, 0)
+      let f = if e < s.size() && s.byte(e) == 45 { checked_tags(s, e + 1, true)? } else { e }
+      let g = if f < s.size() && s.byte(f) == 43 { checked_tags(s, f + 1, false)? } else { f }
+      Part { sign, low: Version { major, minor, patch, pre: if f == e { "" } else { s.slice(e + 1, f) }, build: "" }, given: 3, end: skip(s, g) }
+    }
+  }
+}
+
+// What comes after all versions that start with the given numbers.
+fn after_line(v: Version, given: Int) -> Version { if given == 1 { first(v.major + 1, 0, 0) } else { first(v.major, v.minor + 1, 0) } }
+
+fn bounds(p: Part) -> Range {
+  let v = p.low
+  let whole = p.given == 3
+  let zero = first(0, 0, 0)
+  let previews = if v.pre == "" { [] } else { [release(v.major, v.minor, v.patch)] }
+  match p.sign {
+    Exact => Range { from: v, below: Some(if whole { after(v) } else { after_line(v, p.given) }), previews }
+    Above => Range { from: if whole { after(v) } else { after_line(v, p.given) }, below: None, previews }
+    From => Range { from: v, below: None, previews }
+    Below => Range { from: zero, below: Some(if whole { v } else { Version { ..v, pre: "0" } }), previews }
+    UpTo => Range { from: zero, below: Some(if whole { after(v) } else { after_line(v, p.given) }), previews }
+    Tilde => Range { from: v, below: Some(after_line(v, if p.given == 1 { 1 } else { 2 })), previews }
+    Caret => Range {
+      from: if whole { v } else { Version { ..v, pre: "0" } },
+      below: Some(if v.major > 0 || p.given == 1 { first(v.major + 1, 0, 0) } else if v.minor > 0 || p.given == 2 { first(0, v.minor + 1, 0) } else { first(0, 0, v.patch + 1) }),
+      previews,
+    }
+  }
+}
+
+// Cargo leaves every preview out of the numbers that `=1.2`, `1.2.*`, `~1.2`, `>=1.2` and `<=1.2` name.
+fn leaves_out(p: Part, v: Version) -> Bool {
+  p.given < 3 && v.major == p.low.major && (p.given == 1 || v.minor == p.low.minor) && match p.sign { Above => false, Below => false, Caret => false, _ => true }
+}
+
+// Parts between commas, which all have to hold: `^1.2` (also written `1.2`), `~1.2`, `1.*`, `=`, `>`, `>=`, `<` and `<=`, or `*`.
+pub fn range(s: Str) -> Range fails Problem {
+  let start = skip(s, 0)
+  if is_star(s, start) {
+    let end = skip(s, start + 1)
+    if end < s.size() { fail Unexpected(end) }
+    Range { from: first(0, 0, 0), below: None, previews: [] }
+  } else {
+    let p = part(s, start)?
+    if p.end == s.size() { bounds(p) } else { more(s, p, [p], bounds(p))? }
+  }
+}
+
+fn more(s: Str, last: Part, parts: List<Part>, all: Range) -> Range fails Problem {
+  if last.end == s.size() {
+    Range { ..all, previews: for v in all.previews with out = [] { if (for p in parts with no = false { no || leaves_out(p, v) }) || out.contains(v) { out } else { out.push(v) } } }
+  } else {
+    if s.byte(last.end) != 44 { fail Unexpected(last.end) }
+    if parts.len() == 32 { fail TooMany(last.end) }
+    let p = part(s, skip(s, last.end + 1))?
+    let b = bounds(p)
+    let below = match b.below {
+      None => all.below
+      Some(x) => match all.below { Some(y) => if compare(x, y) < 0 { b.below } else { all.below }, None => b.below }
+    }
+    more(s, p, parts.push(p), Range { from: if compare(b.from, all.from) > 0 { b.from } else { all.from }, below, previews: all.previews ++ b.previews })?
+  }
+}
+
+pub fn allows(r: Range, v: Version) -> Bool {
+  compare(v, r.from) >= 0 && (match r.below { Some(end) => compare(v, end) < 0, None => true })
+    && (v.pre == "" || for p in r.previews with found = false { found || p.major == v.major && p.minor == v.minor && p.patch == v.patch })
+}
+
+// The last version that the range allows, whatever their order. Of two that differ only in `build`, the first.
+pub fn newest(versions: List<Version>, r: Range) -> Option<Version> ensures match result { Some(v) => allows(r, v), None => true } {
+  for v in versions with best = None {
+    let better = match best { Some(b) => compare(v, b) > 0, None => true }
+    if better && allows(r, v) { Some(v) } else { best }
+  }
+}
