@@ -1,0 +1,81 @@
+// What is in a document. `None` says that there is no such value, or one of another type.
+
+fn kind(d: Document) -> Int { bit_and(d.nodes[d.root], 15) }
+fn is_table(kind: Int) -> Bool { kind >= closed() && kind <= dotted() }
+
+// How many values a table or a list has.
+pub fn count(d: Document) -> Option<Int> { if kind(d) >= array() { Some(d.nodes[d.root + 4]) } else { None } }
+
+fn find(d: Document, name: Str) -> Int {
+  if !is_table(kind(d)) { 0 } else {
+    let names = d.nodes[d.root + 2]
+    if names == 0 { look(d.source, d.nodes, d.nodes[d.root + 5], name) } else {
+      let size = d.nodes[names]
+      look_from(d.source, d.nodes, names + 1, size - 1, bit_and(empty_bytes().push_text(name).digest(d.nodes[3]), size - 1), name)
+    }
+  }
+}
+fn named(s: Str, n: List<Int>, i: Int, name: Str) -> Bool {
+  let held = n[i + 1]
+  if held >= 0 { end(held) - start(held) == name.size() && s.has_at(start(held), name) } else { name_text(s, held) == name }
+}
+fn look(s: Str, n: List<Int>, i: Int, name: Str) -> Int { if i == 0 || named(s, n, i, name) { i } else { look(s, n, n[i + 3], name) } }
+fn look_from(s: Str, n: List<Int>, base: Int, mask: Int, i: Int, name: Str) -> Int {
+  let held = n[base + i]
+  if held == 0 || named(s, n, held, name) { held } else { look_from(s, n, base, mask, bit_and(i + 1, mask), name) }
+}
+
+// The value with this one name, in which a dot has no meaning.
+pub fn field(d: Document, name: Str) -> Option<Document> {
+  let i = find(d, name)
+  if i == 0 { None } else { Some(Document { ..d, root: i }) }
+}
+
+pub fn text_field(d: Document, name: Str) -> Option<Str> {
+  let i = find(d, name)
+  if i == 0 || bit_and(d.nodes[i], 15) > escaped() { None } else { Some(text_at(d, i)) }
+}
+pub fn int_field(d: Document, name: Str) -> Option<Int> {
+  let i = find(d, name)
+  if i == 0 || bit_and(d.nodes[i], 15) != whole() { None } else { Some(d.nodes[i + 2]) }
+}
+pub fn bool_field(d: Document, name: Str) -> Option<Bool> {
+  let i = find(d, name)
+  if i == 0 || bit_and(d.nodes[i], 15) != truth() { None } else { Some(d.nodes[i + 2] == 1) }
+}
+
+fn text_at(d: Document, i: Int) -> Str {
+  let span = d.nodes[i + 2]
+  if bit_and(d.nodes[i], 15) == plain() { d.source.slice(start(span), end(span)) } else { unescape(d.source, start(span), end(span)) }
+}
+
+pub fn items(d: Document) -> Option<List<Document>> {
+  let k = kind(d)
+  if k == array() || k == tables() { Some(listed(d, d.nodes[d.root + 5], [])) } else { None }
+}
+fn listed(d: Document, i: Int, out: List<Document>) -> List<Document> {
+  if i == 0 { out } else { let next = d.nodes[i + 3]; listed(d, next, out.push(Document { ..d, root: i })) }
+}
+
+// Everything in this value.
+pub fn value(d: Document) -> Toml { decoded(d, d.root) }
+
+fn decoded(d: Document, i: Int) -> Toml {
+  let k = bit_and(d.nodes[i], 15)
+  if k <= escaped() { Text(text_at(d, i)) }
+  else if k == whole() { Whole(d.nodes[i + 2]) }
+  else if k == truth() { Truth(d.nodes[i + 2] == 1) }
+  else if k == date() { Date(d.source.slice(start(d.nodes[i + 2]), end(d.nodes[i + 2]))) }
+  else if k == real() { Real(real_text(d.source.slice(start(d.nodes[i + 2]), end(d.nodes[i + 2])))) }
+  else if is_table(k) { Fields(all_fields(d, d.nodes[i + 5], map())) }
+  else { Items(all_items(d, d.nodes[i + 5], [])) }
+}
+fn all_items(d: Document, i: Int, out: List<Toml>) -> List<Toml> { if i == 0 { out } else { all_items(d, d.nodes[i + 3], out.push(decoded(d, i))) } }
+fn all_fields(d: Document, i: Int, out: Map<Str, Toml>) -> Map<Str, Toml> {
+  if i == 0 { out } else { all_fields(d, d.nodes[i + 3], out.put(name_text(d.source, d.nodes[i + 1]), decoded(d, i))) }
+}
+fn real_text(s: Str) -> Str {
+  let t = (if s.find_text("_", 0) == None { s } else { s.split("_").join("") })
+  let u = if t.starts_with("+") { t.slice(1, t.size()) } else { t }
+  if u == "-nan" { "nan" } else { u }
+}

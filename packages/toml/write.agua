@@ -1,0 +1,72 @@
+// Writes a table as a document that `parse` reads back as the same value. In each table, plain values come before the tables
+// in it, since TOML has no other way to say that they belong to the outer one. Fails with the reason if TOML cannot hold it.
+pub fn write(v: Toml) -> Str fails Str {
+  match v { Fields(m) => { let b = write_table(m, "", empty_bytes(), 0)?; b.copy_text(0, b.byte_count()) }, _ => fail "a document has to be `Fields`" }
+}
+
+fn all_tables(xs: List<Toml>) -> Bool { xs != [] && for x in xs with all = true { all && match x { Fields(_) => true, _ => false } } }
+
+fn write_table(m: Map<Str, Toml>, path: Str, out: Bytes, depth: Int) -> Bytes fails Str {
+  if depth > deepest() { fail "nested more than ${deepest()} deep" }
+  let plain = for k in m.keys() with out = out {
+    match m.lookup(k).or(Whole(0)) {
+      Fields(_) => out
+      Items(xs) => if all_tables(xs) { out } else { write_value(Items(xs), out.push_text(write_name(k)?).push_text(" = "), depth + 1)?.push_text("\n") }
+      v => write_value(v, out.push_text(write_name(k)?).push_text(" = "), depth + 1)?.push_text("\n")
+    }
+  }
+  for k in m.keys() with out = plain {
+    let inner = if path == "" { "" } else { path ++ "." }
+    match m.lookup(k).or(Whole(0)) {
+      Fields(t) => { let name = inner ++ write_name(k)?; write_table(t, name, line_before(out).push_text("[${name}]\n"), depth + 1)? }
+      Items(xs) => if !all_tables(xs) { out } else {
+        let name = inner ++ write_name(k)?
+        for x in xs with out = out { match x { Fields(t) => write_table(t, name, line_before(out).push_text("[[${name}]]\n"), depth + 2)?, _ => out } }
+      }
+      _ => out
+    }
+  }
+}
+fn line_before(out: Bytes) -> Bytes { if out.byte_count() == 0 { out } else { out.push_text("\n") } }
+
+fn write_name(s: Str) -> Str fails Str { if s != "" && bare(s, 0) == s.size() { s } else { let b = write_text(s, empty_bytes())?; b.copy_text(0, b.byte_count()) } }
+
+fn write_value(v: Toml, out: Bytes, depth: Int) -> Bytes fails Str {
+  if depth > deepest() { fail "nested more than ${deepest()} deep" }
+  match v {
+    Text(s) => write_text(s, out)?
+    Whole(n) => out.push_text("${n}")
+    Truth(b) => out.push_text("${b}")
+    Real(s) => out.push_text(checked(s, v)?)
+    Date(s) => out.push_text(checked(s, v)?)
+    Items(xs) => {
+      let all = for i in 0..xs.len() with out = out.push_text("[") { write_value(xs[i], if i == 0 { out } else { out.push_text(", ") }, depth + 1)? }
+      all.push_text("]")
+    }
+    Fields(m) => {
+      let names = m.keys()
+      let all = for i in 0..names.len() with out = out.push_text("{") {
+        write_value(m.lookup(names[i]).or(Whole(0)), out.push_text(if i == 0 { " " } else { ", " }).push_text(write_name(names[i])?).push_text(" = "), depth + 1)?
+      }
+      all.push_text(if names == [] { "}" } else { " }" })
+    }
+  }
+}
+
+// The text of a number or a date, if it is one.
+fn checked(s: Str, v: Toml) -> Str fails Str {
+  let d = parse("a = " ++ s) catch { e => fail "`${s}` is no TOML value: ${e.why}" }
+  if d.source.size() > 4 && value(d) == Fields(map().put("a", v)) { s } else { fail "`${s}` is another value in TOML" }
+}
+
+fn write_text(s: Str, out: Bytes) -> Bytes fails Str { write_from(s, 0, out.push_text("\""))?.push_text("\"") }
+fn write_from(s: Str, from: Int, out: Bytes) -> Bytes fails Str {
+  let at = run(s, "\"\\", from) catch { e => fail "byte ${e.at} of a text: ${e.why}" }
+  let all = if at > from { out.push_text(s.slice(from, at)) } else { out }
+  if at == s.size() { all } else {
+    let c = s.byte(at)
+    let digits = "0123456789abcdef"
+    write_from(s, at + 1, if c == 34 { all.push_text("\\\"") } else if c == 92 { all.push_text("\\\\") } else if c == 10 { all.push_text("\\n") } else if c == 13 { all.push_text("\\r") }
+      else { all.push_text("\\u00").push_bytes(digits.byte(c / 16), 1).push_bytes(digits.byte(c % 16), 1) })?
+  }
+}

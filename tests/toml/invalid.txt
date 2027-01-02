@@ -1,0 +1,1797 @@
+double-comma-01 = [1,,2]
+
+=====
+double-comma-02 = [1,2,,]
+
+=====
+[[tab.arr]]
+[tab]
+arr.val1=1
+
+=====
+a = [{ b = 1 }]
+
+# Cannot extend tables within static arrays
+# https://github.com/toml-lang/toml/issues/908
+[a.c]
+foo = 1
+
+=====
+arrr = [true false]
+
+=====
+wrong = [ 1 2 3 ]
+
+=====
+no-close-01 = [ 1, 2, 3
+
+=====
+no-close-02 = [1,
+
+=====
+no-close-03 = [42 #]
+
+=====
+no-close-04 = [{ key = 42
+
+=====
+no-close-05 = [{ key = 42}
+
+=====
+no-close-06 = [{ key = 42 #}]
+
+=====
+no-close-07 = [{ key = 42} #]
+
+=====
+no-close-08 = [
+
+=====
+no-close-table-01 = [{ key = 42
+
+=====
+no-close-table-02 = [{ key = 42 #
+
+=====
+no-close-table-03 = [1,{a=1]
+
+=====
+no-close-table-04 = [1,{2]
+
+=====
+no-comma-01 = [true false]
+
+=====
+no-comma-02 = [ 1 2 3 ]
+
+=====
+no-comma-03 = [ 1 #,]
+
+=====
+only-comma-01 = [,]
+
+=====
+only-comma-02 = [,,]
+
+=====
+# INVALID TOML DOC
+fruit = []
+
+[[fruit]] # Not allowed
+
+=====
+# INVALID TOML DOC
+[[fruit]]
+  name = "apple"
+
+  [[fruit.variety]]
+    name = "red delicious"
+
+  # This table conflicts with the previous table
+  [fruit.variety]
+    name = "granny smith"
+
+=====
+array = [
+  "Is there life after an array separator?", No
+  "Entry"
+]
+
+=====
+array = [
+  "Is there life before an array separator?" No,
+  "Entry"
+]
+
+=====
+array = [
+  "Entry 1",
+  I don't belong,
+  "Entry 2",
+]
+
+=====
+almost-false            = fals
+
+=====
+almost-false-with-extra = falsify
+
+=====
+almost-true             = tru
+
+=====
+almost-true-with-extra  = truthy
+
+=====
+capitalized-false        = False
+
+=====
+capitalized-true         = True
+
+=====
+just-f                  = f
+
+=====
+just-t                  = t
+
+=====
+mixed-case              = valid   = False
+
+=====
+mixed-case-false        = falsE
+
+=====
+mixed-case-true         = trUe
+
+=====
+starting-same-false     = falsey
+
+=====
+starting-same-true      = truer
+
+=====
+wrong-case-false        = FALSE
+
+=====
+wrong-case-true         = TRUE
+
+=====
+# The following line contains a single carriage return control character
+
+=====
+bare-formfeed     = 
+
+=====
+bare-vertical-tab = 
+
+=====
+comment-cr   = "Carriage return in comment" # a=1
+
+=====
+comment-del  = "0x7f"   # 
+
+=====
+comment-ff   = "0x7f"   # 
+
+=====
+comment-lf   = "ctrl-P" # 
+
+=====
+comment-us   = "ctrl-_" # 
+
+=====
+linetab-number-01 = 1
+
+=====
+linetab-number-02 = 1.5
+
+=====
+linetab-number-03 = 0xff
+
+=====
+linetab-number-04 = +inf
+
+=====
+multi-cr   = """null"""
+
+=====
+multi-del  = """null"""
+
+=====
+multi-lf   = """null"""
+
+=====
+multi-us   = """null"""
+
+=====
+
+=====
+
+=====
+rawmulti-cr   = '''null'''
+
+=====
+rawmulti-del  = '''null'''
+
+=====
+rawmulti-lf   = '''null'''
+
+=====
+rawmulti-us   = '''null'''
+
+=====
+rawstring-cr   = 'null'
+
+=====
+rawstring-del  = 'null'
+
+=====
+rawstring-lf   = 'null'
+
+=====
+rawstring-us   = 'null'
+
+=====
+string-bs   = "backspace"
+
+=====
+string-cr   = "null"
+
+=====
+string-del  = "null"
+
+=====
+string-lf   = "null"
+
+=====
+string-us   = "null"
+
+=====
+foo = 1997-09-00T09:09:09.09Z
+
+=====
+"not a leap year" = 2100-02-29T15:15:15Z
+
+=====
+"only 28 or 29 days in february" = 1988-02-30T15:15:15Z
+
+=====
+# time-hour       = 2DIGIT  ; 00-23
+d = 2006-01-01T24:00:00-00:00
+
+=====
+# No leading zero on year allowed.
+d = 02026-05-07
+
+=====
+# No leading zero on year allowed.
+d = 02026-05-07T14:15:16Z
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-32T00:00:00-00:00
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-00T00:00:00-00:00
+
+=====
+# time-minute     = 2DIGIT  ; 00-59
+d = 2006-01-01T00:60:00-00:00
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2006-13-01T00:00:00-00:00
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2007-00-01T00:00:00-00:00
+
+=====
+foo = 1997-09-0909:09:09
+
+=====
+# Month "7" instead of "07"; the leading zero is required.
+no-leads = 1987-7-05T17:45:00Z
+
+=====
+# Month "7" instead of "07"; the leading zero is required.
+no-leads = 1987-7-05T17:45:00Z
+
+=====
+# Day "5" instead of "05"; the leading zero is required.
+with-milli = 1987-07-5T17:45:00.12Z
+
+=====
+# No seconds nor minutes in time.
+no-mins = 1987-07-05T17Z
+
+=====
+# No "t" or "T" between the date and time.
+no-t = 1987-07-0517:45:00Z
+
+=====
+foo = 199709-09
+
+=====
+foo = 1997-09-09T09:09:09.09+09:9
+
+=====
+foo = 1997-09-09T09:09:09.09+
+
+=====
+foo = 1997-09-09T09:09:09.09+0909
+
+=====
+foo = 1997-09-09T09:09:09.09+09
+
+=====
+# Hour must be 00-24
+d = 1985-06-18 17:04:07+25:00
+
+=====
+d = 1985-06-18 17:04:07+12:60
+
+=====
+foo = 1997-09-09T09:09:09.09+09:9
+
+=====
+foo = 1997-09-09T09:09:09.09+
+
+=====
+foo = 1997-09-09T09:09:09.09+0909
+
+=====
+foo = 1997-09-09T09:09:09.09+09
+
+=====
+foo = T
+
+=====
+foo = TZ
+
+=====
+foo = T.
+
+=====
+# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second
+#                           ; rules
+d = 2006-01-01T00:00:61-00:00
+
+=====
+foo = 1997-09-09T09:09:09.
+
+=====
+foo = 2016-09-09T09:09:09.Z
+
+=====
+# Leading 0 is always required.
+d = 2023-10-01T1:32:00Z
+
+=====
+sign=2020-01-01x
+
+=====
+# Maximum RFC3399 year is 9999.
+d = 10000-01-01
+
+=====
+# Maximum RFC3399 year is 9999.
+d = 10000-01-01 00:00:00z
+
+=====
+# Contains UTF-8 BOM between = and 1
+a=﻿1
+
+=====
+﻿﻿# Contains two UTF-8 BOMS at the start
+a=1
+
+=====
+﻿﻿a=1
+# Contains two UTF-8 BOMS at the start
+
+=====
+# First on next line is U+3000 IDEOGRAPHIC SPACE
+　foo = "bar"
+
+=====
+arabic-zero-01 = 1.٠
+
+=====
+arabic-zero-02 = ٠
+
+=====
+arabic-zero-03 = 1e٠
+
+=====
+arabic-zero-04 = +٠
+
+=====
+double-dot-01 = 0..1
+
+=====
+double-dot-02 = 0.1.2
+
+=====
+exp-dot-01 = 1e2.3
+
+=====
+exp-dot-02 = 1.e2
+
+=====
+exp-dot-03 = 3.e+20
+
+=====
+exp-double-e-01 = 1ee2
+
+=====
+exp-double-e-02 = 1e2e3
+
+=====
+exp-double-sign-01 = 1e++23
+
+=====
+exp-double-sign-02 = 1e--23
+
+=====
+exp-double-us = 1e__23
+
+=====
+exp-leading-us = 1e_23
+
+=====
+exp-trailing-us = 1e23_
+
+=====
+exp-trailing-us-01 = 1_e2
+
+=====
+exp-trailing-us-02 = 1.2_e2
+
+=====
+v = Inf
+
+=====
+inf-incomplete-01 = in
+
+=====
+inf-incomplete-02 = +in
+
+=====
+inf-incomplete-03 = -in
+
+=====
+inf_underscore = in_f
+
+=====
+leading-dot = .12345
+
+=====
+leading-dot-neg = -.12345
+
+=====
+leading-dot-plus = +.12345
+
+=====
+leading-us = _1.2
+
+=====
+leading-zero = 03.14
+
+=====
+leading-zero-neg = -03.14
+
+=====
+leading-zero-plus = +03.14
+
+=====
+v = NaN
+
+=====
+nan-incomplete-01 = na
+
+=====
+nan-incomplete-02 = +na
+
+=====
+nan-incomplete-03 = -na
+
+=====
+nan_underscore = na_n
+
+=====
+trailing-dot = 1.
+
+=====
+trailing-point = 1.
+
+=====
+a = 1.
+b = 2
+
+=====
+trailing-dot-min = -1.
+
+=====
+trailing-dot-plus = +1.
+
+=====
+trailing-exp = 0.0E
+
+=====
+trailing-exp-dot =  0.e
+
+=====
+trailing-exp-minus = 0.0e-
+
+=====
+trailing-exp-plus = 0.0e+
+
+=====
+trailing-us = 1.2_
+
+=====
+trailing-us-exp-1 = 1_e2
+
+=====
+trailing-us-exp-2 = 1.2_e2
+
+=====
+us-after-dot = 1._2
+
+=====
+us-before-dot = 1_.2
+
+=====
+tbl = { a = 1, [b] }
+
+=====
+t = {x=3,,y=4}
+
+=====
+# Duplicate keys within an inline table are invalid
+a={b=1, b=2}
+
+=====
+table1 = { table2.dupe = 1, table2.dupe = 2 }
+
+=====
+tbl = { fruit = { apple.color = "red" }, fruit.apple.texture = { smooth = true } }
+
+
+=====
+tbl = { a.b = "a_b", a.b.c = "a_b_c" }
+
+=====
+t = {,}
+
+=====
+t = {,
+}
+
+=====
+t = {
+,
+}
+
+=====
+a={
+
+=====
+a={b=1
+
+=====
+t = {x = 3 y = 4}
+
+=====
+arrr = { comma-missing = true valid-toml = false }
+
+=====
+a.b=0
+# Since table "a" is already defined, it can't be replaced by an inline table.
+a={}
+
+=====
+a={}
+# Inline tables are immutable and can't be extended
+[a.b]
+
+=====
+a = { b = 1 }
+a.b = 2
+
+=====
+inline-t = { nest = {} }
+
+[[inline-t.nest]]
+
+=====
+inline-t = { nest = {} }
+
+[inline-t.nest]
+
+=====
+a = { b = 1, b.c = 2 }
+
+=====
+tab = { inner.table = [{}], inner.table.val = "bad" }
+=====
+tab = { inner = { dog = "best" }, inner.cat = "worst" }
+=====
+[tab.nested]
+inline-t = { nest = {} }
+
+[tab]
+nested.inline-t.nest = 2
+
+=====
+# Set implicit "b", overwrite "b" (illegal!) and then set another implicit.
+#
+# Caused panic: https://github.com/BurntSushi/toml/issues/403
+a = {b.a = 1, b = 2, b.c = 3}
+
+=====
+arabic-zero-01 = 1٠
+
+=====
+arabic-zero-02 = 1_0٠
+
+=====
+arabic-zero-03 = ٠.1
+
+=====
+arabic-zero-04 = ٠e0
+
+=====
+capital-bin = 0B0
+
+=====
+capital-hex = 0X1
+
+=====
+capital-oct = 0O0
+
+=====
+double-sign-nex = --99
+
+=====
+double-sign-plus = ++99
+
+=====
+double-us = 1__23
+
+=====
+incomplete-bin = 0b
+
+=====
+incomplete-hex = 0x
+
+=====
+incomplete-oct = 0o
+
+=====
+invalid-bin = 0b0012
+
+=====
+invalid-hex-01 = 0xaafz
+
+=====
+invalid-hex-02 = 0xgabba00f1
+
+=====
+a = 0x-1
+
+=====
+invalid-oct = 0o778
+
+=====
+leading-us = _123
+
+=====
+leading-us-bin = _0b1
+
+=====
+leading-us-hex = _0x1
+
+=====
+leading-us-oct = _0o1
+
+=====
+leading-zero-01 = 01
+
+=====
+leading-zero-02 = 00
+
+=====
+leading-zero-03 = 0_0
+
+=====
+leading-zero-sign-01 = -01
+
+=====
+leading-zero-sign-02 = +01
+
+=====
+leading-zero-sign-03 = +0_1
+
+=====
+negative-bin = -0b11010110
+
+=====
+negative-hex = -0xff
+
+=====
+negative-oct = -0o755
+
+=====
+positive-bin = +0b11010110
+
+=====
+positive-hex = +0xff
+
+=====
+positive-oct = +0o755
+
+=====
+answer = 42 the ultimate answer?
+
+=====
+trailing-us = 123_
+
+=====
+trailing-us-bin = 0b1_
+
+=====
+trailing-us-hex = 0x1_
+
+=====
+trailing-us-oct = 0o1_
+
+=====
+us-after-bin = 0b_1
+
+=====
+us-after-hex = 0x_1
+
+=====
+us-after-oct = 0o_1
+
+=====
+[[agencies]] owner = "S Cjelli"
+
+=====
+[error] this = "should not be here"
+
+=====
+first = "Tom" last = "Preston-Werner" # INVALID
+
+=====
+! = 123
+
+=====
+bare!key = 123
+
+=====
+. = 1
+
+=====
+.. = 1
+
+=====
+a = false
+a.b = true
+
+=====
+# Defined a.b as int
+a.b = 1
+# Tries to access it as table: error
+a.b.c = 2
+
+=====
+name = "Tom"
+name = "Pradyun"
+
+=====
+dupe = false
+dupe = true
+
+=====
+spelling   = "favorite"
+"spelling" = "favourite"
+
+=====
+spelling   = "favorite"
+'spelling' = "favourite"
+
+=====
+a        = 1
+"\u0061" = 1
+
+=====
+"a'b"      = 1
+"a\u0027b" = 2
+
+=====
+"" = 1
+"" = 2
+
+=====
+arr = [1]
+arr = [2]
+
+=====
+tbl = {k=1}
+tbl = {kk=2}
+
+=====
+ = 1
+
+=====
+"backslash is the last char\
+
+=====
+\u00c0 = "latin capital letter A with grave"
+
+=====
+a# = 1
+
+=====
+"""key""" = 1
+
+=====
+'''key''' = 1
+
+=====
+"""key""" = """v"""
+
+=====
+'''key''' = '''v'''
+
+=====
+barekey
+   = 1
+
+=====
+"quoted
+key" = 1
+
+=====
+'quoted
+key' = 1
+
+=====
+"""long
+key""" = 1
+
+=====
+'''long
+key''' = 1
+
+=====
+key =
+1
+
+=====
+a = 1 b = 2
+
+=====
+0=0r=false
+
+=====
+0=""o=""m=""r=""00="0"q="""0"""e="""0"""
+
+=====
+[[0000l0]]
+0="0"[[0000l0]]
+0="0"[[0000l0]]
+0="0"l="0"
+
+=====
+0=[0]00=[0,0,0]t=["0","0","0"]s=[1000-00-00T00:00:00Z,2000-00-00T00:00:00Z]
+
+=====
+0=0r0=0r=false
+
+=====
+0=0r0=0r=falsefal=false
+
+=====
+1.1
+
+=====
+1
+
+=====
+""
+
+=====
+[abc = 1
+
+=====
+partial"quoted" = 5
+
+=====
+"key = x
+
+=====
+"key
+
+=====
+[
+
+=====
+a b = 1
+
+=====
+# Tab literal between a and b below.
+"a" "b" = 1
+
+=====
+μ = "greek small letter mu"
+
+=====
+[a]
+[xyz = 5
+[b]
+
+=====
+.key = 1
+
+=====
+# Tab literal between a and b below.
+a	b = 1
+
+=====
+# Tab literal between a and b below.
+"a"	"b" = 1
+
+=====
+key= = 1
+
+=====
+a==1
+
+=====
+a=b=1
+
+=====
+key
+
+=====
+key = 
+
+=====
+"key"
+
+=====
+"key" = 
+
+=====
+fs.fw
+
+=====
+fs.fw =
+
+=====
+fs.
+
+=====
+foo = 1997-09-9
+
+=====
+"not a leap year" = 2100-02-29
+
+=====
+"only 28 or 29 days in february" = 1988-02-30
+
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-32
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-00
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2006-13-01
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2007-00-01
+
+=====
+# Month "7" instead of "07"; the leading zero is required.
+no-leads = 1987-7-05
+
+=====
+# Day "5" instead of "05"; the leading zero is required.
+with-milli = 1987-07-5
+
+=====
+# Date cannot end with trailing T
+d = 2006-01-30T
+
+=====
+# local-date can't have timezone
+foo = 1987-07-05+02:00
+
+=====
+# local-date can't have timezone
+foo = 1987-07-05Z
+
+=====
+# Maximum RFC3399 year is 9999.
+d = 10000-01-01
+
+=====
+foo = 199-09-09
+
+=====
+"not a leap year" = 2100-02-29T15:15:15
+
+=====
+"only 28 or 29 days in february" = 1988-02-30T15:15:15
+
+
+=====
+# time-hour       = 2DIGIT  ; 00-23
+d = 2006-01-01T24:00:00
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-32T00:00:00
+
+=====
+# date-mday       = 2DIGIT  ; 01-28, 01-29, 01-30, 01-31 based on
+#                           ; month/year
+d = 2006-01-00T00:00:00
+
+=====
+# time-minute     = 2DIGIT  ; 00-59
+d = 2006-01-01T00:60:00
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2006-13-01T00:00:00
+
+=====
+# date-month      = 2DIGIT  ; 01-12
+d = 2007-00-01T00:00:00
+
+=====
+# Month "7" instead of "07"; the leading zero is required.
+no-leads = 1987-7-05T17:45:00
+
+=====
+# Day "5" instead of "05"; the leading zero is required.
+with-milli = 1987-07-5T17:45:00.12
+
+=====
+# No seconds nor minutes in time.
+no-mins = 1987-07-05T17
+
+=====
+# No "t" or "T" between the date and time.
+no-t = 1987-07-0517:45:00
+
+=====
+# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second
+#                           ; rules
+d = 2006-01-01T00:00:61
+
+=====
+# Leading 0 is always required.
+d = 2023-10-01T1:32:00Z
+
+=====
+# Maximum RFC3399 year is 9999.
+d = 10000-01-01 00:00:00
+
+=====
+# time-hour       = 2DIGIT  ; 00-23
+d = 24:00:00
+
+=====
+# time-minute     = 2DIGIT  ; 00-59
+d = 00:60:00
+
+=====
+# time-second     = 2DIGIT  ; 00-58, 00-59, 00-60 based on leap second
+#                           ; rules
+d = 00:00:61
+
+=====
+# Leading 0 is always required.
+d = 1:32:00
+
+=====
+# Leading 0 is always required.
+d = 01:32:0
+
+=====
+t = 12:13:14.
+
+=====
+t = 12:13:14..
+
+=====
+# local-time can't have timezone
+foo = 17:45:00+02:00
+
+=====
+# local-time can't have timezone
+foo = 17:45:00Z
+
+=====
+str4 = """Here are two quotation marks: "". Simple enough."""
+str5 = """Here are three quotation marks: """."""  # INVALID
+str5 = """Here are three quotation marks: ""\"."""
+str6 = """Here are fifteen quotation marks: ""\"""\"""\"""\"""\"."""
+
+# "This," she said, "is just a pointless statement."
+str7 = """"This," she said, "is just a pointless statement.""""
+
+=====
+quot15 = '''Here are fifteen quotation marks: """""""""""""""'''
+
+apos15 = '''Here are fifteen apostrophes: ''''''''''''''''''  # INVALID
+apos15 = "Here are fifteen apostrophes: '''''''''''''''"
+
+# 'That,' she said, 'is still pointless.'
+str = ''''That,' she said, 'is still pointless.''''
+
+=====
+key = # INVALID
+
+=====
+[fruit]
+apple.color = "red"
+apple.taste.sweet = true
+
+[fruit.apple]  # INVALID
+# [fruit.apple.taste]  # INVALID
+
+[fruit.apple.texture]  # you can add sub-tables
+smooth = true
+
+=====
+[fruit]
+apple.color = "red"
+apple.taste.sweet = true
+
+# [fruit.apple]  # INVALID
+[fruit.apple.taste]  # INVALID
+
+[fruit.apple.texture]  # you can add sub-tables
+smooth = true
+
+=====
+[product]
+type = { name = "Nail" }
+type.edible = false  # INVALID
+
+=====
+= "no key name"           # INVALID
+"""key""" = "not allowed" # INVALID
+"" = "blank"              # VALID but discouraged
+'' = 'blank'              # VALID but discouraged
+
+=====
+[product]
+type.name = "Nail"
+type = { edible = false }  # INVALID
+
+=====
+naughty = "\xAg"
+
+=====
+no_concat = "first" "second"
+
+=====
+invalid-escape = "This string has a bad \a escape character."
+
+=====
+invalid-escape = "This string has a bad \  escape character."
+
+
+=====
+backslash = "\"
+
+=====
+a = "a \\\ b"
+
+=====
+a = "a \\\\\ b"
+
+=====
+bad-hex-esc-01 = "\x0g"
+
+=====
+bad-hex-esc-02 = "\xG0"
+
+=====
+bad-hex-esc-03 = "\x"
+
+=====
+bad-hex-esc-04 = "\x 50"
+
+=====
+bad-hex-esc-5 = "\x 50"
+
+=====
+multi = "first line
+second line"
+
+=====
+invalid-escape = "This string has a bad \/ escape character."
+
+=====
+bad-uni-esc-01 = "val\ue"
+
+=====
+bad-uni-esc-02 = "val\Ux"
+
+=====
+bad-uni-esc-03 = "val\U0000000"
+
+=====
+bad-uni-esc-04 = "val\U0000"
+
+=====
+bad-uni-esc-05 = "val\Ugggggggg"
+
+=====
+bad-uni-esc-06 = "This string contains a non scalar unicode codepoint \uD801"
+
+=====
+bad-uni-esc-07 = "\uabag"
+
+=====
+bad-uni-esc-ml-01 = """val\ue"""
+
+=====
+bad-uni-esc-ml-02 = """val\Ux"""
+
+=====
+bad-uni-esc-ml-03 = """val\U0000000"""
+
+=====
+bad-uni-esc-ml-04 = """val\U0000"""
+
+=====
+bad-uni-esc-ml-05 = """val\Ugggggggg"""
+
+=====
+bad-uni-esc-ml-06 = """This string contains a non scalar unicode codepoint \uD801"""
+
+=====
+bad-uni-esc-ml-07 = """\uabag"""
+
+=====
+a = """\UFFFFFFFF"""
+
+=====
+a = """\U00D80000"""
+
+=====
+str5 = """Here are three quotation marks: """."""
+
+=====
+a = """\@"""
+
+=====
+a = "\UFFFFFFFF"
+
+=====
+a = "\U00D80000"
+
+=====
+a = "\@"
+
+=====
+a = '''6 apostrophes: ''''''
+
+
+=====
+a = '''15 apostrophes: ''''''''''''''''''
+
+=====
+name = value
+
+=====
+name = [value]
+
+=====
+name = { key = value }
+
+=====
+k = """t\a"""
+
+
+=====
+# \<Space> is not a valid escape.
+k = """t\ t"""
+
+=====
+# \<Space> is not a valid escape.
+k = """t\ """
+
+
+=====
+backslash = """\"""
+
+=====
+a = """
+  foo \ \n
+  bar"""
+
+=====
+bee = """
+hee \
+
+gee \   """
+
+=====
+invalid = '''
+    this will fail
+
+=====
+x='''
+
+=====
+not-closed= '''
+diibaa
+blibae ete
+eteta
+
+=====
+bee = '''
+hee
+gee ''
+
+=====
+invalid = """
+    this will fail
+
+=====
+x="""
+
+=====
+not-closed= """
+diibaa
+blibae ete
+eteta
+
+=====
+bee = """
+hee
+gee ""
+
+=====
+bee = """
+hee
+gee\	 
+
+=====
+a = """6 quotes: """"""
+
+=====
+no-ending-quote = "One time, at band camp
+
+=====
+"a-string".must-be = "closed
+
+=====
+no-ending-quote = 'One time, at band camp
+
+=====
+'a-string'.must-be = 'closed
+
+=====
+# No newline at end
+no-ending-quote = "One time, at band camp
+=====
+# No newline at end
+"a-string".must-be = "closed
+=====
+# No newline at end
+no-ending-quote = 'One time, at band camp
+=====
+# No newline at end
+'a-string'.must-be = 'closed
+=====
+# Newlines are not allowed in "-strings.
+a = "
+"
+
+=====
+# Newlines are not allowed in '-strings.
+a = '
+'
+
+=====
+s = a"
+
+=====
+a = [a"]
+
+=====
+s = a'
+
+=====
+a = [a']
+
+=====
+a = a"""
+
+=====
+a = [a"""]
+
+=====
+a = a'''
+
+=====
+a = [a''']
+
+=====
+string = "Is there life after strings?" No.
+
+=====
+bad-ending-quote = "double and single'
+
+=====
+# First a.b.c defines a table: a.b.c = {z=9}
+#
+# Then we define a.b.c.t = "str" to add a str to the above table, making it:
+#
+#   a.b.c = {z=9, t="..."}
+#
+# While this makes sense, logically, it was decided this is not valid TOML as
+# it's too confusing/convoluted.
+# 
+# See: https://github.com/toml-lang/toml/issues/846
+#      https://github.com/toml-lang/toml/pull/859
+
+[a.b.c]
+  z = 9
+
+[a]
+  b.c.t = "Using dotted keys to add to [a.b.c] after explicitly defining it above is not allowed"
+
+=====
+# This is the same issue as in injection-1.toml, except that nests one level
+# deeper. See that file for a more complete description.
+
+[a.b.c.d]
+  z = 9
+
+[a]
+  b.c.d.k.t = "Using dotted keys to add to [a.b.c.d] after explicitly defining it above is not allowed"
+
+=====
+[[a.b]]
+
+[a]
+b.y = 2
+
+=====
+[dependencies.foo]
+version = "0.16"
+
+[dependencies]
+libc = "0.2"
+
+[dependencies]
+rand = "0.3.14"
+
+=====
+a.b.c = 1
+a.b = 2
+
+=====
+a = 1
+a.b = 2
+
+=====
+a = {k1 = 1, k1.name = "joe"}
+
+=====
+[a.b.c]
+z = 9
+
+[[totally_unrelated]]
+x = 123
+
+[a]
+b.c.t = "this should NOT be allowed"
+
+=====
+[[]]
+name = "Born to Run"
+
+=====
+# This test is a bit tricky. It should fail because the first use of
+# `[[albums.songs]]` without first declaring `albums` implies that `albums`
+# must be a table. The alternative would be quite weird. Namely, it wouldn't
+# comply with the TOML spec: "Each double-bracketed sub-table will belong to 
+# the most *recently* defined table element *above* it."
+#
+# This is in contrast to the *valid* test, table-array-implicit where
+# `[[albums.songs]]` works by itself, so long as `[[albums]]` isn't declared
+# later. (Although, `[albums]` could be.)
+[[albums.songs]]
+name = "Glory Days"
+
+[[albums]]
+name = "Born in the USA"
+
+=====
+[[albums]
+name = "Born to Run"
+
+=====
+[[closing-bracket.missing]
+blaa=2
+
+=====
+[[a
+[[b]]
+
+=====
+[[a
+b = 2
+
+=====
+[[a]
+
+=====
+[[a]x
+
+=====
+[!]
+k = 123
+
+=====
+[bare!key]
+k = 123
+
+=====
+[.]
+k = 1
+
+=====
+[..]
+k = 1
+
+=====
+[a]
+b = 1
+
+[a]
+c = 2
+
+=====
+[fruit]
+type = "apple"
+
+[fruit.type]
+apple = "yes"
+
+=====
+[fruit]
+apple.color = "red"
+
+[[fruit.apple]]
+
+=====
+[fruit]
+apple.color = "red"
+
+[fruit.apple] # INVALID
+
+=====
+[fruit]
+apple.taste.sweet = true
+
+[fruit.apple.taste] # INVALID
+
+=====
+[tbl]
+[[tbl]]
+
+=====
+[[tbl]]
+[tbl]
+
+=====
+[a]
+b = { c = 2, d = {} }
+[a.b]
+c = 2
+
+=====
+[a]
+foo="bar"
+[a.b]
+foo="bar"
+[a]
+
+=====
+a = []
+[[a.b]]
+
+=====
+[a]
+[a.b]
+[a.b]
+
+=====
+[a]
+[a.b]
+c = 1
+[a.b]
+c = 2
+
+=====
+[a.b]
+[a]
+[a.b]
+
+=====
+[a.b]
+c = 1
+[a]
+[a.b]
+c = 2
+
+=====
+[]
+
+=====
+[naughty..naughty]
+
+=====
+[name=bad]
+
+=====
+[ [table]]
+
+=====
+["""tbl"""]
+k = 1
+
+=====
+['''tbl''']
+k = 1
+
+=====
+[a]b]
+zyx = 42
+
+=====
+[a[b]
+zyx = 42
+
+=====
+[tbl
+]
+k = 1
+
+=====
+["tbl
+"]
+k = 1
+
+=====
+["tbl"
+]
+k = 1
+
+=====
+[tbl.
+]
+k = 1
+
+=====
+[tbl
+.sub]
+k = 1
+
+=====
+[where will it end
+name = value
+
+
+=====
+[closing-bracket.missingö
+blaa=2
+
+=====
+["where will it end]
+name = value
+
+
+=====
+[
+
+=====
+[fwfw.wafw
+
+=====
+[a
+[b]
+[c
+[d]
+
+=====
+[']
+
+=====
+[''']
+
+=====
+["where will it end""]
+name = value
+
+=====
+[[parent-table.arr]]
+[parent-table]
+not-arr = 1
+arr = 2
+
+=====
+a=true
+[[a]]
+
+=====
+a=1
+[a.b.c.d]
+
+=====
+# Define b as int, and try to use it as a table: error
+[a]
+b = 1
+
+[a.b]
+c = 2
+
+=====
+# Define t2 as a table via dotted key in [t1] block, and then redefine [t1.t2]
+[t1]
+t2.t3.v = 0
+[t1.t2]
+
+=====
+# Define t2.t3 as a table via dotted key in [t1] block, and then redefine [t1.t2.t3]
+[t1]
+t2.t3.v = 0
+[t1.t2.t3]
+
+=====
+[[table] ]
+
+=====
+[a.b]
+[a]
+[a]
+
+=====
+[error] this shouldn't be here
+
+=====
+[a.]
+
+=====
+[invalid key]
+
+=====
+[key#group]
+answer = 42

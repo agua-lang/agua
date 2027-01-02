@@ -1,0 +1,242 @@
+// TOML 1.1. A document keeps its source and an index of it, so that reading one setting decodes only that setting.
+
+// A date keeps its text, such as `1979-05-27 07:32Z`. So does any other number than a whole one, without `_` and a leading
+// `+`, and `inf`, `-inf` and `nan` are texts here too, since no `Float` can hold them.
+pub enum Toml { Text(Str), Whole(Int), Real(Str), Truth(Bool), Date(Str), Items(List<Toml>), Fields(Map<Str, Toml>) }
+pub struct Document { source: Str, nodes: List<Int>, root: Int }
+// Lines and columns start at 1. A column counts bytes.
+pub struct Problem { line: Int, column: Int, why: Str }
+
+struct Bad { at: Int, why: Str }
+
+// The index has 4 numbers for each value, and 7 for a container:
+//   0 its kind, plus 16 times how deep it is
+//   1 its name as a `span`, which starts at its first quote and is below 0 if it has escapes
+//   2 what it says: a `span` of the source, a number, or for a container where its table of names is, or 0
+//   3 the next value in the same container, or 0
+//   4 how many values are in a container, and 5 and 6 the first and the last of them, or 0
+// The first one is the whole document. 1 is where reading has got to, 2 its table of names, and 3 the seed for `slot`. 7 is
+// the table that a header opened.
+fn plain() -> Int { 1 }     // a text that is a span of the source
+fn escaped() -> Int { 2 }   // a text with escapes
+fn whole() -> Int { 3 }
+fn real() -> Int { 4 }
+fn truth() -> Int { 5 }
+fn date() -> Int { 6 }
+fn array() -> Int { 7 }
+fn closed() -> Int { 8 }    // `{ .. }`, to which nothing can be added
+fn implied() -> Int { 9 }   // `a` after `[a.b]`
+fn opened() -> Int { 10 }   // `a` after `[a]`
+fn dotted() -> Int { 11 }   // `a` after `a.b = 1`
+fn tables() -> Int { 12 }   // `a` after `[[a]]`
+
+fn deepest() -> Int { 64 }
+
+pub fn parse(source: Str) -> Document fails Problem {
+  if source.size() > 2147483647 { fail Problem { line: 1, column: 1, why: "a document cannot have more than 2 GiB" } }
+  // Some editors on Windows put this mark at the start of a file.
+  let nodes = statements(source, [opened(), 0, 0, 0, 0, 0, 0, 0], 0, if source.size() > 2 && source.byte(0) == 239 && source.byte(1) == 187 && source.byte(2) == 191 { 3 } else { 0 }) catch { e => fail placed(source, e) }
+  Document { source, nodes, root: 0 }
+}
+
+fn placed(s: Str, e: Bad) -> Problem {
+  let start = for i in 0..e.at with start = 0 { if s.byte(i) == 10 { i + 1 } else { start } }
+  let line = for i in 0..start with line = 1 { if s.byte(i) == 10 { line + 1 } else { line } }
+  Problem { line, column: e.at - start + 1, why: e.why }
+}
+
+fn peek(s: Str, at: Int) -> Int { if at < s.size() { s.byte(at) } else { -1 } }
+fn blank(s: Str, at: Int) -> Int { if at < s.size() && (s.byte(at) == 32 || s.byte(at) == 9) { blank(s, at + 1) } else { at } }
+
+fn statements(s: Str, n: List<Int>, table: Int, from: Int) -> List<Int> fails Bad {
+  let first = if from < s.size() { s.byte(from) } else { -1 }
+  let at = if first == 32 || first == 9 { blank(s, from) } else { from }
+  let c = if at == from { first } else { peek(s, at) }
+  if c == -1 { n }
+  else if c == 10 { statements(s, n, table, at + 1)? }
+  else if c == 13 || c == 35 { statements(s, n, table, line_end(s, at)?)? }
+  else if c == 91 {
+    let many = peek(s, at + 1) == 91
+    let next = header(s, n, 0, blank(s, if many { at + 2 } else { at + 1 }), many)?
+    let end = line_end(s, next[1])?
+    let here = next[7]
+    statements(s, next, here, end)?
+  } else {
+    let next = assign(s, n, table, at)?
+    let past = next[1]
+    let end = if past < s.size() && s.byte(past) == 10 { past + 1 } else { line_end(s, past)? }
+    statements(s, next, table, end)?
+  }
+}
+
+// Where the next line starts, if nothing but a comment is left on this one.
+fn line_end(s: Str, from: Int) -> Int fails Bad {
+  let start = blank(s, from)
+  let at = if peek(s, start) == 35 { run(s, "", start)? } else { start }
+  if at == s.size() { at }
+  else if s.byte(at) == 10 { at + 1 }
+  else if s.byte(at) == 13 && peek(s, at + 1) == 10 { at + 2 }
+  else if at > start { fail Bad { at, why: "a comment cannot have control characters" } }
+  else { fail Bad { at, why: "expected a new line" } }
+}
+
+// The first byte from `at` on that is one of `stops`, a control character or the end.
+fn run(s: Str, stops: Str, at: Int) -> Int fails Bad {
+  let i = s.scan_ascii(stops, at)
+  if i == s.size() { i } else {
+    let c = s.byte(i)
+    if c >= 128 { run(s, stops, i + width(s, i)?)? } else if c == 9 { run(s, stops, i + 1)? } else { i }
+  }
+}
+
+fn width(s: Str, at: Int) -> Int fails Bad {
+  let c = s.byte(at)
+  let n = if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { 0 }
+  let d = peek(s, at + 1)
+  let good = n > 0 && at + n <= s.size() && d >= 128 && d < 192 && (c != 224 || d >= 160) && (c != 237 || d < 160) && (c != 240 || d >= 144) && (c != 244 || d < 144)
+    && (n < 3 || bit_and(s.byte(at + 2), 192) == 128) && (n < 4 || bit_and(s.byte(at + 3), 192) == 128)
+  if !good { fail Bad { at, why: "this is not UTF-8" } }
+  n
+}
+
+// ---- Names ----
+
+fn bare(s: Str, at: Int) -> Int {
+  let c = if at < s.size() { s.byte(at) } else { 0 }
+  if c >= 97 && c <= 122 || c == 95 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 { bare(s, at + 1) } else { at }
+}
+
+// Where a part of the source starts and ends.
+fn span(from: Int, to: Int) -> Int { from * 4294967296 + to }
+fn start(span: Int) -> Int { shift_right(span, 32) }
+fn end(span: Int) -> Int { bit_and(span, 4294967295) }
+
+// The `span` of the quoted name that starts at a byte, without its quotes, or -1 minus the one with quotes if it has escapes.
+fn quoted_name(s: Str, at: Int) -> Int fails Bad {
+  let c = peek(s, at)
+  if c != 34 && c != 39 { fail Bad { at, why: "expected a name" } }
+  let to = string_end(s, at, c)?
+  if to < 0 { -1 - span(at, -to) } else { span(at + 1, to - 1) }
+}
+fn quoted_end(name: Int) -> Int { if name < 0 { end(-1 - name) } else { end(name) + 1 } }
+
+fn name_text(s: Str, name: Int) -> Str { if name >= 0 { s.slice(start(name), end(name)) } else { unescape(s, start(-1 - name) + 1, end(-1 - name) - 1) } }
+
+fn same_name(s: Str, a: Int, b: Int) -> Bool {
+  if a >= 0 && b >= 0 { let n = end(a) - start(a); end(b) - start(b) == n && same(s, start(a), start(b), n) } else { name_text(s, a) == name_text(s, b) }
+}
+fn same(s: Str, a: Int, b: Int, n: Int) -> Bool { n == 0 || s.byte(a) == s.byte(b) && same(s, a + 1, b + 1, n - 1) }
+
+// The value with this name, or 0.
+fn child(s: Str, n: List<Int>, table: Int, name: Int) -> Int {
+  if n[table + 2] == 0 { search(s, n, n[table + 5], name) } else { n[slot(s, n, n[table + 2], name)] }
+}
+fn search(s: Str, n: List<Int>, i: Int, name: Int) -> Int {
+  if i == 0 || same_name(s, n[i + 1], name) { i } else { search(s, n, n[i + 3], name) }
+}
+
+// Containers with more than 8 names have a table of them in the index: its size, a power of two, and then its slots. The seed
+// comes from the whole document, so that nobody can easily write one whose names all want the same slot.
+fn slot(s: Str, n: List<Int>, table: Int, name: Int) -> Int {
+  let mask = n[table] - 1
+  probe(s, n, table + 1, mask, bit_and(empty_bytes().push_text(name_text(s, name)).digest(n[3]), mask), name)
+}
+fn probe(s: Str, n: List<Int>, base: Int, mask: Int, i: Int, name: Int) -> Int {
+  let held = n[base + i]
+  if held == 0 || same_name(s, n[held + 1], name) { base + i } else { probe(s, n, base, mask, bit_and(i + 1, mask), name) }
+}
+
+fn with_names(s: Str, n: List<Int>, table: Int, size: Int) -> List<Int> {
+  let seeded = if n[3] == 0 { n.set(3, bit_or(empty_bytes().push_text(s).digest(0), 1)) } else { n }
+  let base = seeded.len()
+  let room = for _ in 0..size with out = seeded.push(size) { out.push(0) }
+  let first = room[table + 5]
+  fill(s, room.set(table + 2, base), base, first)
+}
+fn fill(s: Str, n: List<Int>, base: Int, i: Int) -> List<Int> {
+  if i == 0 { n } else {
+    let at = slot(s, n, base, n[i + 1])
+    let next = n[i + 3]
+    fill(s, n.set(at, i), base, next)
+  }
+}
+
+// Adds a value at the end of a container, which has got to `at` in the source.
+fn add(s: Str, n: List<Int>, parent: Int, kind: Int, name: Int, says: Int, at: Int) -> List<Int> fails Bad {
+  let above = n[parent]
+  if above >= 16 * deepest() { fail Bad { at, why: "nested more than ${deepest()} deep" } }
+  let i = n.len()
+  let last = n[parent + 6]
+  let count = n[parent + 4] + 1
+  let all = n.push(kind + bit_and(above, -16) + 16).push(name).push(says).push(0)
+  let linked = (if kind >= array() { all.push(0).push(0).push(0) } else { all })
+    .set(if last == 0 { parent + 5 } else { last + 3 }, i).set(parent + 6, i).set(parent + 4, count).set(1, at)
+  let listed = bit_and(above, 15) == array() || bit_and(above, 15) == tables()
+  if count <= 8 || listed { linked } else {
+    let names = linked[parent + 2]
+    if names == 0 { with_names(s, linked, parent, 32) }
+    else if count * 2 > linked[names] { let size = linked[names] * 2; with_names(s, linked, parent, size) }
+    else { let at = slot(s, linked, names, name); linked.set(at, i) }
+  }
+}
+
+// ---- Statements ----
+
+// `name.name = value`, from the first name on. 1 of the document is then the end of the value.
+fn assign(s: Str, n: List<Int>, table: Int, at: Int) -> List<Int> fails Bad {
+  let to = bare(s, at)
+  let name = if to > at { at * 4294967296 + to } else { quoted_name(s, at)? }
+  let next = blank(s, if to > at { to } else { quoted_end(name) })
+  let c = peek(s, next)
+  let held = child(s, n, table, name)
+  if c == 46 {
+    let after = blank(s, next + 1)
+    if held == 0 {
+      let here = n.len()
+      assign(s, add(s, n, table, dotted(), name, 0, at)?, here, after)?
+    } else {
+      let kind = bit_and(n[held], 15)
+      if kind != dotted() && kind != implied() { fail Bad { at, why: "`${name_text(s, name)}` cannot get more values here" } }
+      let depth = n[held] - kind
+      assign(s, n.set(held, depth + dotted()), held, after)?
+    }
+  } else if c == 61 {
+    if held != 0 { fail Bad { at, why: "`${name_text(s, name)}` is there twice" } }
+    read_value(s, n, table, name, blank(s, next + 1))?
+  } else { fail Bad { at: next, why: "expected `=`" } }
+}
+
+// The names of `[a.b]` or `[[a.b]]`. 1 of the document is then its end, and 7 the table for what follows.
+fn header(s: Str, n: List<Int>, table: Int, at: Int, many: Bool) -> List<Int> fails Bad {
+  let to = bare(s, at)
+  let name = if to > at { at * 4294967296 + to } else { quoted_name(s, at)? }
+  let next = blank(s, if to > at { to } else { quoted_end(name) })
+  let c = peek(s, next)
+  let held = child(s, n, table, name)
+  let kind = if held == 0 { 0 } else { bit_and(n[held], 15) }
+  let more = kind == implied() || kind == opened() || kind == dotted()
+  if c == 46 {
+    let after = blank(s, next + 1)
+    if kind == 0 {
+      let here = n.len()
+      header(s, add(s, n, table, implied(), name, 0, at)?, here, after, many)?
+    }
+    else if kind == tables() { let last = n[held + 6]; header(s, n, last, after, many)? }
+    else if more { header(s, n, held, after, many)? }
+    else { fail Bad { at, why: "`${name_text(s, name)}` is not a table that can get more values" } }
+  } else if c != 93 || many && peek(s, next + 1) != 93 { fail Bad { at: next, why: if many { "expected `]]`" } else { "expected `]`" } } }
+  else {
+    let past = if many { next + 2 } else { next + 1 }
+    if many {
+      if kind != 0 && kind != tables() { fail Bad { at, why: "`${name_text(s, name)}` is already something else than `[[..]]`" } }
+      let here = if held == 0 { n.len() } else { held }
+      let listed = if held == 0 { add(s, n, table, tables(), name, 0, at)? } else { n }
+      let item = listed.len()
+      add(s, listed, here, opened(), 0, 0, past)?.set(7, item)
+    } else if kind == 0 {
+      let here = n.len()
+      add(s, n, table, opened(), name, 0, past)?.set(7, here)
+    } else if kind == implied() { let depth = n[held] - kind; n.set(held, depth + opened()).set(1, past).set(7, held) }
+    else { fail Bad { at, why: "`${name_text(s, name)}` is there twice" } }
+  }
+}

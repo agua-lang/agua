@@ -1,0 +1,122 @@
+// Rules from the TOML 1.1 suite toml-test (LICENSE-toml-test) and Blood v0.0.30 pkg/toml (LICENSE-Blood).
+
+// The mark that some editors put at the start of a file.
+fn mark() -> Str { empty_bytes().push_bytes(12565487, 3).copy_text(0, 3) }
+fn control(n: Int) -> Str { empty_bytes().push_bytes(n, 1).copy_text(0, 1) }
+fn read(s: Str) -> toml::Toml { toml::value(toml::parse(s) catch { e => trap("${s}: ${e}") }) }
+fn problem(s: Str) -> Str { refused(s) catch { e => "${e.line}:${e.column} ${e.why}" } }
+fn refused(s: Str) -> Str fails toml::Problem { let _ = toml::parse(s)?; "fine" }
+fn one(s: Str) -> toml::Toml { match read("a = " ++ s) { toml::Fields(m) => m.lookup("a").or(toml::Text("nothing")), _ => toml::Text("nothing") } }
+fn document(s: Str) -> toml::Document { toml::parse(s) catch { e => trap("${s}: ${e}") } }
+
+// What the suite says about each of its documents. The expected values are as Agua shows them, after a script compared them
+// with the JSON of the suite. 18 of its documents are not texts or hold a NUL, and are not here.
+test "the toml-test suite" {
+  let invalid = embed "invalid.txt".split("\n=====\n")
+  assert invalid.len() > 400
+  for i in 0..invalid.len() { if problem(invalid[i]) == "fine" { trap("this is no TOML: ${invalid[i]}") } }
+  let valid = embed "valid.txt".split("\n=====\n")
+  assert valid.len() > 400 && valid.len() % 2 == 0
+  for i in 0..valid.len() / 2 { assert "${read(valid[2 * i])}" == valid[2 * i + 1] }
+  for i in 0..valid.len() / 2 { let v = read(valid[2 * i]); assert read(toml::write(v) catch { why => trap(why) }) == v }
+}
+
+test "values" {
+  for p in [["42", "42"], ["+17", "17"], ["-0", "0"], ["1_000", "1000"], ["0xDEAD_beef", "3735928559"], ["0o755", "493"], ["0b1101", "13"], ["9223372036854775807", "9223372036854775807"], ["-9223372036854775808", "-9223372036854775808"], ["0x7fffffffffffffff", "9223372036854775807"]] {
+    assert "${one(p[0])}" == "Whole(${p[1]})"
+  }
+  for p in [["3.14", "3.14"], ["+1e+3", "1e+3"], ["-0.0", "-0.0"], ["6.6_2E-3_4", "6.62E-34"], ["inf", "inf"], ["-inf", "-inf"], ["+inf", "inf"], ["-nan", "nan"], ["1e06", "1e06"]] { assert one(p[0]) == toml::Real(p[1]) }
+  for s in ["1979-05-27T07:32:00Z", "1979-05-27 07:32z", "1979-05-27t00:32:00.999999-07:00", "1979-05-27T07:32:00", "2024-02-29", "07:32:00.5", "07:32", "2016-12-31T23:59:60Z"] { assert one(s) == toml::Date(s) }
+  assert one("true") == toml::Truth(true) && one("false # no") == toml::Truth(false)
+  assert one("[ [1, 2,], # x\n 'a',\n]") == toml::Items([toml::Items([toml::Whole(1), toml::Whole(2)]), toml::Text("a")]) && one("[]") == toml::Items([])
+}
+
+test "texts" {
+  assert one("\"\\b\\t\\n\\f\\r\\e\\\"\\\\\\x41\\u00e9\\U0001F4A7 é\"") == toml::Text("${control(8)}\t\n${control(12)}${control(13)}${control(27)}\"\\Aé💧 é")
+  assert one("'C:\\a'") == toml::Text("C:\\a") && one("\"\"") == toml::Text("") && one("''") == toml::Text("")
+  assert one("\"\"\"\nRoses\nViolets\"\"\"") == toml::Text("Roses\nViolets") && one("\"\"\"a \\\n\n   b\"\"\"") == toml::Text("a b")
+  assert one("\"\"\"\"\"a\"\"\"\"\"") == toml::Text("\"\"a\"\"") && one("'''''a'''''") == toml::Text("''a''") && one("''''''") == toml::Text("")
+  assert one("'''${control(13)}\na\\b'''") == toml::Text("a\\b")
+}
+
+test "tables in any order" {
+  let want = read("a = { b = { c = 1, d = 2 }, e = 3 }")
+  for s in ["a.b.c = 1\na.b.d = 2\na.e = 3", "[a.b]\nc = 1\nd = 2\n[a]\ne = 3", "[a]\ne = 3\nb.c = 1\n b . \"d\" = 2", "['a']\nb = {c = 1,\n # more\n d = 2,}\ne = 3"] { assert read(s) == want }
+  assert read("[[p]]\nn = 1\n[p.q]\nx = 1\n[[p.r]]\n[[p.r]]\n[[p]]") == read("p = [{ n = 1, q = { x = 1 }, r = [{}, {}] }, {}]")
+  assert read("") == toml::Fields(map()) && read("# only\n\n") == toml::Fields(map()) && read(mark() ++ "a = 1") == read("a = 1") && read("\"\" = 1") == toml::Fields(map().put("", toml::Whole(1)))
+}
+
+test "a problem says where it is" {
+  assert problem("a = 1\nb = \n") == "2:5 expected a value" && problem("a = 1\n\na = 2") == "3:1 `a` is there twice"
+  assert problem("a = 1 b = 2") == "1:7 expected a new line" && problem("a") == "1:2 expected `=`" && problem("= 1") == "1:1 expected a name"
+  assert problem("a = \"x\n") == "1:7 this text has no end" && problem("a = '''x") == "1:9 this text has no end" && problem("a = \"\\q\"") == "1:6 no such escape"
+  assert problem("[a") == "1:3 expected `]`" && problem("[[a]") == "1:4 expected `]]`" && problem("a = [1 2]") == "1:8 expected `,` or `]`"
+  assert problem("a = 2023-02-29") == "1:5 no such date" && problem("a = 012") == "1:5 a number cannot start with 0"
+  assert problem("a = 9223372036854775808") == "1:5 a whole number has to fit in 64 bits"
+  for s in ["a = 1_", "a = 1__0", "a = _1", "a = 1.", "a = .1", "a = 1.e1", "a = 1e", "a = +0x1", "a = 0x", "a = 0xg", "a = 0b2", "a = Inf", "a = tru", "a = trueish", "a = 24:00", "a = 1979-5-27", "a = 1979-05-27T", "a = 1979-05-27T07:32:00+25:00", "a = \"\\ud800\"", "a = \"\\U00110000\"", "a = \"${control(1)}\"", "# ${control(127)}", "a = 1${control(13)}", "a\n= 1", "a.= 1", "[]", "[a]]", "[a] b = 1", "a = {,}", "a = [,]", "a = 1,"] {
+    assert problem(s) != "fine"
+  }
+}
+
+test "a table is opened once" {
+  for s in [
+    "[a]\n[a]", "a = 1\n[a]", "a = 1\na.b = 1", "a = []\n[[a]]", "a = {}\n[a.b]", "a = {}\na.b = 1", "[a.b]\n[[a]]", "[[a]]\n[a]", "[a]\n[[a]]",
+    "a.b = 1\n[a]", "[a.b]\n[a]\nb.c = 1", "[a.b.c]\nz = 1\n[a]\nb.c.t = 1", "[[a.b]]\n[a]\nb.y = 2", "a = { b = 1, b.c = 2 }", "a = 1\n\"\\u0061\" = 2", "[a]\nb.c = 1\n[a.b]", "a = [{ b = 1 }]\n[a.c]",
+  ] { assert problem(s) != "fine" }
+  for s in ["[a.b]\n[a]", "[a.b.c]\n[a]\nb.d = 1", "[a]\nb.c = 1\n[a.b.d]", "[[a]]\n[a.b]\n[[a]]\n[a.b]"] { assert problem(s) == "fine" }
+}
+
+test "single values are looked up by name and type" {
+  let d = document("title = \"T\\u0021\"\n\"a.b\" = 7\non = true\nlist = [1, { x = 2 }]\n[s]\nport = 80")
+  assert toml::text_field(d, "title") == Some("T!") && toml::int_field(d, "a.b") == Some(7) && toml::bool_field(d, "on") == Some(true)
+  assert toml::int_field(d, "title") == None && toml::text_field(d, "a.b") == None && toml::bool_field(d, "no") == None && toml::field(d, "a") == None
+  assert toml::count(d) == Some(5) && toml::items(d) == None
+  let s = toml::field(d, "s").or(d)
+  assert toml::int_field(s, "port") == Some(80) && toml::value(s) == read("port = 80")
+  let list = toml::items(toml::field(d, "list").or(d)).or([])
+  assert list.len() == 2 && toml::value(list[0]) == toml::Whole(1) && toml::int_field(list[1], "x") == Some(2) && toml::field(list[0], "x") == None
+}
+
+test "tables with many names" {
+  for n in [8, 9, 16, 17, 33, 300] {
+    let s = for i in 0..n with s = "[t]\n" { s ++ (if i % 3 == 0 { "\"n\\u005f${i}\" = ${i}\n" } else { "n_${i} = ${i}\n" }) }
+    let t = toml::field(document(s ++ "[u]\nn_1 = 5"), "t").or(document(""))
+    assert toml::count(t) == Some(n) && toml::int_field(t, "n_${n}") == None
+    for i in 0..n { assert toml::int_field(t, "n_${i}") == Some(i) }
+    assert problem(s ++ "n_0 = 1").ends_with("`n_0` is there twice") && problem(s ++ "\"n\\x5f${n - 1}\" = 1").ends_with("is there twice")
+  }
+}
+
+test "depth has a limit" {
+  let open = for _ in 0..63 with s = "" { s ++ "[" }
+  let shut = for _ in 0..63 with s = "" { s ++ "]" }
+  assert problem("a = ${open}1${shut}") == "fine" && problem("a = [${open}1${shut}]").ends_with("nested more than 64 deep")
+  let names = for _ in 1..65 with s = "a" { s ++ ".a" }
+  assert problem("${names} = 1").ends_with("nested more than 64 deep") && problem("[${names}]").ends_with("nested more than 64 deep")
+}
+
+test "what is written can be read" {
+  for s in ["", "a = 1\nb = [1, [2.5, \"x\"], {}, { c = 07:32, \"d e\" = inf }]\n\"\" = 'q\"\\'", "[a.b.c]\nx = true\n[a]\ny = -1\n[[z]]\n[[z]]\nw = 2020-01-01\n[z.k]\n[[z.l]]\nm = []", "a = \"\"\"\nx\n\ty\\u0001\\u007fé\"\"\""] {
+    let v = read(s)
+    assert read(toml::write(v) catch { why => trap(why) }) == v
+  }
+}
+
+fn unwritable(v: toml::Toml) -> Bool { wrote(v) catch { _ => true } }
+fn wrote(v: toml::Toml) -> Bool fails Str { let _ = toml::write(toml::Fields(map().put("a", v)))?; false }
+
+test "what TOML cannot hold is refused" {
+  for v in [toml::Real("1"), toml::Real("1.0\nb = 2"), toml::Real(""), toml::Date("today"), toml::Date("1.5"), toml::Real("+1.0")] { assert unwritable(v) }
+  let deep = for _ in 0..70 with v = toml::Whole(1) { toml::Items([v]) }
+  assert unwritable(deep) && !unwritable(toml::Real("1.0"))
+  let tables = for _ in 0..70 with v = toml::Whole(1) { toml::Fields(map().put("t", v)) }
+  assert unwritable(tables)
+}
+
+test "any text can be written and read" (s: Str, k: Str, n: Int) {
+  let v = toml::Fields(map().put(k, toml::Text(s)).put(k ++ "x", toml::Fields(map().put(s, toml::Whole(n)))))
+  let text = toml::write(v) catch { _ => "" }
+  if text != "" { assert read(text) == v }
+}
+
+test "any text is read or refused" (s: Str) { let _ = problem(s); let _ = problem("a = " ++ s); let _ = problem("[" ++ s) }

@@ -1,0 +1,2284 @@
+ints = [1, 2, 3, ]
+floats = [1.1, 2.1, 3.1]
+strings = ["a", "b", "c"]
+dates = [
+	1987-07-05T17:45:00Z,
+	1979-05-27T07:32:00,
+	2006-06-01,
+	11:00:00,
+]
+comments = [
+         1,
+         2, #this is ok
+]
+
+=====
+Fields({"ints": Items([Whole(1), Whole(2), Whole(3)]), "floats": Items([Real("1.1"), Real("2.1"), Real("3.1")]), "strings": Items([Text("a"), Text("b"), Text("c")]), "dates": Items([Date("1987-07-05T17:45:00Z"), Date("1979-05-27T07:32:00"), Date("2006-06-01"), Date("11:00:00")]), "comments": Items([Whole(1), Whole(2)])})
+=====
+[[arr]]
+[arr.subtab]
+val=1
+
+[[arr]]
+[arr.subtab]
+val=2
+
+=====
+Fields({"arr": Items([Fields({"subtab": Fields({"val": Whole(1)})}), Fields({"subtab": Fields({"val": Whole(2)})})])})
+=====
+a = [true, false]
+
+=====
+Fields({"a": Items([Truth(true), Truth(false)])})
+=====
+thevoid = [[[[[]]]]]
+
+=====
+Fields({"thevoid": Items([Items([Items([Items([Items([])])])])])})
+=====
+mixed = [[1, 2], ["a", "b"], [1.1, 2.1]]
+
+=====
+Fields({"mixed": Items([Items([Whole(1), Whole(2)]), Items([Text("a"), Text("b")]), Items([Real("1.1"), Real("2.1")])])})
+=====
+arrays-and-ints =  [1, ["Arrays are not integers."]]
+
+=====
+Fields({"arrays-and-ints": Items([Whole(1), Items([Text("Arrays are not integers.")])])})
+=====
+ints-and-floats = [1, 1.1]
+
+=====
+Fields({"ints-and-floats": Items([Whole(1), Real("1.1")])})
+=====
+strings-and-ints = ["hi", 42]
+
+=====
+Fields({"strings-and-ints": Items([Text("hi"), Whole(42)])})
+=====
+contributors = [
+  "Foo Bar <foo@example.com>",
+  { name = "Baz Qux", email = "bazqux@example.com", url = "https://example.com/bazqux" }
+]
+
+# Start with a table as the first element. This tests a case that some libraries
+# might have where they will check if the first entry is a table/map/hash/assoc
+# array and then encode it as a table array. This was a reasonable thing to do
+# before TOML 1.0 since arrays could only contain one type, but now it's no
+# longer.
+mixed = [{k="a"}, "b", 1]
+
+=====
+Fields({"contributors": Items([Text("Foo Bar <foo@example.com>"), Fields({"name": Text("Baz Qux"), "email": Text("bazqux@example.com"), "url": Text("https://example.com/bazqux")})]), "mixed": Items([Fields({"k": Text("a")}), Text("b"), Whole(1)])})
+=====
+nest = [["a"], ["b"]]
+
+=====
+Fields({"nest": Items([Items([Text("a")]), Items([Text("b")])])})
+=====
+nest = [
+	[
+		["a"],
+		[1, 2, [3]]
+	]
+]
+
+=====
+Fields({"nest": Items([Items([Items([Text("a")]), Items([Whole(1), Whole(2), Items([Whole(3)])])])])})
+=====
+a = [ { b = {} } ]
+
+=====
+Fields({"a": Items([Fields({"b": Fields({})})])})
+=====
+ints = [1,2,3]
+
+=====
+Fields({"ints": Items([Whole(1), Whole(2), Whole(3)])})
+=====
+[[parent-table.arr]]
+[[parent-table.arr]]
+[parent-table]
+not-arr = 1
+
+=====
+Fields({"parent-table": Fields({"arr": Items([Fields({}), Fields({})]), "not-arr": Whole(1)})})
+=====
+title = [
+"Client: \"XXXX\", Job: XXXX",
+"Code: XXXX"
+]
+
+=====
+Fields({"title": Items([Text("Client: \"XXXX\", Job: XXXX"), Text("Code: XXXX")])})
+=====
+title = [ " \", ",]
+
+=====
+Fields({"title": Items([Text(" \", ")])})
+=====
+title = [
+"Client: XXXX, Job: XXXX",
+"Code: XXXX"
+]
+
+=====
+Fields({"title": Items([Text("Client: XXXX, Job: XXXX"), Text("Code: XXXX")])})
+=====
+title = [
+"""Client: XXXX,
+Job: XXXX""",
+"Code: XXXX"
+]
+
+=====
+Fields({"title": Items([Text("Client: XXXX,\nJob: XXXX"), Text("Code: XXXX")])})
+=====
+string_array = [ "all", 'strings', """are the same""", '''type''']
+
+=====
+Fields({"string_array": Items([Text("all"), Text("strings"), Text("are the same"), Text("type")])})
+=====
+foo = [ { bar="\"{{baz}}\""} ]
+
+=====
+Fields({"foo": Items([Fields({"bar": Text("\"{{baz}}\"")})])})
+=====
+arr-1 = [1,]
+
+arr-2 = [2,3,]
+
+arr-3 = [4,
+]
+
+arr-4 = [
+	5,
+	6,
+]
+
+=====
+Fields({"arr-1": Items([Whole(1)]), "arr-2": Items([Whole(2), Whole(3)]), "arr-3": Items([Whole(4)]), "arr-4": Items([Whole(5), Whole(6)])})
+=====
+t = true
+f = false
+
+=====
+Fields({"t": Truth(true), "f": Truth(false)})
+=====
+inf=inf#infinity
+nan=nan#not a number
+true=true#true
+false=false#false
+
+=====
+Fields({"inf": Real("inf"), "nan": Real("nan"), "true": Truth(true), "false": Truth(false)})
+=====
+# This is a full-line comment
+key = "value" # This is a comment at the end of a line
+
+=====
+Fields({"key": Text("value")})
+=====
+# This is a full-line comment
+key = "value" # This is a comment at the end of a line
+
+=====
+Fields({"key": Text("value")})
+=====
+# Top comment.
+  # Top comment.
+# Top comment.
+
+# [no-extraneous-groups-please]
+
+[group] # Comment
+answer = 42 # Comment
+# no-extraneous-keys-please = 999
+# Inbetween comment.
+more = [ # Comment
+  # What about multiple # comments?
+  # Can you handle it?
+  #
+          # Evil.
+# Evil.
+  42, 42, # Comments within arrays are fun.
+  # What about multiple # comments?
+  # Can you handle it?
+  #
+          # Evil.
+# Evil.
+# ] Did I fool you?
+] # Hopefully not.
+
+# Make sure the space between the datetime and "#" isn't lexed.
+dt = 1979-05-27T07:32:12-07:00  # c
+d = 1979-05-27 # Comment
+
+[[aot]] # Comment
+k = 98 # Comment
+[[aot]]# Comment
+k = 99# Comment
+
+=====
+Fields({"group": Fields({"answer": Whole(42), "more": Items([Whole(42), Whole(42)]), "dt": Date("1979-05-27T07:32:12-07:00"), "d": Date("1979-05-27")}), "aot": Items([Fields({"k": Whole(98)}), Fields({"k": Whole(99)})])})
+=====
+# single comment without any eol characters
+=====
+Fields({})
+=====
+# ~  ÿ ퟿  ￿ 𐀀 􏿿
+
+=====
+Fields({})
+=====
+[section]#attached comment
+#[notsection]
+one = "11"#cmt
+two = "22#"
+three = '#'
+
+four = """# no comment
+# nor this
+#also not comment"""#is_comment
+
+five = 5.5#66
+six = 6#7
+8 = "eight"
+#nine = 99
+ten = 10e2#1
+eleven = 1.11e1#23
+
+["hash#tag"]
+"#!" = "hash bang"
+arr3 = [ "#", '#', """###""" ]
+arr4 = [ 1,# 9, 9,
+2#,9
+,#9
+3#]
+,4]
+arr5 = [[[[#["#"],
+["#"]]]]#]
+]
+tbl1 = { "#" = '}#'}#}}
+
+
+
+=====
+Fields({"section": Fields({"one": Text("11"), "two": Text("22#"), "three": Text("#"), "four": Text("# no comment\n# nor this\n#also not comment"), "five": Real("5.5"), "six": Whole(6), "8": Text("eight"), "ten": Real("10e2"), "eleven": Real("1.11e1")}), "hash#tag": Fields({"#!": Text("hash bang"), "arr3": Items([Text("#"), Text("#"), Text("###")]), "arr4": Items([Whole(1), Whole(2), Whole(3), Whole(4)]), "arr5": Items([Items([Items([Items([Items([Text("#")])])])])]), "tbl1": Fields({"#": Text("}#")})})})
+=====
+space = 1987-07-05 17:45:00Z
+
+# ABNF is case-insensitive, both "Z" and "z" must be supported.
+lower = 1987-07-05t17:45:00z
+
+=====
+Fields({"space": Date("1987-07-05 17:45:00Z"), "lower": Date("1987-07-05t17:45:00z")})
+=====
+first-offset = 0001-01-01 00:00:00Z
+first-local  = 0001-01-01 00:00:00
+first-date   = 0001-01-01
+
+last-offset = 9999-12-31 23:59:59Z
+last-local  = 9999-12-31 23:59:59
+last-date   = 9999-12-31
+
+=====
+Fields({"first-offset": Date("0001-01-01 00:00:00Z"), "first-local": Date("0001-01-01 00:00:00"), "first-date": Date("0001-01-01"), "last-offset": Date("9999-12-31 23:59:59Z"), "last-local": Date("9999-12-31 23:59:59"), "last-date": Date("9999-12-31")})
+=====
+s = '2020-01-01x'
+
+=====
+Fields({"s": Text("2020-01-01x")})
+=====
+2000-datetime       = 2000-02-29 15:15:15Z
+2000-datetime-local = 2000-02-29 15:15:15
+2000-date           = 2000-02-29
+
+2024-datetime       = 2024-02-29 15:15:15Z
+2024-datetime-local = 2024-02-29 15:15:15
+2024-date           = 2024-02-29
+
+=====
+Fields({"2000-datetime": Date("2000-02-29 15:15:15Z"), "2000-datetime-local": Date("2000-02-29 15:15:15"), "2000-date": Date("2000-02-29"), "2024-datetime": Date("2024-02-29 15:15:15Z"), "2024-datetime-local": Date("2024-02-29 15:15:15"), "2024-date": Date("2024-02-29")})
+=====
+local = 1987-07-05T17:45:00
+milli = 1977-12-21T10:32:00.555
+space = 1987-07-05 17:45:00
+
+=====
+Fields({"local": Date("1987-07-05T17:45:00"), "milli": Date("1977-12-21T10:32:00.555"), "space": Date("1987-07-05 17:45:00")})
+=====
+bestdayever = 1987-07-05
+
+=====
+Fields({"bestdayever": Date("1987-07-05")})
+=====
+besttimeever = 17:45:00
+milliseconds = 10:32:00.555
+
+=====
+Fields({"besttimeever": Date("17:45:00"), "milliseconds": Date("10:32:00.555")})
+=====
+utc1  = 1987-07-05T17:45:56.123Z
+utc2  = 1987-07-05T17:45:56.6Z
+wita1 = 1987-07-05T17:45:56.123+08:00
+wita2 = 1987-07-05T17:45:56.6+08:00
+
+=====
+Fields({"utc1": Date("1987-07-05T17:45:56.123Z"), "utc2": Date("1987-07-05T17:45:56.6Z"), "wita1": Date("1987-07-05T17:45:56.123+08:00"), "wita2": Date("1987-07-05T17:45:56.6+08:00")})
+=====
+# Seconds are optional in date-time and time.
+without-seconds-1 = 13:37
+without-seconds-2 = 1979-05-27 07:32Z
+without-seconds-3 = 1979-05-27 07:32-07:00
+without-seconds-4 = 1979-05-27T07:32
+
+=====
+Fields({"without-seconds-1": Date("13:37"), "without-seconds-2": Date("1979-05-27 07:32Z"), "without-seconds-3": Date("1979-05-27 07:32-07:00"), "without-seconds-4": Date("1979-05-27T07:32")})
+=====
+utc  = 1987-07-05T17:45:56Z
+pdt  = 1987-07-05T17:45:56-05:00
+nzst = 1987-07-05T17:45:56+12:00
+nzdt = 1987-07-05T17:45:56+13:00  # DST
+
+=====
+Fields({"utc": Date("1987-07-05T17:45:56Z"), "pdt": Date("1987-07-05T17:45:56-05:00"), "nzst": Date("1987-07-05T17:45:56+12:00"), "nzdt": Date("1987-07-05T17:45:56+13:00")})
+=====
+
+
+=====
+Fields({})
+=====
+
+
+=====
+Fields({})
+=====
+
+=====
+Fields({})
+=====
+ 
+=====
+Fields({})
+=====
+	
+=====
+Fields({})
+=====
+best-day-ever = 1987-07-05T17:45:00Z
+
+[numtheory]
+boring = false
+perfection = [6, 28, 496]
+
+=====
+Fields({"best-day-ever": Date("1987-07-05T17:45:00Z"), "numtheory": Fields({"boring": Truth(false), "perfection": Items([Whole(6), Whole(28), Whole(496)])})})
+=====
+# Please keep exponent-upper.toml in sync with this.
+
+exp       = 3e2
+pos-exp   = 3e+2
+neg-exp   = 3e-2
+zero-exp  = 3e0
+frac      = 3.1e2
+neg       = -1e-1
+zero      = 0e2
+zero-plus = +0e2
+
+=====
+Fields({"exp": Real("3e2"), "pos-exp": Real("3e+2"), "neg-exp": Real("3e-2"), "zero-exp": Real("3e0"), "frac": Real("3.1e2"), "neg": Real("-1e-1"), "zero": Real("0e2"), "zero-plus": Real("0e2")})
+=====
+# Both upper- and lower-case "e" is valid, so repeat the exponent.toml test with
+# upper-case.
+exp        = 3E2
+pos-exp    = 3E+2
+neg-exp    = 3E-2
+zero-exp   = 3E0
+frac       = 3.1E2
+neg        = -1E-1
+zero       = 0E2
+zero-plus = +0E2
+
+=====
+Fields({"exp": Real("3E2"), "pos-exp": Real("3E+2"), "neg-exp": Real("3E-2"), "zero-exp": Real("3E0"), "frac": Real("3.1E2"), "neg": Real("-1E-1"), "zero": Real("0E2"), "zero-plus": Real("0E2")})
+=====
+pi = 3.14
+pospi = +3.14
+negpi = -3.14
+zero-intpart = 0.123
+leading-zero-fractional = 0.0123
+
+=====
+Fields({"pi": Real("3.14"), "pospi": Real("3.14"), "negpi": Real("-3.14"), "zero-intpart": Real("0.123"), "leading-zero-fractional": Real("0.0123")})
+=====
+# We don't encode +nan and -nan back with the signs; many languages don't
+# support a sign on NaN (it doesn't really make much sense).
+nan = nan
+nan_neg = -nan
+nan_plus = +nan
+infinity = inf
+infinity_neg = -inf
+infinity_plus = +inf
+
+=====
+Fields({"nan": Real("nan"), "nan_neg": Real("nan"), "nan_plus": Real("nan"), "infinity": Real("inf"), "infinity_neg": Real("-inf"), "infinity_plus": Real("inf")})
+=====
+longpi = 3.141592653589793
+neglongpi = -3.141592653589793
+
+=====
+Fields({"longpi": Real("3.141592653589793"), "neglongpi": Real("-3.141592653589793")})
+=====
+# Maximum and minimum safe natural numbers.
+max_float =  9_007_199_254_740_991.0
+min_float = -9_007_199_254_740_991.0
+
+=====
+Fields({"max_float": Real("9007199254740991.0"), "min_float": Real("-9007199254740991.0")})
+=====
+before = 3_141.5927
+after = 3141.592_7
+exponent = 3e1_4
+
+=====
+Fields({"before": Real("3141.5927"), "after": Real("3141.5927"), "exponent": Real("3e14")})
+=====
+zero = 0.0
+signed-pos = +0.0
+signed-neg = -0.0
+exponent = 0e0
+exponent-two-0 = 0e00
+exponent-signed-pos = +0e0
+exponent-signed-neg = -0e0
+
+=====
+Fields({"zero": Real("0.0"), "signed-pos": Real("0.0"), "signed-neg": Real("-0.0"), "exponent": Real("0e0"), "exponent-two-0": Real("0e00"), "exponent-signed-pos": Real("0e0"), "exponent-signed-neg": Real("-0e0")})
+=====
+[a.b.c]
+answer = 42
+
+[a]
+better = 43
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({"answer": Whole(42)})}), "better": Whole(43)})})
+=====
+[a]
+better = 43
+
+[a.b.c]
+answer = 42
+
+=====
+Fields({"a": Fields({"better": Whole(43), "b": Fields({"c": Fields({"answer": Whole(42)})})})})
+=====
+[a.b.c]
+answer = 42
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({"answer": Whole(42)})})})})
+=====
+arr = [ {'a'= 1}, {'a'= 2} ]
+
+people = [{first_name = "Bruce", last_name = "Springsteen"},
+          {first_name = "Eric", last_name = "Clapton"},
+          {first_name = "Bob", last_name = "Seger"}]
+
+=====
+Fields({"arr": Items([Fields({"a": Whole(1)}), Fields({"a": Whole(2)})]), "people": Items([Fields({"first_name": Text("Bruce"), "last_name": Text("Springsteen")}), Fields({"first_name": Text("Eric"), "last_name": Text("Clapton")}), Fields({"first_name": Text("Bob"), "last_name": Text("Seger")})])})
+=====
+# "No newlines are allowed between the curly braces unless they are valid within
+# a value"
+
+a = { a = [
+]}
+
+=====
+Fields({"a": Fields({"a": Items([])})})
+=====
+b = { a = [
+		1,
+		2,
+	], b = [
+		3,
+		4,
+	]}
+
+=====
+Fields({"b": Fields({"a": Items([Whole(1), Whole(2)]), "b": Items([Whole(3), Whole(4)])})})
+=====
+a = {a = true, b = false}
+
+=====
+Fields({"a": Fields({"a": Truth(true), "b": Truth(false)})})
+=====
+empty1 = {}
+empty2 = { }
+empty_in_array = [ { not_empty = 1 }, {} ]
+empty_in_array2 = [{},{not_empty=1}]
+many_empty = [{},{},{}]
+nested_empty = {"empty"={}}
+with_cmt ={            }#nothing here
+
+=====
+Fields({"empty1": Fields({}), "empty2": Fields({}), "empty_in_array": Items([Fields({"not_empty": Whole(1)}), Fields({})]), "empty_in_array2": Items([Fields({}), Fields({"not_empty": Whole(1)})]), "many_empty": Items([Fields({}), Fields({}), Fields({})]), "nested_empty": Fields({"empty": Fields({})}), "with_cmt": Fields({})})
+=====
+black = { python=">3.6", version=">=18.9b0", allow_prereleases=true }
+
+=====
+Fields({"black": Fields({"python": Text(">3.6"), "version": Text(">=18.9b0"), "allow_prereleases": Truth(true)})})
+=====
+name        = { first = "Tom", last = "Preston-Werner" }
+point       = { x = 1, y = 2 }
+simple      = { a = 1 }
+str-key     = { "a" = 1 }
+table-array = [{ "a" = 1 }, { "b" = 2 }]
+
+=====
+Fields({"name": Fields({"first": Text("Tom"), "last": Text("Preston-Werner")}), "point": Fields({"x": Whole(1), "y": Whole(2)}), "simple": Fields({"a": Whole(1)}), "str-key": Fields({"a": Whole(1)}), "table-array": Items([Fields({"a": Whole(1)}), Fields({"b": Whole(2)})])})
+=====
+a = {   a.b  =  1   }
+b = {   "a"."b"  =  1   }
+c = {   a   .   b  =  1   }
+d = {   'a'   .   "b"  =  1   }
+e = {a.b=1}
+
+=====
+Fields({"a": Fields({"a": Fields({"b": Whole(1)})}), "b": Fields({"a": Fields({"b": Whole(1)})}), "c": Fields({"a": Fields({"b": Whole(1)})}), "d": Fields({"a": Fields({"b": Whole(1)})}), "e": Fields({"a": Fields({"b": Whole(1)})})})
+=====
+many.dots.here.dot.dot.dot = {a.b.c = 1, a.b.d = 2}
+
+=====
+Fields({"many": Fields({"dots": Fields({"here": Fields({"dot": Fields({"dot": Fields({"dot": Fields({"a": Fields({"b": Fields({"c": Whole(1), "d": Whole(2)})})})})})})})})})
+=====
+[tbl]
+a.b.c = {d.e=1}
+
+[tbl.x]
+a.b.c = {d.e=1}
+
+=====
+Fields({"tbl": Fields({"a": Fields({"b": Fields({"c": Fields({"d": Fields({"e": Whole(1)})})})}), "x": Fields({"a": Fields({"b": Fields({"c": Fields({"d": Fields({"e": Whole(1)})})})})})})})
+=====
+[[arr]]
+t = {a.b=1}
+T = {a.b=1}
+
+[[arr]]
+t = {a.b=2}
+T = {a.b=2}
+
+=====
+Fields({"arr": Items([Fields({"t": Fields({"a": Fields({"b": Whole(1)})}), "T": Fields({"a": Fields({"b": Whole(1)})})}), Fields({"t": Fields({"a": Fields({"b": Whole(2)})}), "T": Fields({"a": Fields({"b": Whole(2)})})})])})
+=====
+arr-1 = [{a.b = 1}]
+arr-2 = ["str", {a.b = 1}]
+
+arr-3 = [{a.b = 1}, {a.b = 2}]
+arr-4 = ["str", {a.b = 1}, {a.b = 2}]
+
+=====
+Fields({"arr-1": Items([Fields({"a": Fields({"b": Whole(1)})})]), "arr-2": Items([Text("str"), Fields({"a": Fields({"b": Whole(1)})})]), "arr-3": Items([Fields({"a": Fields({"b": Whole(1)})}), Fields({"a": Fields({"b": Whole(2)})})]), "arr-4": Items([Text("str"), Fields({"a": Fields({"b": Whole(1)})}), Fields({"a": Fields({"b": Whole(2)})})])})
+=====
+top.dot.dot = [
+	{dot.dot.dot = 1},
+	{dot.dot.dot = 2},
+]
+
+=====
+Fields({"top": Fields({"dot": Fields({"dot": Items([Fields({"dot": Fields({"dot": Fields({"dot": Whole(1)})})}), Fields({"dot": Fields({"dot": Fields({"dot": Whole(2)})})})])})})})
+=====
+arr = [
+	{a.b = [{c.d = 1}]}
+]
+
+=====
+Fields({"arr": Items([Fields({"a": Fields({"b": Items([Fields({"c": Fields({"d": Whole(1)})})])})})])})
+=====
+tbl_multiline = { a = 1, b = """
+multiline
+""", c = """and yet
+another line""", d = 4 }
+
+=====
+Fields({"tbl_multiline": Fields({"a": Whole(1), "b": Text("multiline\n"), "c": Text("and yet\nanother line"), "d": Whole(4)})})
+=====
+tbl_tbl_empty = { tbl_0 = {} }
+tbl_tbl_val   = { tbl_1 = { one = 1 } }
+tbl_arr_tbl   = { arr_tbl = [ { one = 1 } ] }
+arr_tbl_tbl   = [ { tbl = { one = 1 } } ]
+
+# Array-of-array-of-table is interesting because it can only
+# be represented in inline form.
+arr_arr_tbl_empty = [ [ {} ] ]
+arr_arr_tbl_val = [ [ { one = 1 } ] ]
+arr_arr_tbls  = [ [ { one = 1 }, { two = 2 } ] ]
+
+=====
+Fields({"tbl_tbl_empty": Fields({"tbl_0": Fields({})}), "tbl_tbl_val": Fields({"tbl_1": Fields({"one": Whole(1)})}), "tbl_arr_tbl": Fields({"arr_tbl": Items([Fields({"one": Whole(1)})])}), "arr_tbl_tbl": Items([Fields({"tbl": Fields({"one": Whole(1)})})]), "arr_arr_tbl_empty": Items([Items([Fields({})])]), "arr_arr_tbl_val": Items([Items([Fields({"one": Whole(1)})])]), "arr_arr_tbls": Items([Items([Fields({"one": Whole(1)}), Fields({"two": Whole(2)})])])})
+=====
+# TOML 1.1 supports newlines in inline tables and trailing commas.
+
+trailing-comma-1 = {
+	c = 1,
+}
+trailing-comma-2 = { c = 1, }
+
+tbl-1 = {
+	hello = "world",
+	1     = 2,
+	arr   = [1,
+	         2,
+	         3,
+	        ],
+	tbl = {
+		 k = 1,
+	}
+}
+
+tbl-2 = {
+	k = """
+	Hello
+	"""
+}
+
+no-newline-before-brace = {
+a = 1,
+b = 2}
+
+no-newline-before-brace-with-comma = {
+a = 1,
+b = 2,}
+
+=====
+Fields({"trailing-comma-1": Fields({"c": Whole(1)}), "trailing-comma-2": Fields({"c": Whole(1)}), "tbl-1": Fields({"hello": Text("world"), "1": Whole(2), "arr": Items([Whole(1), Whole(2), Whole(3)]), "tbl": Fields({"k": Whole(1)})}), "tbl-2": Fields({"k": Text("\tHello\n\t")}), "no-newline-before-brace": Fields({"a": Whole(1), "b": Whole(2)}), "no-newline-before-brace-with-comma": Fields({"a": Whole(1), "b": Whole(2)})})
+=====
+# Identical to newline.toml, but with comments that shouldn't affect the
+# results.
+
+trailing-comma-1 = {#comment
+	# comment
+	c = 1,#comment
+	#comment
+}#comment
+trailing-comma-2 = { c = 1, }#comment
+
+tbl-1 = {#comment
+	hello = "world",#comment
+	1     = 2,#comment
+	arr   = [1,#comment
+	         2,#comment
+	         3,#comment
+	        ],#comment
+	tbl = {#comment
+		 k = 1,#comment
+	}#comment
+}#comment
+
+tbl-2 = {#comment
+	k = """
+	Hello
+	"""#comment
+}#comment
+
+=====
+Fields({"trailing-comma-1": Fields({"c": Whole(1)}), "trailing-comma-2": Fields({"c": Whole(1)}), "tbl-1": Fields({"hello": Text("world"), "1": Whole(2), "arr": Items([Whole(1), Whole(2), Whole(3)]), "tbl": Fields({"k": Whole(1)})}), "tbl-2": Fields({"k": Text("\tHello\n\t")})})
+=====
+# https://github.com/toml-lang/toml-test/issues/146
+clap-1 = { version = "4"  , features = ["derive", "cargo"] }
+
+# Contains some literal tabs!
+clap-2 = { version = "4"	   	,	  	features = [   "derive" 	  ,  	  "cargo"   ]   , nest   =   {  	  "a"   =   'x'  , 	  'b'   = [ 1.5    ,   9.0  ]  }  }
+
+=====
+Fields({"clap-1": Fields({"version": Text("4"), "features": Items([Text("derive"), Text("cargo")])}), "clap-2": Fields({"version": Text("4"), "features": Items([Text("derive"), Text("cargo")]), "nest": Fields({"a": Text("x"), "b": Items([Real("1.5"), Real("9.0")])})})})
+=====
+# Maximum and minimum safe float64 natural numbers. Mainly here for
+# -int-as-float.
+max_int =  9_007_199_254_740_991
+min_int = -9_007_199_254_740_991
+
+=====
+Fields({"max_int": Whole(9007199254740991), "min_int": Whole(-9007199254740991)})
+=====
+answer = 42
+posanswer = +42
+neganswer = -42
+zero = 0
+
+=====
+Fields({"answer": Whole(42), "posanswer": Whole(42), "neganswer": Whole(-42), "zero": Whole(0)})
+=====
+bin1 = 0b11010110
+bin2 = 0b1_0_1
+
+oct1 = 0o01234567
+oct2 = 0o755
+oct3 = 0o7_6_5
+
+hex1 = 0xDEADBEEF
+hex2 = 0xdeadbeef
+hex3 = 0xdead_beef
+hex4 = 0x00987
+
+=====
+Fields({"bin1": Whole(214), "bin2": Whole(5), "oct1": Whole(342391), "oct2": Whole(493), "oct3": Whole(501), "hex1": Whole(3735928559), "hex2": Whole(3735928559), "hex3": Whole(3735928559), "hex4": Whole(2439)})
+=====
+# int64 "should" be supported, but is not mandatory. It's fine to skip this
+# test.
+int64-max     = 9223372036854775807
+int64-max-neg = -9223372036854775808
+
+=====
+Fields({"int64-max": Whole(9223372036854775807), "int64-max-neg": Whole(-9223372036854775808)})
+=====
+kilo = 1_000
+x = 1_1_1_1
+
+=====
+Fields({"kilo": Whole(1000), "x": Whole(1111)})
+=====
+d1 = 0
+d2 = +0
+d3 = -0
+
+h1 = 0x0
+h2 = 0x00
+h3 = 0x00000
+
+o1 = 0o0
+a2 = 0o00
+a3 = 0o00000
+
+b1 = 0b0
+b2 = 0b00
+b3 = 0b00000
+
+=====
+Fields({"d1": Whole(0), "d2": Whole(0), "d3": Whole(0), "h1": Whole(0), "h2": Whole(0), "h3": Whole(0), "o1": Whole(0), "a2": Whole(0), "a3": Whole(0), "b1": Whole(0), "b2": Whole(0), "b3": Whole(0)})
+=====
+alpha = "a"
+123 = "num"
+000111 = "leading"
+10e3 = "false float"
+one1two2 = "mixed"
+with-dash = "dashed"
+under_score = "___"
+34-11 = 23
+
+[2018_10]
+001 = 1
+
+[a-a-a]
+_ = false
+
+=====
+Fields({"alpha": Text("a"), "123": Text("num"), "000111": Text("leading"), "10e3": Text("false float"), "one1two2": Text("mixed"), "with-dash": Text("dashed"), "under_score": Text("___"), "34-11": Whole(23), "2018_10": Fields({"001": Whole(1)}), "a-a-a": Fields({"_": Truth(false)})})
+=====
+sectioN = "NN"
+
+[section]
+name = "lower"
+NAME = "upper"
+Name = "capitalized"
+
+[Section]
+name = "different section!!"
+"μ" = "greek small letter mu"
+"Μ" = "greek capital letter MU"
+M = "latin letter M"
+
+
+=====
+Fields({"sectioN": Text("NN"), "section": Fields({"name": Text("lower"), "NAME": Text("upper"), "Name": Text("capitalized")}), "Section": Fields({"name": Text("different section!!"), "μ": Text("greek small letter mu"), "Μ": Text("greek capital letter MU"), "M": Text("latin letter M")})})
+=====
+name.first = "Arthur"
+"name".'last' = "Dent"
+
+many.dots.dot.dot.dot = 42
+
+=====
+Fields({"name": Fields({"first": Text("Arthur"), "last": Text("Dent")}), "many": Fields({"dots": Fields({"dot": Fields({"dot": Fields({"dot": Whole(42)})})})})})
+=====
+# Note: this file contains literal tab characters.
+
+# Space are ignored, and key parts can be quoted.
+count.a       = 1
+count . b     = 2
+"count"."c"   = 3
+"count" . "d" = 4
+'count'.'e'   = 5
+'count' . 'f' = 6
+"count".'g'   = 7
+"count" . 'h' = 8
+count.'i'     = 9
+count 	.	 'j'	   = 10
+"count".k     = 11
+"count" . l   = 12
+
+=====
+Fields({"count": Fields({"a": Whole(1), "b": Whole(2), "c": Whole(3), "d": Whole(4), "e": Whole(5), "f": Whole(6), "g": Whole(7), "h": Whole(8), "i": Whole(9), "j": Whole(10), "k": Whole(11), "l": Whole(12)})})
+=====
+top.key = 1
+
+[tbl]
+a.b.c = 42.666
+
+[a.few.dots]
+polka.dot = "again?"
+polka.dance-with = "Dot"
+
+
+=====
+Fields({"top": Fields({"key": Whole(1)}), "tbl": Fields({"a": Fields({"b": Fields({"c": Real("42.666")})})}), "a": Fields({"few": Fields({"dots": Fields({"polka": Fields({"dot": Text("again?"), "dance-with": Text("Dot")})})})})})
+=====
+top.key = 1
+
+[[arr]]
+a.b.c=1
+a.b.d=2
+
+[[arr]]
+a.b.c=3
+a.b.d=4
+
+
+=====
+Fields({"top": Fields({"key": Whole(1)}), "arr": Items([Fields({"a": Fields({"b": Fields({"c": Whole(1), "d": Whole(2)})})}), Fields({"a": Fields({"b": Fields({"c": Whole(3), "d": Whole(4)})})})])})
+=====
+''.x = "empty.x"
+x."" = "x.empty"
+[a]
+"".'' = "empty.empty"
+
+=====
+Fields({"": Fields({"x": Text("empty.x")}), "x": Fields({"": Text("x.empty")}), "a": Fields({"": Fields({"": Text("empty.empty")})})})
+=====
+"" = "blank"
+
+=====
+Fields({"": Text("blank")})
+=====
+'' = "blank"
+
+=====
+Fields({"": Text("blank")})
+=====
+''=0
+
+=====
+Fields({"": Whole(0)})
+=====
+tbl-1     = {"" = 1}
+tbl-2     = {"" = {"" = 1}}
+arr-tbl-1 = [{"" = 2}]
+arr-tbl-2 = [[{"" = 2}]]
+
+=====
+Fields({"tbl-1": Fields({"": Whole(1)}), "tbl-2": Fields({"": Fields({"": Whole(1)})}), "arr-tbl-1": Items([Fields({"": Whole(2)})]), "arr-tbl-2": Items([Items([Fields({"": Whole(2)})])])})
+=====
+tbl-1     = {
+	"" = 1,
+}
+tbl-2 = {
+	"" = {
+		"" = 1,
+	},
+}
+arr-tbl-1 = [
+	{
+		"" = 2,
+	},
+]
+arr-tbl-2 = [
+	[
+		{
+			"" = 2,
+		},
+	],
+]
+
+=====
+Fields({"tbl-1": Fields({"": Whole(1)}), "tbl-2": Fields({"": Fields({"": Whole(1)})}), "arr-tbl-1": Items([Fields({"": Whole(2)})]), "arr-tbl-2": Items([Items([Fields({"": Whole(2)})])])})
+=====
+answer=42
+
+=====
+Fields({"answer": Whole(42)})
+=====
+"\n" = "newline"
+"\b" = "bell"
+"\u00c0" = "latin capital letter A with grave"
+"\"" = "just a quote"
+
+["backsp\b\b"]
+
+["\"quoted\""]
+quote = true
+
+["a.b"."\u00c0"]
+
+=====
+Fields({"\n": Text("newline"), "": Text("bell"), "À": Text("latin capital letter A with grave"), "\"": Text("just a quote"), "backsp": Fields({}), "\"quoted\"": Fields({"quote": Truth(true)}), "a.b": Fields({"À": Fields({})})})
+=====
+# '-' is a valid character in keys: make a key that looks like a date.
+2001-02-03   = 1
+"2001-02-04" = 2
+'2001-02-05' = 3
+
+# Also include datetime and time for good measure; these need to be quoted as
+# ':' isn't a valid bare key.
+"2001-02-06T15:16:17+01:00" = 4
+"2001-02-07T15:16:17"       = 5
+"15:16:17"                  = 6
+
+# Dotted keys
+a.2001-02-08 = 7
+a.2001-02-09.2001-02-10 = 8
+2001-02-11.a.2001-02-12 = 9
+
+# Table names
+[2002-01-02]
+k = 10
+
+[2002-01-02.2024-01-03]
+k = 11
+
+[[2002-01-04]]
+k = 12
+
+=====
+Fields({"2001-02-03": Whole(1), "2001-02-04": Whole(2), "2001-02-05": Whole(3), "2001-02-06T15:16:17+01:00": Whole(4), "2001-02-07T15:16:17": Whole(5), "15:16:17": Whole(6), "a": Fields({"2001-02-08": Whole(7), "2001-02-09": Fields({"2001-02-10": Whole(8)})}), "2001-02-11": Fields({"a": Fields({"2001-02-12": Whole(9)})}), "2002-01-02": Fields({"k": Whole(10), "2024-01-03": Fields({"k": Whole(11)})}), "2002-01-04": Items([Fields({"k": Whole(12)})])})
+=====
+1     = true
+
+=====
+Fields({"1": Truth(true)})
+=====
+1.2   = true
+
+=====
+Fields({"1": Fields({"2": Truth(true)})})
+=====
+0123  = true
+
+=====
+Fields({"0123": Truth(true)})
+=====
+01.23 = true
+
+=====
+Fields({"01": Fields({"23": Truth(true)})})
+=====
+23.01 = true
+
+=====
+Fields({"23": Fields({"01": Truth(true)})})
+=====
+-1    = true
+
+=====
+Fields({"-1": Truth(true)})
+=====
+-01   = true
+
+=====
+Fields({"-01": Truth(true)})
+=====
+1  = 'one'
+01 = 'zero one'
+
+=====
+Fields({"1": Text("one"), "01": Text("zero one")})
+=====
+plain = 1
+"with.dot" = 2
+
+[plain_table]
+plain = 3
+"with.dot" = 4
+
+[table.withdot]
+plain = 5
+"key.with.dots" = 6
+"escaped\u002edot" = 7
+
+=====
+Fields({"plain": Whole(1), "with.dot": Whole(2), "plain_table": Fields({"plain": Whole(3), "with.dot": Whole(4)}), "table": Fields({"withdot": Fields({"plain": Whole(5), "key.with.dots": Whole(6), "escaped.dot": Whole(7)})})})
+=====
+
+"\u0000" = "null"
+'\u0000' = "different key"
+"\u0008 \u000c \U00000041 \u007f \u0080 \u00ff \ud7ff \ue000 \uffff \U00010000 \U0010ffff" = "escaped key"
+
+"~  ÿ ퟿  ￿ 𐀀 􏿿" = "basic key"
+'l ~  ÿ ퟿  ￿ 𐀀 􏿿' = "literal key"
+
+=====
+Fields({" ": Text("null"), "\\u0000": Text("different key"), "  A   ÿ ퟿  ￿ 𐀀 􏿿": Text("escaped key"), "~  ÿ ퟿  ￿ 𐀀 􏿿": Text("basic key"), "l ~  ÿ ퟿  ￿ 𐀀 􏿿": Text("literal key")})
+=====
+# Keep whitespace inside quotes keys at all positions.
+"a b"   = 1
+" c d " = 2
+"  much 		  whitespace  	\n  \r\n  " = 3
+
+[ " tbl " ]
+"\ttab\ttab\t" = "tab"
+
+=====
+Fields({"a b": Whole(1), " c d ": Whole(2), "  much \t\t  whitespace  \t\n  \n  ": Whole(3), " tbl ": Fields({"\ttab\ttab\t": Text("tab")})})
+=====
+"=~!@$^&*()_+-`1234567890[]|/?><.,;:'=" = 1
+
+=====
+Fields({"=~!@\$^&*()_+-`1234567890[]|/?><.,;:'=": Whole(1)})
+=====
+false = false
+true = 1
+inf = 100000000
+nan = "ceci n'est pas un nombre"
+
+
+=====
+Fields({"false": Truth(false), "true": Whole(1), "inf": Whole(100000000), "nan": Text("ceci n'est pas un nombre")})
+=====
+# Table and keys can start with any character; there is no requirement for it to
+# start with a letter.
+
+[-key]
+-key = 1
+
+[_key]
+_key = 2
+
+[1key]
+1key = 3
+
+[-]
+- = 4
+
+[_]
+_ = 5
+
+[1] 
+1 = 6
+
+[---] 
+--- = 7
+
+[___]
+___ = 8
+
+[111]
+111 = 9
+
+[inline]
+--- = {--- = 10, ___ = 11, 111 = 12}
+
+=====
+Fields({"-key": Fields({"-key": Whole(1)}), "_key": Fields({"_key": Whole(2)}), "1key": Fields({"1key": Whole(3)}), "-": Fields({"-": Whole(4)}), "_": Fields({"_": Whole(5)}), "1": Fields({"1": Whole(6)}), "---": Fields({"---": Whole(7)}), "___": Fields({"___": Whole(8)}), "111": Fields({"111": Whole(9)}), "inline": Fields({"---": Fields({"---": Whole(10), "___": Whole(11), "111": Whole(12)})})})
+=====
+0=0
+
+=====
+Fields({"0": Whole(0)})
+=====
+# Test multibyte throughout
+
+# Tèƨƭ ƒïℓè ƒôř TÓM£
+# Óñℓ¥ ƭλïƨ ôñè ƭřïèƨ ƭô è₥úℓáƭè á TÓM£ ƒïℓè ωřïƭƭèñ β¥ á úƨèř ôƒ ƭλè ƙïñδ ôƒ ƥářƨèř ωřïƭèřƨ ƥřôβáβℓ¥ λáƭè
+
+['𝐭𝐛𝐥']
+string = "𝓼𝓽𝓻𝓲𝓷𝓰 - #"          # " 𝓼𝓽𝓻𝓲𝓷𝓰
+	['𝐭𝐛𝐥'.sub]
+	'𝕒𝕣𝕣𝕒𝕪' = [ "] ", " # "]      # ] 𝓪𝓻𝓻𝓪𝔂
+	'𝕒𝕣𝕣𝕒𝕪𝟚' = [ "Tèƨƭ #11 ]ƥřôƲèδ ƭλáƭ", "Éжƥèřï₥èñƭ #9 ωáƨ á ƨúççèƨƨ" ]
+	# Ýôú δïδñ'ƭ ƭλïñƙ ïƭ'δ áƨ èáƨ¥ áƨ çλúçƙïñϱ ôúƭ ƭλè ℓáƨƭ #, δïδ ¥ôú?
+	another_test_string = "§á₥è ƭλïñϱ, βúƭ ωïƭλ á ƨƭřïñϱ #"
+	escapes = " Âñδ ωλèñ \"'ƨ ářè ïñ ƭλè ƨƭřïñϱ, áℓôñϱ ωïƭλ # \""   # "áñδ çô₥₥èñƭƨ ářè ƭλèřè ƭôô"
+	# Tλïñϱƨ ωïℓℓ ϱèƭ λářδèř
+		['𝐭𝐛𝐥'.sub."βïƭ#"]
+		"ωλáƭ?" = "Ýôú δôñ'ƭ ƭλïñƙ ƨô₥è úƨèř ωôñ'ƭ δô ƭλáƭ?"
+		multi_line_array = [
+			"]",
+			# ] Óλ ¥èƨ Ì δïδ
+			]
+
+=====
+Fields({"𝐭𝐛𝐥": Fields({"string": Text("𝓼𝓽𝓻𝓲𝓷𝓰 - #"), "sub": Fields({"𝕒𝕣𝕣𝕒𝕪": Items([Text("] "), Text(" # ")]), "𝕒𝕣𝕣𝕒𝕪𝟚": Items([Text("Tèƨƭ #11 ]ƥřôƲèδ ƭλáƭ"), Text("Éжƥèřï₥èñƭ #9 ωáƨ á ƨúççèƨƨ")]), "another_test_string": Text("§á₥è ƭλïñϱ, βúƭ ωïƭλ á ƨƭřïñϱ #"), "escapes": Text(" Âñδ ωλèñ \"'ƨ ářè ïñ ƭλè ƨƭřïñϱ, áℓôñϱ ωïƭλ # \""), "βïƭ#": Fields({"ωλáƭ?": Text("Ýôú δôñ'ƭ ƭλïñƙ ƨô₥è úƨèř ωôñ'ƭ δô ƭλáƭ?"), "multi_line_array": Items([Text("]")])})})})})
+=====
+os = "DOS"
+newline = "crlf"
+
+=====
+Fields({"os": Text("DOS"), "newline": Text("crlf")})
+=====
+os = "unix"
+newline = "lf"
+
+=====
+Fields({"os": Text("unix"), "newline": Text("lf")})
+=====
+# This is a full-line comment
+key = "value"  # This is a comment at the end of a line
+another = "# This is not a comment"
+
+=====
+Fields({"key": Text("value"), "another": Text("# This is not a comment")})
+=====
+key = "value"
+
+=====
+Fields({"key": Text("value")})
+=====
+# RECOMMENDED
+
+apple.type = "fruit"
+apple.skin = "thin"
+apple.color = "red"
+
+orange.type = "fruit"
+orange.skin = "thick"
+orange.color = "orange"
+
+=====
+Fields({"apple": Fields({"type": Text("fruit"), "skin": Text("thin"), "color": Text("red")}), "orange": Fields({"type": Text("fruit"), "skin": Text("thick"), "color": Text("orange")})})
+=====
+3.14159 = "pi"
+
+=====
+Fields({"3": Fields({"14159": Text("pi")})})
+=====
+str = "I'm a string. \"You can quote me\". Name\tJos\xE9\nLocation\tSF."
+
+=====
+Fields({"str": Text("I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF.")})
+=====
+str1 = """
+Roses are red
+Violets are blue"""
+
+=====
+Fields({"str1": Text("Roses are red\nViolets are blue")})
+=====
+# On a Unix system, the above multi-line string will most likely be the same as:
+str2 = "Roses are red\nViolets are blue"
+
+# On a Windows system, it will most likely be equivalent to:
+str3 = "Roses are red\r\nViolets are blue"
+
+=====
+Fields({"str2": Text("Roses are red\nViolets are blue"), "str3": Text("Roses are red\nViolets are blue")})
+=====
+# The following strings are byte-for-byte equivalent:
+str1 = "The quick brown fox jumps over the lazy dog."
+
+str2 = """
+The quick brown \
+
+
+  fox jumps over \
+    the lazy dog."""
+
+str3 = """\
+       The quick brown \
+       fox jumps over \
+       the lazy dog.\
+       """
+
+=====
+Fields({"str1": Text("The quick brown fox jumps over the lazy dog."), "str2": Text("The quick brown fox jumps over the lazy dog."), "str3": Text("The quick brown fox jumps over the lazy dog.")})
+=====
+str4 = """Here are two quotation marks: "". Simple enough."""
+# str5 = """Here are three quotation marks: """."""  # INVALID
+str5 = """Here are three quotation marks: ""\"."""
+str6 = """Here are fifteen quotation marks: ""\"""\"""\"""\"""\"."""
+
+# "This," she said, "is just a pointless statement."
+str7 = """"This," she said, "is just a pointless statement.""""
+
+=====
+Fields({"str4": Text("Here are two quotation marks: \"\". Simple enough."), "str5": Text("Here are three quotation marks: \"\"\"."), "str6": Text("Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"."), "str7": Text("\"This,\" she said, \"is just a pointless statement.\"")})
+=====
+# What you see is what you get.
+winpath  = 'C:\Users\nodejs\templates'
+winpath2 = '\\ServerX\admin$\system32\'
+quoted   = 'Tom "Dubs" Preston-Werner'
+regex    = '<\i\c*\s*>'
+
+=====
+Fields({"winpath": Text("C:\\Users\\nodejs\\templates"), "winpath2": Text("\\\\ServerX\\admin\$\\system32\\"), "quoted": Text("Tom \"Dubs\" Preston-Werner"), "regex": Text("<\\i\\c*\\s*>")})
+=====
+regex2 = '''I [dw]on't need \d{2} apples'''
+lines  = '''
+The first newline is
+trimmed in literal strings.
+   All other whitespace
+   is preserved.
+'''
+
+=====
+Fields({"regex2": Text("I [dw]on't need \\d{2} apples"), "lines": Text("The first newline is\ntrimmed in literal strings.\n   All other whitespace\n   is preserved.\n")})
+=====
+quot15 = '''Here are fifteen quotation marks: """""""""""""""'''
+
+# apos15 = '''Here are fifteen apostrophes: ''''''''''''''''''  # INVALID
+apos15 = "Here are fifteen apostrophes: '''''''''''''''"
+
+# 'That,' she said, 'is still pointless.'
+str = ''''That,' she said, 'is still pointless.''''
+
+=====
+Fields({"quot15": Text("Here are fifteen quotation marks: \"\"\"\"\"\"\"\"\"\"\"\"\"\"\""), "apos15": Text("Here are fifteen apostrophes: '''''''''''''''"), "str": Text("'That,' she said, 'is still pointless.'")})
+=====
+int1 = +99
+int2 = 42
+int3 = 0
+int4 = -17
+
+=====
+Fields({"int1": Whole(99), "int2": Whole(42), "int3": Whole(0), "int4": Whole(-17)})
+=====
+int5 = 1_000
+int6 = 5_349_221
+int7 = 53_49_221  # Indian number system grouping
+int8 = 1_2_3_4_5  # VALID but discouraged
+
+=====
+Fields({"int5": Whole(1000), "int6": Whole(5349221), "int7": Whole(5349221), "int8": Whole(12345)})
+=====
+# hexadecimal with prefix `0x`
+hex1 = 0xDEADBEEF
+hex2 = 0xdeadbeef
+hex3 = 0xdead_beef
+
+# octal with prefix `0o`
+oct1 = 0o01234567
+oct2 = 0o755 # useful for Unix file permissions
+
+# binary with prefix `0b`
+bin1 = 0b11010110
+
+=====
+Fields({"hex1": Whole(3735928559), "hex2": Whole(3735928559), "hex3": Whole(3735928559), "oct1": Whole(342391), "oct2": Whole(493), "bin1": Whole(214)})
+=====
+# fractional
+flt1 = +1.0
+flt2 = 3.1415
+flt3 = -0.01
+
+# exponent
+flt4 = 5e+22
+flt5 = 1e06
+flt6 = -2E-2
+
+# both
+flt7 = 6.626e-34
+
+=====
+Fields({"flt1": Real("1.0"), "flt2": Real("3.1415"), "flt3": Real("-0.01"), "flt4": Real("5e+22"), "flt5": Real("1e06"), "flt6": Real("-2E-2"), "flt7": Real("6.626e-34")})
+=====
+flt8 = 224_617.445_991_228
+
+=====
+Fields({"flt8": Real("224617.445991228")})
+=====
+# infinity
+sf1 = inf  # positive infinity
+sf2 = +inf # positive infinity
+sf3 = -inf # negative infinity
+
+# not a number
+sf4 = nan  # actual sNaN/qNaN encoding is implementation-specific
+sf5 = +nan # same as `nan`
+sf6 = -nan # valid, actual encoding is implementation-specific
+
+=====
+Fields({"sf1": Real("inf"), "sf2": Real("inf"), "sf3": Real("-inf"), "sf4": Real("nan"), "sf5": Real("nan"), "sf6": Real("nan")})
+=====
+bool1 = true
+bool2 = false
+
+=====
+Fields({"bool1": Truth(true), "bool2": Truth(false)})
+=====
+odt1 = 1979-05-27T07:32:00Z
+odt2 = 1979-05-27T00:32:00-07:00
+odt3 = 1979-05-27T00:32:00.5-07:00
+odt4 = 1979-05-27T00:32:00.999-07:00
+
+=====
+Fields({"odt1": Date("1979-05-27T07:32:00Z"), "odt2": Date("1979-05-27T00:32:00-07:00"), "odt3": Date("1979-05-27T00:32:00.5-07:00"), "odt4": Date("1979-05-27T00:32:00.999-07:00")})
+=====
+odt4 = 1979-05-27 07:32:00Z
+
+=====
+Fields({"odt4": Date("1979-05-27 07:32:00Z")})
+=====
+odt5 = 1979-05-27 07:32Z
+odt6 = 1979-05-27 07:32-07:00
+
+=====
+Fields({"odt5": Date("1979-05-27 07:32Z"), "odt6": Date("1979-05-27 07:32-07:00")})
+=====
+key = "value"
+bare_key = "value"
+bare-key = "value"
+1234 = "value"
+
+=====
+Fields({"key": Text("value"), "bare_key": Text("value"), "bare-key": Text("value"), "1234": Text("value")})
+=====
+ldt1 = 1979-05-27T07:32:00
+ldt2 = 1979-05-27T07:32:00.5
+ldt3 = 1979-05-27T00:32:00.999
+
+=====
+Fields({"ldt1": Date("1979-05-27T07:32:00"), "ldt2": Date("1979-05-27T07:32:00.5"), "ldt3": Date("1979-05-27T00:32:00.999")})
+=====
+ldt3 = 1979-05-27T07:32
+
+=====
+Fields({"ldt3": Date("1979-05-27T07:32")})
+=====
+ld1 = 1979-05-27
+
+=====
+Fields({"ld1": Date("1979-05-27")})
+=====
+lt1 = 07:32:00
+lt2 = 00:32:00.5
+lt3 = 00:32:00.999
+
+=====
+Fields({"lt1": Date("07:32:00"), "lt2": Date("00:32:00.5"), "lt3": Date("00:32:00.999")})
+=====
+lt3 = 07:32
+
+=====
+Fields({"lt3": Date("07:32")})
+=====
+integers = [ 1, 2, 3 ]
+colors = [ "red", "yellow", "green" ]
+nested_arrays_of_ints = [ [ 1, 2 ], [3, 4, 5] ]
+nested_mixed_array = [ [ 1, 2 ], ["a", "b", "c"] ]
+string_array = [ "all", 'strings', """are the same""", '''type''' ]
+
+# Mixed-type arrays are allowed
+numbers = [ 0.1, 0.2, 0.5, 1, 2, 5 ]
+contributors = [
+  "Foo Bar <foo@example.com>",
+  { name = "Baz Qux", email = "bazqux@example.com", url = "https://example.com/bazqux" }
+]
+
+=====
+Fields({"integers": Items([Whole(1), Whole(2), Whole(3)]), "colors": Items([Text("red"), Text("yellow"), Text("green")]), "nested_arrays_of_ints": Items([Items([Whole(1), Whole(2)]), Items([Whole(3), Whole(4), Whole(5)])]), "nested_mixed_array": Items([Items([Whole(1), Whole(2)]), Items([Text("a"), Text("b"), Text("c")])]), "string_array": Items([Text("all"), Text("strings"), Text("are the same"), Text("type")]), "numbers": Items([Real("0.1"), Real("0.2"), Real("0.5"), Whole(1), Whole(2), Whole(5)]), "contributors": Items([Text("Foo Bar <foo@example.com>"), Fields({"name": Text("Baz Qux"), "email": Text("bazqux@example.com"), "url": Text("https://example.com/bazqux")})])})
+=====
+integers2 = [
+  1, 2, 3
+]
+
+integers3 = [
+  1,
+  2, # this is ok
+]
+
+=====
+Fields({"integers2": Items([Whole(1), Whole(2), Whole(3)]), "integers3": Items([Whole(1), Whole(2)])})
+=====
+[table]
+
+=====
+Fields({"table": Fields({})})
+=====
+[table-1]
+key1 = "some string"
+key2 = 123
+
+[table-2]
+key1 = "another string"
+key2 = 456
+
+=====
+Fields({"table-1": Fields({"key1": Text("some string"), "key2": Whole(123)}), "table-2": Fields({"key1": Text("another string"), "key2": Whole(456)})})
+=====
+[dog."tater.man"]
+type.name = "pug"
+
+=====
+Fields({"dog": Fields({"tater.man": Fields({"type": Fields({"name": Text("pug")})})})})
+=====
+"127.0.0.1" = "value"
+"character encoding" = "value"
+"ʎǝʞ" = "value"
+'key2' = "value"
+'quoted "value"' = "value"
+
+=====
+Fields({"127.0.0.1": Text("value"), "character encoding": Text("value"), "ʎǝʞ": Text("value"), "key2": Text("value"), "quoted \"value\"": Text("value")})
+=====
+[a.b.c]            # this is best practice
+[ d.e.f ]          # same as [d.e.f]
+[ g .  h  . i ]    # same as [g.h.i]
+[ j . "ʞ" . 'l' ]  # same as [j."ʞ".'l']
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({})})}), "d": Fields({"e": Fields({"f": Fields({})})}), "g": Fields({"h": Fields({"i": Fields({})})}), "j": Fields({"ʞ": Fields({"l": Fields({})})})})
+=====
+# [x] you
+# [x.y] don't
+# [x.y.z] need these
+[x.y.z.w] # for this to work
+
+[x] # defining a super-table afterward is ok
+
+=====
+Fields({"x": Fields({"y": Fields({"z": Fields({"w": Fields({})})})})})
+=====
+# VALID BUT DISCOURAGED
+[fruit.apple]
+[animal]
+[fruit.orange]
+
+=====
+Fields({"fruit": Fields({"apple": Fields({}), "orange": Fields({})}), "animal": Fields({})})
+=====
+# RECOMMENDED
+[fruit.apple]
+[fruit.orange]
+[animal]
+
+=====
+Fields({"fruit": Fields({"apple": Fields({}), "orange": Fields({})}), "animal": Fields({})})
+=====
+# Top-level table begins.
+name = "Fido"
+breed = "pug"
+
+# Top-level table ends.
+[owner]
+name = "Regina Dogman"
+member_since = 1999-08-04
+
+=====
+Fields({"name": Text("Fido"), "breed": Text("pug"), "owner": Fields({"name": Text("Regina Dogman"), "member_since": Date("1999-08-04")})})
+=====
+fruit.apple.color = "red"
+# Defines a table named fruit
+# Defines a table named fruit.apple
+
+fruit.apple.taste.sweet = true
+# Defines a table named fruit.apple.taste
+# fruit and fruit.apple were already created
+
+=====
+Fields({"fruit": Fields({"apple": Fields({"color": Text("red"), "taste": Fields({"sweet": Truth(true)})})})})
+=====
+[fruit]
+apple.color = "red"
+apple.taste.sweet = true
+
+# [fruit.apple]  # INVALID
+# [fruit.apple.taste]  # INVALID
+
+[fruit.apple.texture]  # you can add sub-tables
+smooth = true
+
+=====
+Fields({"fruit": Fields({"apple": Fields({"color": Text("red"), "taste": Fields({"sweet": Truth(true)}), "texture": Fields({"smooth": Truth(true)})})})})
+=====
+name = { first = "Tom", last = "Preston-Werner" }
+point = {x=1, y=2}
+animal = { type.name = "pug" }
+contact = {
+    personal = {
+        name = "Donald Duck",
+        email = "donald@duckburg.com",
+    },
+    work = {
+        name = "Coin cleaner",
+        email = "donald@ScroogeCorp.com",
+    },
+}
+
+=====
+Fields({"name": Fields({"first": Text("Tom"), "last": Text("Preston-Werner")}), "point": Fields({"x": Whole(1), "y": Whole(2)}), "animal": Fields({"type": Fields({"name": Text("pug")})}), "contact": Fields({"personal": Fields({"name": Text("Donald Duck"), "email": Text("donald@duckburg.com")}), "work": Fields({"name": Text("Coin cleaner"), "email": Text("donald@ScroogeCorp.com")})})})
+=====
+[name]
+first = "Tom"
+last = "Preston-Werner"
+
+[point]
+x = 1
+y = 2
+
+[animal]
+type.name = "pug"
+
+[contact.personal]
+name = "Donald Duck"
+email = "donald@duckburg.com"
+
+[contact.work]
+name = "Coin cleaner"
+email = "donald@ScroogeCorp.com"
+
+=====
+Fields({"name": Fields({"first": Text("Tom"), "last": Text("Preston-Werner")}), "point": Fields({"x": Whole(1), "y": Whole(2)}), "animal": Fields({"type": Fields({"name": Text("pug")})}), "contact": Fields({"personal": Fields({"name": Text("Donald Duck"), "email": Text("donald@duckburg.com")}), "work": Fields({"name": Text("Coin cleaner"), "email": Text("donald@ScroogeCorp.com")})})})
+=====
+[product]
+type = { name = "Nail" }
+# type.edible = false  # INVALID
+
+=====
+Fields({"product": Fields({"type": Fields({"name": Text("Nail")})})})
+=====
+[product]
+type.name = "Nail"
+# type = { edible = false }  # INVALID
+
+=====
+Fields({"product": Fields({"type": Fields({"name": Text("Nail")})})})
+=====
+[[product]]
+name = "Hammer"
+sku = 738594937
+
+[[product]]  # empty table within the array
+
+[[product]]
+name = "Nail"
+sku = 284758393
+
+color = "gray"
+
+=====
+Fields({"product": Items([Fields({"name": Text("Hammer"), "sku": Whole(738594937)}), Fields({}), Fields({"name": Text("Nail"), "sku": Whole(284758393), "color": Text("gray")})])})
+=====
+[[fruits]]
+name = "apple"
+
+[fruits.physical]  # subtable
+color = "red"
+shape = "round"
+
+[[fruits.varieties]]  # nested array of tables
+name = "red delicious"
+
+[[fruits.varieties]]
+name = "granny smith"
+
+
+[[fruits]]
+name = "banana"
+
+[[fruits.varieties]]
+name = "plantain"
+
+=====
+Fields({"fruits": Items([Fields({"name": Text("apple"), "physical": Fields({"color": Text("red"), "shape": Text("round")}), "varieties": Items([Fields({"name": Text("red delicious")}), Fields({"name": Text("granny smith")})])}), Fields({"name": Text("banana"), "varieties": Items([Fields({"name": Text("plantain")})])})])})
+=====
+points = [ { x = 1, y = 2, z = 3 },
+           { x = 7, y = 8, z = 9 },
+           { x = 2, y = 4, z = 8 } ]
+
+=====
+Fields({"points": Items([Fields({"x": Whole(1), "y": Whole(2), "z": Whole(3)}), Fields({"x": Whole(7), "y": Whole(8), "z": Whole(9)}), Fields({"x": Whole(2), "y": Whole(4), "z": Whole(8)})])})
+=====
+name = "Orange"
+physical.color = "orange"
+physical.shape = "round"
+site."google.com" = true
+
+=====
+Fields({"name": Text("Orange"), "physical": Fields({"color": Text("orange"), "shape": Text("round")}), "site": Fields({"google.com": Truth(true)})})
+=====
+fruit.name = "banana"       # this is best practice
+fruit. color = "yellow"     # same as fruit.color
+fruit . flavor = "banana"   # same as fruit.flavor
+
+=====
+Fields({"fruit": Fields({"name": Text("banana"), "color": Text("yellow"), "flavor": Text("banana")})})
+=====
+# This makes the key "fruit" into a table.
+fruit.apple.smooth = true
+
+# So then you can add to the table "fruit" like so:
+fruit.orange = 2
+
+=====
+Fields({"fruit": Fields({"apple": Fields({"smooth": Truth(true)}), "orange": Whole(2)})})
+=====
+# VALID BUT DISCOURAGED
+
+apple.type = "fruit"
+orange.type = "fruit"
+
+apple.skin = "thin"
+orange.skin = "thick"
+
+apple.color = "red"
+orange.color = "orange"
+
+=====
+Fields({"apple": Fields({"type": Text("fruit"), "skin": Text("thin"), "color": Text("red")}), "orange": Fields({"type": Text("fruit"), "skin": Text("thick"), "color": Text("orange")})})
+=====
+# This is a TOML document. Boom.
+
+title = "TOML Example"
+
+[owner]
+name = "Lance Uppercut"
+dob = 1979-05-27T07:32:00-08:00 # First class dates? Why not?
+
+[database]
+server = "192.168.1.1"
+ports = [ 8001, 8001, 8002 ]
+connection_max = 5000
+enabled = true
+
+[servers]
+
+  # You can indent as you please. Tabs or spaces. TOML don't care.
+  [servers.alpha]
+  ip = "10.0.0.1"
+  dc = "eqdc10"
+
+  [servers.beta]
+  ip = "10.0.0.2"
+  dc = "eqdc10"
+
+[clients]
+data = [ ["gamma", "delta"], [1, 2] ]
+
+# Line breaks are OK when inside arrays
+hosts = [
+  "alpha",
+  "omega"
+]
+
+=====
+Fields({"title": Text("TOML Example"), "owner": Fields({"name": Text("Lance Uppercut"), "dob": Date("1979-05-27T07:32:00-08:00")}), "database": Fields({"server": Text("192.168.1.1"), "ports": Items([Whole(8001), Whole(8001), Whole(8002)]), "connection_max": Whole(5000), "enabled": Truth(true)}), "servers": Fields({"alpha": Fields({"ip": Text("10.0.0.1"), "dc": Text("eqdc10")}), "beta": Fields({"ip": Text("10.0.0.2"), "dc": Text("eqdc10")})}), "clients": Fields({"data": Items([Items([Text("gamma"), Text("delta")]), Items([Whole(1), Whole(2)])]), "hosts": Items([Text("alpha"), Text("omega")])})})
+=====
+#Useless spaces eliminated.
+title="TOML Example"
+[owner]
+name="Lance Uppercut"
+dob=1979-05-27T07:32:00-08:00#First class dates
+[database]
+server="192.168.1.1"
+ports=[8001,8001,8002]
+connection_max=5000
+enabled=true
+[servers]
+[servers.alpha]
+ip="10.0.0.1"
+dc="eqdc10"
+[servers.beta]
+ip="10.0.0.2"
+dc="eqdc10"
+[clients]
+data=[["gamma","delta"],[1,2]]
+hosts=[
+"alpha",
+"omega"
+]
+
+=====
+Fields({"title": Text("TOML Example"), "owner": Fields({"name": Text("Lance Uppercut"), "dob": Date("1979-05-27T07:32:00-08:00")}), "database": Fields({"server": Text("192.168.1.1"), "ports": Items([Whole(8001), Whole(8001), Whole(8002)]), "connection_max": Whole(5000), "enabled": Truth(true)}), "servers": Fields({"alpha": Fields({"ip": Text("10.0.0.1"), "dc": Text("eqdc10")}), "beta": Fields({"ip": Text("10.0.0.2"), "dc": Text("eqdc10")})}), "clients": Fields({"data": Items([Items([Text("gamma"), Text("delta")]), Items([Whole(1), Whole(2)])]), "hosts": Items([Text("alpha"), Text("omega")])})})
+=====
+# Escape "
+test = "\"one\""
+
+=====
+Fields({"test": Text("\"one\"")})
+=====
+# Escape \ and then "
+test = "\\\"one"
+
+=====
+Fields({"test": Text("\\\"one")})
+=====
+# Escape \ four times and then "
+test = "\\\\\\\\\"one"
+
+=====
+Fields({"test": Text("\\\\\\\\\"one")})
+=====
+answer = ""
+
+=====
+Fields({"answer": Text("")})
+=====
+beee = """
+heeee
+geeee\  
+
+
+      """
+
+=====
+Fields({"beee": Text("heeee\ngeeee")})
+=====
+esc = "\e There is no escape! \e"
+
+=====
+Fields({"esc": Text(" There is no escape! ")})
+=====
+end_esc = "String does not end here\" but ends here\\"
+lit_end_esc = 'String ends here\'
+
+multiline_unicode = """
+\u00a0"""
+
+multiline_not_unicode = """
+\\u0041"""
+
+multiline_end_esc = """When will it end? \"""...""\" should be here\""""
+
+lit_multiline_not_unicode = '''
+\u007f'''
+
+lit_multiline_end = '''There is no escape\'''
+
+=====
+Fields({"end_esc": Text("String does not end here\" but ends here\\"), "lit_end_esc": Text("String ends here\\"), "multiline_unicode": Text(" "), "multiline_not_unicode": Text("\\u0041"), "multiline_end_esc": Text("When will it end? \"\"\"...\"\"\" should be here\""), "lit_multiline_not_unicode": Text("\\u007f"), "lit_multiline_end": Text("There is no escape\\")})
+=====
+answer = "\\x64"
+
+=====
+Fields({"answer": Text("\\x64")})
+=====
+backspace     = "|\b."
+tab           = "|\t."
+newline       = "|\n."
+formfeed      = "|\f."
+carriage      = "|\r."
+quote         = "|\"."
+backslash     = "|\\."
+delete        = "|\u007F."
+unitseparator = "|\u001F."
+
+# \u is escaped, so should NOT be interperted as a \u escape.
+notunicode1   = "|\\u."
+notunicode2   = "|\u005Cu."
+notunicode3   = "|\\u0075."
+notunicode4   = "|\\\u0075."
+
+=====
+Fields({"backspace": Text("|."), "tab": Text("|\t."), "newline": Text("|\n."), "formfeed": Text("|."), "carriage": Text("|."), "quote": Text("|\"."), "backslash": Text("|\\."), "delete": Text("|."), "unitseparator": Text("|."), "notunicode1": Text("|\\u."), "notunicode2": Text("|\\u."), "notunicode3": Text("|\\u0075."), "notunicode4": Text("|\\u.")})
+=====
+# \x for the first 255 codepoints
+
+whitespace      = "\x20 \x09 \x1b \x0d\x0a"
+bs              = "\x7f"
+nul             = "\x00"
+hello           = "\x68\x65\x6c\x6c\x6f\x0a"
+higher-than-127 = "S\xf8rmirb\xe6ren"
+
+multiline = """
+\x20 \x09 \x1b \x0d\x0a
+\x7f
+\x00
+\x68\x65\x6c\x6c\x6f\x0a
+\x53\xF8\x72\x6D\x69\x72\x62\xE6\x72\x65\x6E
+"""
+
+# Not inside literals.
+literal = '\x20 \x09 \x0d\x0a'
+multiline-literal = '''
+\x20 \x09 \x0d\x0a
+'''
+
+=====
+Fields({"whitespace": Text("  \t  \n"), "bs": Text(""), "nul": Text(" "), "hello": Text("hello\n"), "higher-than-127": Text("Sørmirbæren"), "multiline": Text("  \t  \n\n\n \nhello\n\nSørmirbæren\n"), "literal": Text("\\x20 \\x09 \\x0d\\x0a"), "multiline-literal": Text("\\x20 \\x09 \\x0d\\x0a\n")})
+=====
+# Test each multibyte length: 2, 3, and 4 bytes:
+# ɑ € 𐫱
+
+basic    = "ɑ € 𐫱 ɑ€𐫱"
+raw      = 'ɑ € 𐫱 ɑ€𐫱'
+ml-basic = """ɑ € 𐫱 ɑ€𐫱"""
+ml-raw   = '''ɑ € 𐫱 ɑ€𐫱'''
+
+=====
+Fields({"basic": Text("ɑ € 𐫱 ɑ€𐫱"), "raw": Text("ɑ € 𐫱 ɑ€𐫱"), "ml-basic": Text("ɑ € 𐫱 ɑ€𐫱"), "ml-raw": Text("ɑ € 𐫱 ɑ€𐫱")})
+=====
+# Test each multibyte length: 2, 3, and 4 bytes:
+# ɑ € 𐫱
+
+basic-1    = "\u0251 \u20ac \U00010AF1 \u0251\u20ac\U00010AF1"
+ml-basic-1 = """\u0251 \u20ac \U00010AF1 \u0251\u20ac\U00010AF1"""
+
+# Again, but only using \U
+basic-2    = "\U00000251 \U000020ac \U00010AF1 \U00000251\U000020ac\U00010AF1"
+ml-basic-2 = """\U00000251 \U000020ac \U00010AF1 \U00000251\U000020ac\U00010AF1"""
+
+=====
+Fields({"basic-1": Text("ɑ € 𐫱 ɑ€𐫱"), "ml-basic-1": Text("ɑ € 𐫱 ɑ€𐫱"), "basic-2": Text("ɑ € 𐫱 ɑ€𐫱"), "ml-basic-2": Text("ɑ € 𐫱 ɑ€𐫱")})
+=====
+# NOTE: this file includes some literal tab characters.
+
+equivalent_one = "The quick brown fox jumps over the lazy dog."
+equivalent_two = """
+The quick brown \
+
+
+  fox jumps over \
+    the lazy dog."""
+
+equivalent_three = """\
+       The quick brown \
+       fox jumps over \
+       the lazy dog.\
+       """
+
+whitespace-after-bs = """\
+       The quick brown \
+       fox jumps over \   
+       the lazy dog.\	
+       """
+
+no-space = """a\
+    b"""
+
+# Has tab character.
+keep-ws-before = """a   	\
+   b"""
+
+escape-bs-1 = """a \\
+b"""
+
+escape-bs-2 = """a \\\
+b"""
+
+escape-bs-3 = """a \\\\
+  b"""
+
+=====
+Fields({"equivalent_one": Text("The quick brown fox jumps over the lazy dog."), "equivalent_two": Text("The quick brown fox jumps over the lazy dog."), "equivalent_three": Text("The quick brown fox jumps over the lazy dog."), "whitespace-after-bs": Text("The quick brown fox jumps over the lazy dog."), "no-space": Text("ab"), "keep-ws-before": Text("a   \tb"), "escape-bs-1": Text("a \\\nb"), "escape-bs-2": Text("a \\b"), "escape-bs-3": Text("a \\\\\n  b")})
+=====
+empty-1 = """"""
+
+# A newline immediately following the opening delimiter will be trimmed.
+empty-2 = """
+"""
+
+# \ at the end of line trims newlines as well; note that last \ is followed by
+# two spaces, which are ignored.
+empty-3 = """\
+    """
+empty-4 = """\
+   \
+   \  
+   """
+
+
+=====
+Fields({"empty-1": Text(""), "empty-2": Text(""), "empty-3": Text(""), "empty-4": Text("")})
+=====
+# The following line should be an unescaped backslash followed by a Windows
+# newline sequence ("\r\n")
+0="""\
+"""
+
+=====
+Fields({"0": Text("")})
+=====
+# Make sure that quotes inside multiline strings are allowed, including right
+# after the opening '''/""" and before the closing '''/"""
+
+lit_one = ''''one quote''''
+lit_two = '''''two quotes'''''
+lit_one_space = ''' 'one quote' '''
+lit_two_space = ''' ''two quotes'' '''
+
+one = """"one quote""""
+two = """""two quotes"""""
+one_space = """ "one quote" """
+two_space = """ ""two quotes"" """
+
+mismatch1 = """aaa'''bbb"""
+mismatch2 = '''aaa"""bbb'''
+
+# Three opening """, then one escaped ", then two "" (allowed), and then three
+# closing """
+escaped = """lol\""""""
+
+five-quotes = """
+Closing with five quotes
+"""""
+four-quotes = """
+Closing with four quotes
+""""
+
+=====
+Fields({"lit_one": Text("'one quote'"), "lit_two": Text("''two quotes''"), "lit_one_space": Text(" 'one quote' "), "lit_two_space": Text(" ''two quotes'' "), "one": Text("\"one quote\""), "two": Text("\"\"two quotes\"\""), "one_space": Text(" \"one quote\" "), "two_space": Text(" \"\"two quotes\"\" "), "mismatch1": Text("aaa'''bbb"), "mismatch2": Text("aaa\"\"\"bbb"), "escaped": Text("lol\"\"\""), "five-quotes": Text("Closing with five quotes\n\"\""), "four-quotes": Text("Closing with four quotes\n\"")})
+=====
+nl_mid = "val\nue"
+nl_end = """value\n"""
+
+lit_nl_end = '''value\n'''
+lit_nl_mid = 'val\nue'
+lit_nl_uni = 'val\ue'
+
+=====
+Fields({"nl_mid": Text("val\nue"), "nl_end": Text("value\n"), "lit_nl_end": Text("value\\n"), "lit_nl_mid": Text("val\\nue"), "lit_nl_uni": Text("val\\ue")})
+=====
+
+escaped_string = "\u0000 \u0008 \u000c \U00000041 \u007f \u0080 \u00ff \ud7ff \ue000 \uffff \U00010000 \U0010ffff"
+not_escaped_string = '\u0000 \u0008 \u000c \U00000041 \u007f \u0080 \u00ff \ud7ff \ue000 \uffff \U00010000 \U0010ffff'
+
+basic_string = "~  ÿ ퟿  ￿ 𐀀 􏿿"
+literal_string = '~  ÿ ퟿  ￿ 𐀀 􏿿'
+
+=====
+Fields({"escaped_string": Text("    A   ÿ ퟿  ￿ 𐀀 􏿿"), "not_escaped_string": Text("\\u0000 \\u0008 \\u000c \\U00000041 \\u007f \\u0080 \\u00ff \\ud7ff \\ue000 \\uffff \\U00010000 \\U0010ffff"), "basic_string": Text("~  ÿ ퟿  ￿ 𐀀 􏿿"), "literal_string": Text("~  ÿ ퟿  ￿ 𐀀 􏿿")})
+=====
+backspace = 'This string has a \b backspace character.'
+tab = 'This string has a \t tab character.'
+unescaped_tab = 'This string has an 	 unescaped tab character.'
+newline = 'This string has a \n new line character.'
+formfeed = 'This string has a \f form feed character.'
+carriage = 'This string has a \r carriage return character.'
+slash = 'This string has a \/ slash character.'
+backslash = 'This string has a \\ backslash character.'
+
+=====
+Fields({"backspace": Text("This string has a \\b backspace character."), "tab": Text("This string has a \\t tab character."), "unescaped_tab": Text("This string has an \t unescaped tab character."), "newline": Text("This string has a \\n new line character."), "formfeed": Text("This string has a \\f form feed character."), "carriage": Text("This string has a \\r carriage return character."), "slash": Text("This string has a \\/ slash character."), "backslash": Text("This string has a \\\\ backslash character.")})
+=====
+empty = ''
+
+=====
+Fields({"empty": Text("")})
+=====
+# Single ' should be allowed.
+oneline = '''This string has a ' quote character.'''
+
+# A newline immediately following the opening delimiter will be trimmed.
+firstnl = '''
+This string has a ' quote character.'''
+
+# All other whitespace and newline characters remain intact.
+multiline = '''
+This string
+has ' a quote character
+and more than
+one newline
+in it.'''
+
+# Tab character in literal string does not need to be escaped
+multiline_with_tab = '''First line
+	 Followed by a tab'''
+
+this-str-has-apostrophes='''' there's one already
+'' two more
+'''''
+
+=====
+Fields({"oneline": Text("This string has a ' quote character."), "firstnl": Text("This string has a ' quote character."), "multiline": Text("This string\nhas ' a quote character\nand more than\none newline\nin it."), "multiline_with_tab": Text("First line\n\t Followed by a tab"), "this-str-has-apostrophes": Text("' there's one already\n'' two more\n''")})
+=====
+answer = "You are not drinking enough whisky."
+
+=====
+Fields({"answer": Text("You are not drinking enough whisky.")})
+=====
+# Start first line with a multibyte character.
+#
+# https://github.com/marzer/tomlplusplus/issues/190
+s1 = "§"
+s2 = '§'
+s3 = """\
+§"""
+s4 = """
+§"""
+s5 = """§"""
+s6 = '''
+§'''
+s7 = '''§'''
+
+=====
+Fields({"s1": Text("§"), "s2": Text("§"), "s3": Text("§"), "s4": Text("§"), "s5": Text("§"), "s6": Text("§"), "s7": Text("§")})
+=====
+delta-1 = "\u03B4"
+delta-2 = "\U000003B4"
+a       = "\u0061"
+b       = "\u0062"
+c       = "\U00000063"
+null-1  = "\u0000"
+null-2  = "\U00000000"
+
+ml-delta-1 = """\u03B4"""
+ml-delta-2 = """\U000003B4"""
+ml-a       = """\u0061"""
+ml-b       = """\u0062"""
+ml-c       = """\U00000063"""
+ml-null-1  = """\u0000"""
+ml-null-2  = """\U00000000"""
+
+=====
+Fields({"delta-1": Text("δ"), "delta-2": Text("δ"), "a": Text("a"), "b": Text("b"), "c": Text("c"), "null-1": Text(" "), "null-2": Text(" "), "ml-delta-1": Text("δ"), "ml-delta-2": Text("δ"), "ml-a": Text("a"), "ml-b": Text("b"), "ml-c": Text("c"), "ml-null-1": Text(" "), "ml-null-2": Text(" ")})
+=====
+pound = "We see no # comments here."
+poundcomment = "But there are # some comments here." # Did I # mess you up?
+
+=====
+Fields({"pound": Text("We see no # comments here."), "poundcomment": Text("But there are # some comments here.")})
+=====
+[[a]]
+
+=====
+Fields({"a": Items([Fields({})])})
+=====
+# Silly thing to do, but valid.
+
+[['']]
+a = 1
+[['']]
+a = 2
+
+=====
+Fields({"": Items([Fields({"a": Whole(1)}), Fields({"a": Whole(2)})])})
+=====
+[[albums.songs]]
+name = "Glory Days"
+
+=====
+Fields({"albums": Fields({"songs": Items([Fields({"name": Text("Glory Days")})])})})
+=====
+[[a.b]]
+x = 1
+
+[a]
+y = 2
+
+=====
+Fields({"a": Fields({"b": Items([Fields({"x": Whole(1)})]), "y": Whole(2)})})
+=====
+[[people]]
+first_name = "Bruce"
+last_name = "Springsteen"
+
+[[people]]
+first_name = "Eric"
+last_name = "Clapton"
+
+[[people]]
+first_name = "Bob"
+last_name = "Seger"
+
+=====
+Fields({"people": Items([Fields({"first_name": Text("Bruce"), "last_name": Text("Springsteen")}), Fields({"first_name": Text("Eric"), "last_name": Text("Clapton")}), Fields({"first_name": Text("Bob"), "last_name": Text("Seger")})])})
+=====
+[[albums]]
+name = "Born to Run"
+
+  [[albums.songs]]
+  name = "Jungleland"
+
+  [[albums.songs]]
+  name = "Meeting Across the River"
+
+[[albums]]
+name = "Born in the USA"
+  
+  [[albums.songs]]
+  name = "Glory Days"
+
+  [[albums.songs]]
+  name = "Dancing in the Dark"
+
+=====
+Fields({"albums": Items([Fields({"name": Text("Born to Run"), "songs": Items([Fields({"name": Text("Jungleland")}), Fields({"name": Text("Meeting Across the River")})])}), Fields({"name": Text("Born in the USA"), "songs": Items([Fields({"name": Text("Glory Days")}), Fields({"name": Text("Dancing in the Dark")})])})])})
+=====
+[[people]]
+first_name = "Bruce"
+last_name = "Springsteen"
+
+=====
+Fields({"people": Items([Fields({"first_name": Text("Bruce"), "last_name": Text("Springsteen")})])})
+=====
+[[a]]
+    [[a.b]]
+        [a.b.c]
+            d = "val0"
+    [[a.b]]
+        [a.b.c]
+            d = "val1"
+
+=====
+Fields({"a": Items([Fields({"b": Items([Fields({"c": Fields({"d": Text("val0")})}), Fields({"c": Fields({"d": Text("val1")})})])})])})
+=====
+[fruit]
+apple.color = "red"
+
+[[fruit.apple.seeds]]
+size = 2
+
+=====
+Fields({"fruit": Fields({"apple": Fields({"color": Text("red"), "seeds": Items([Fields({"size": Whole(2)})])})})})
+=====
+[a]
+
+=====
+Fields({"a": Fields({})})
+=====
+['']
+x = 1
+
+["".a]
+x = 2
+
+[a.'']
+x = 3
+
+=====
+Fields({"": Fields({"x": Whole(1), "a": Fields({"x": Whole(2)})}), "a": Fields({"": Fields({"x": Whole(3)})})})
+=====
+[true]
+
+[false]
+
+[inf]
+
+[nan]
+
+
+
+=====
+Fields({"true": Fields({}), "false": Fields({}), "inf": Fields({}), "nan": Fields({})})
+=====
+[true]
+k = 1
+
+[false]
+k = 2
+
+[inf]
+k = 3
+
+[nan]
+k = 4
+
+=====
+Fields({"true": Fields({"k": Whole(1)}), "false": Fields({"k": Whole(2)}), "inf": Fields({"k": Whole(3)}), "nan": Fields({"k": Whole(4)})})
+=====
+[a.b.c]
+[a."b.c"]
+[a.'d.e']
+[a.' x ']
+[ d.e.f ]
+[ g . h . i ]
+[ j . "ʞ" . 'l' ]
+
+[x.1.2]
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({})}), "b.c": Fields({}), "d.e": Fields({}), " x ": Fields({})}), "d": Fields({"e": Fields({"f": Fields({})})}), "g": Fields({"h": Fields({"i": Fields({})})}), "j": Fields({"ʞ": Fields({"l": Fields({})})}), "x": Fields({"1": Fields({"2": Fields({})})})})
+=====
+[a.b.c]
+key = 1
+
+[a."b.c"]
+key = 2
+
+[a.'d.e']
+key = 3
+
+[a.' x ']
+key = 4
+
+[ d.e.f ]
+key = 5
+
+[ g . h . i ]
+key = 6
+
+[ j . "ʞ" . 'l' ]
+key = 7
+
+[x.1.2]
+key = 8
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({"key": Whole(1)})}), "b.c": Fields({"key": Whole(2)}), "d.e": Fields({"key": Whole(3)}), " x ": Fields({"key": Whole(4)})}), "d": Fields({"e": Fields({"f": Fields({"key": Whole(5)})})}), "g": Fields({"h": Fields({"i": Fields({"key": Whole(6)})})}), "j": Fields({"ʞ": Fields({"l": Fields({"key": Whole(7)})})}), "x": Fields({"1": Fields({"2": Fields({"key": Whole(8)})})})})
+=====
+# No newline at end of file.
+[table]
+=====
+Fields({"table": Fields({})})
+=====
+# No newline at end of file.
+[table]
+a=1
+=====
+Fields({"table": Fields({"a": Whole(1)})})
+=====
+[a]
+key = 1
+
+# a.extend is a key inside the "a" table.
+[a.extend]
+key = 2
+
+[a.extend.more]
+key = 3
+
+=====
+Fields({"a": Fields({"key": Whole(1), "extend": Fields({"key": Whole(2), "more": Fields({"key": Whole(3)})})})})
+=====
+[a]
+[a.b]
+
+=====
+Fields({"a": Fields({"b": Fields({})})})
+=====
+["valid key"]
+
+=====
+Fields({"valid key": Fields({})})
+=====
+['a']
+[a.'"b"']
+[a.'"b"'.c]
+answer = 42 
+
+=====
+Fields({"a": Fields({"\"b\"": Fields({"c": Fields({"answer": Whole(42)})})})})
+=====
+["key#group"]
+answer = 42
+
+=====
+Fields({"key#group": Fields({"answer": Whole(42)})})
+=====
+['a']
+[a.'b']
+[a.'b'.c]
+answer = 42 
+
+=====
+Fields({"a": Fields({"b": Fields({"c": Fields({"answer": Whole(42)})})})})
+=====
+# [x] you
+# [x.y] don't
+# [x.y.z] need these
+[x.y.z.w] # for this to work
+[x] # defining a super-table afterwards is ok
+
+=====
+Fields({"x": Fields({"y": Fields({"z": Fields({"w": Fields({})})})})})
+=====
+# [x] you
+# [x.y] don't
+# [x.y.z] need these
+[x.y.z.w] # for this to work
+a = 1
+b = 2
+[x] # defining a super-table afterwards is ok
+c = 3
+d = 4
+
+=====
+Fields({"x": Fields({"y": Fields({"z": Fields({"w": Fields({"a": Whole(1), "b": Whole(2)})})}), "c": Whole(3), "d": Whole(4)})})
