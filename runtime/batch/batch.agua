@@ -1,0 +1,79 @@
+// Runs many programs, some at a time.
+
+// `TimedOut` means that the program took too long and was stopped, with all that it started.
+pub enum Ended { Finished(SubprocessOutput), TimedOut, NotRun(SubprocessError) }
+
+// A program that runs. `timer` is None once its time is up.
+struct Running { index: Int, job: Ticket, timer: Option<Ticket> }
+struct State { next: Int, running: List<Running>, results: List<Ended> }
+
+// Runs each command, up to `width` at a time, and returns how each one ended, in the order of `commands`. Nothing that
+// happens to one of them stops the others. Each may take `timeout_ms`. A command gets no input.
+pub fn run(commands: List<List<Str>>, width: Int, timeout_ms: Int) -> List<Ended> needs Async, Subprocess, Timer
+  requires width > 0
+  requires timeout_ms > 0 && timeout_ms <= 2147483647
+  ensures result.len() == commands.len()
+{
+  let results = for _ in commands with all = [] { all.push(TimedOut) }
+  finished(commands, width, timeout_ms, State { next: 0, running: [], results })
+}
+
+fn finished(commands: List<List<Str>>, width: Int, timeout_ms: Int, s: State) -> List<Ended> needs Async, Subprocess, Timer {
+  let now = filled(commands, width, timeout_ms, s)
+  if now.running == [] { now.results } else { finished(commands, width, timeout_ms, after(now, first_ready(now.running))) }
+}
+
+// Starts commands while there is room. Every program takes two of the tickets that the whole runtime shares. When they run out,
+// the next one waits until one of these ends.
+fn filled(commands: List<List<Str>>, width: Int, timeout_ms: Int, s: State) -> State needs Subprocess, Timer {
+  if s.next == commands.len() || s.running.len() >= width { s } else {
+    match started(commands[s.next], s.next, timeout_ms) {
+      Started(r) => filled(commands, width, timeout_ms, State { ..s, next: s.next + 1, running: s.running.push(r) })
+      Refused(e) => if e == JobQueueFull && s.running != [] { s } else {
+        filled(commands, width, timeout_ms, State { ..s, next: s.next + 1, results: s.results.set(s.next, NotRun(e)) })
+      }
+    }
+  }
+}
+enum Start { Started(Running), Refused(SubprocessError) }
+fn started(command: List<Str>, index: Int, timeout_ms: Int) -> Start needs Subprocess, Timer {
+  begun(command, index, timeout_ms) catch { e => Refused(e) }
+}
+fn begun(command: List<Str>, index: Int, timeout_ms: Int) -> Start needs Subprocess, Timer fails SubprocessError {
+  let timer = Timer.after(timeout_ms) catch { QueueFull => fail JobQueueFull, _ => fail CannotStart }
+  let job = Subprocess.start([command], empty_bytes(), None) catch { e => {
+    Timer.cancel(timer) catch { _ => () }
+    fail e
+  } }
+  Started(Running { index, job, timer: Some(timer) })
+}
+
+// Programs come before timers, so that one that ended in time counts as finished.
+fn first_ready(running: List<Running>) -> Ticket needs Async {
+  let jobs = for r in running with all = [] { all.push(r.job) }
+  let all = for r in running with all = jobs { match r.timer { Some(t) => all.push(t), None => all } }
+  match Async.ready(all, true) catch { e => trap("cannot wait: ${e}") } { Some(t) => t, None => trap("nothing is ready") }
+}
+
+fn after(s: State, ready: Ticket) -> State needs Subprocess, Timer {
+  let rest = for r in s.running with rest = [] {
+    if r.job == ready { rest } else if r.timer == Some(ready) { rest.push(stopped(r, ready)) } else { rest.push(r) }
+  }
+  let results = for r in s.running with results = s.results {
+    if r.job == ready { results.set(r.index, ending(r)) } else { results }
+  }
+  State { ..s, running: rest, results }
+}
+fn stopped(r: Running, timer: Ticket) -> Running needs Subprocess, Timer {
+  let _ = Timer.collect(timer) catch { e => trap("lost timer: ${e}") }
+  // Before the worker starts the program `cancel` works, and afterwards `stop`, unless it just ended by itself.
+  Subprocess.cancel(r.job) catch { _ => Subprocess.stop(r.job) catch { _ => () } }
+  Running { ..r, timer: None }
+}
+fn ending(r: Running) -> Ended needs Subprocess, Timer {
+  match r.timer { Some(t) => Timer.cancel(t) catch { _ => () }, None => () }
+  output(r.job) catch { JobCancelled => TimedOut, e => NotRun(e) }
+}
+fn output(job: Ticket) -> Ended needs Subprocess fails SubprocessError {
+  match Subprocess.collect(job)? { Some(out) => Finished(out), None => trap("a program that ended is still running") }
+}

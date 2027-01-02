@@ -117,7 +117,7 @@ fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edit
 // The modules that are part of Agua. `built_in` in `main` has their files, which are in `runtime`.
 fn built_in_modules() -> List<Str> {
   [
-    "cli", "collections", "csv", "decimal", "encoding", "io", "json", "math", "mime", "mock", "net", "paths", "route", "seeded",
+    "batch", "cli", "collections", "csv", "decimal", "encoding", "io", "json", "math", "mime", "mock", "net", "paths", "route", "seeded",
     "semver", "text", "time", "toml", "ui", "url", "walk", "worker", "yaml",
   ]
 }

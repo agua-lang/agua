@@ -197,7 +197,6 @@ A function that touches the outside world says so with `needs`, and so do its ca
 
 `Files` waits for each operation. With [`FileSystem` and `Async`](files.md), you can start several operations and
 collect whichever finishes first. The built-in `paths` module joins and cleans Unix and Windows paths without any service.
-The built-in `walk` module [finds the files of a project](files.md#find-the-files-of-a-project) that its ignore files leave.
 
 `Clock.now_ms()` counts milliseconds since 1970-01-01 at midnight UTC. It can move backwards when the system adjusts
 its clock. To measure elapsed time, subtract two `Clock.monotonic_ms()` readings in the same program. They can be equal.
@@ -236,9 +235,16 @@ above. `None` means pending. `Some(out)` consumes the ticket. `out.statuses` lis
 using `Process.run`'s conventions, including 127 for a missing executable or working directory.
 
 `Subprocess.cancel(job)` prevents a queued job from starting. If it fails with `TooLate`, `Subprocess.stop(job)`
-can still stop the direct stages of a running pipeline. It leaves grandchildren alone and fails with `TooLate` if
+can still stop a running pipeline and the programs that its stages started. It fails with `TooLate` if
 the worker is already finishing. Collect even after cancellation: a successful cancellation or stop discards the
 output and collection fails with `JobCancelled`. An unknown or consumed ticket fails with `UnknownJob` on collection.
+
+On Unix, each stage leads a process group of its own. Ctrl-C therefore reaches only this program. If it, a request to end or a
+hangup ends this program, the running stages end too, unless the program [takes that signal](files.md#end-in-good-order) and
+decides for itself. A stage cannot read from the terminal: one that asks for a password there waits until it is stopped. Use `Process.run`
+for such a program. A program that leaves its group, as a daemon does, goes on. Windows uses a job for each stage instead.
+
+To run many commands with a time limit, use [`batch::run`](files.md#run-many-programs).
 
 `InvalidCommand` rejects empty pipelines, empty stages, empty program or folder names and embedded NULs before launch.
 `CannotStart` means the system could not set up the pipeline. `PipeError` means a transfer failed and the job was cancelled.
@@ -323,6 +329,7 @@ These modules are part of the compiler. Any program can use them, even one that 
 | `collections`, `text`, `time`, `semver` | Sorting and sets, Unicode, dates, and versions |
 | `math`, `decimal`, `seeded` | Floats, exact decimals and repeatable random numbers |
 | `cli`, `paths`, `mock` | Settings of a program, file names, and layers for tests |
+| [`walk`](files.md#find-the-files-of-a-project), [`batch`](files.md#run-many-programs) | Files that ignore files leave, and many programs at a time |
 | `net`, `route`, `worker`, `ui` | HTTP, routes, Cloudflare Workers and views |
 
 No module or gota of yours can have one of these names. If one does, the compiler asks you to rename it. A new version

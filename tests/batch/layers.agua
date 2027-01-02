@@ -1,0 +1,84 @@
+// Programs that only exist here, so that events come in any order. `quick` ends by itself and `slow` has to be stopped. When
+// the time is up, `new` has not started yet, and `tie` ends by itself. `bad` is refused.
+fn output(n: Int) -> SubprocessOutput { SubprocessOutput { statuses: [n], stdout: empty_bytes(), stderr: empty_bytes() } }
+
+// Tickets of programs that end by themselves are below 500, those of the others below 1000, and those of timers above.
+layer Programs(room: Int, next: Int, names: Map<Int, Str>, stopped: Map<Int, Bool>, open: Int, most: Int) for Subprocess {
+  fn start(commands: List<List<Str>>, _input: Bytes, _folder: Option<Str>) -> Ticket fails SubprocessError {
+    let name = commands[0][0]
+    if name == "bad" { fail InvalidCommand }
+    if open >= room { fail JobQueueFull }
+    let id = if name == "quick" { next } else { next + 500 }
+    become next = next + 1
+    become names = names.put(id, name)
+    become open = open + 1
+    become most = if open > most { open } else { most }
+    Ticket { id }
+  }
+  fn collect(ticket: Ticket) -> Option<SubprocessOutput> fails SubprocessError {
+    become open = open - 1
+    if stopped.lookup(ticket.id) == Some(true) { fail JobCancelled }
+    if names.lookup(ticket.id) == Some("slow") { trap("collected a program that runs") }
+    Some(output(ticket.id % 500))
+  }
+  fn cancel(ticket: Ticket) fails AsyncError {
+    if names.lookup(ticket.id) != Some("new") { fail TooLate }
+    become stopped = stopped.put(ticket.id, true)
+  }
+  fn stop(ticket: Ticket) fails AsyncError {
+    if names.lookup(ticket.id) != Some("slow") { fail TooLate }
+    become stopped = stopped.put(ticket.id, true)
+  }
+}
+layer Timers(room: Int, next: Int, open: Int) for Timer {
+  fn after(_ms: Int) -> Ticket fails AsyncError {
+    if open >= room { fail QueueFull }
+    become open = open + 1
+    become next = next + 1
+    Ticket { id: next }
+  }
+  fn collect(_ticket: Ticket) -> Bool fails AsyncError { become open = open - 1; true }
+  fn cancel(_ticket: Ticket) fails AsyncError { become open = open - 1 }
+}
+layer Order() for Async {
+  fn ready(tickets: List<Ticket>, _wait: Bool) -> Option<Ticket> fails AsyncError {
+    for turn in 0..3 with found = None {
+      for t in tickets with found = found {
+        if found == None && (turn == 2 || t.id < 500 || turn == 1 && t.id > 1000) { Some(t) } else { found }
+      }
+    }
+  }
+}
+
+struct Seen { ends: List<batch::Ended>, most: Int, open: Int }
+fn look(names: List<Str>, width: Int, programs: Int, timers: Int) -> Seen {
+  let commands = for n in names with all = [] { all.push([n]) }
+  provide Order() { provide Timers(timers, 1000, 0) { provide Programs(programs, 0, map(), map(), 0, 0) {
+    let ends = batch::run(commands, width, 50)
+    Seen { ends, most: Programs.most, open: Programs.open + Timers.open }
+  } } }
+}
+
+test "every way to end" {
+  let seen = look(["quick", "slow", "new", "tie", "bad", "quick"], 6, 64, 64)
+  assert seen == Seen { ends: [batch::Finished(output(0)), batch::TimedOut, batch::TimedOut, batch::Finished(output(3)), batch::NotRun(InvalidCommand), batch::Finished(output(4))], most: 5, open: 0 }
+}
+test "other work holds every ticket" {
+  let all = [batch::NotRun(JobQueueFull), batch::NotRun(JobQueueFull)]
+  assert look(["quick", "slow"], 2, 0, 64) == Seen { ends: all, most: 0, open: 0 }
+  assert look(["quick", "slow"], 2, 64, 0) == Seen { ends: all, most: 0, open: 0 }
+}
+test "each command ends in its own way, within the width and the room" (kinds: List<Int>, width: Int, programs: Int, timers: Int) {
+  let names = for k in kinds with all = [] { all.push(match bit_and(k, 7) { 0 => "quick", 1 => "slow", 2 => "new", 3 => "tie", 4 => "bad", 5 => "slow", _ => "quick" }) }
+  let most = [bit_and(width, 7), bit_and(programs, 3), bit_and(timers, 3)]
+  let seen = look(names, most[0] + 1, most[1] + 1, most[2] + 1)
+  assert seen.open == 0 && seen.most <= most[0] + 1 && seen.ends.len() == names.len()
+  for i in 0..names.len() {
+    let ok = match seen.ends[i] {
+      batch::Finished(_) => names[i] == "quick" || names[i] == "tie"
+      batch::TimedOut => names[i] == "slow" || names[i] == "new"
+      batch::NotRun(e) => names[i] == "bad" && e == InvalidCommand
+    }
+    assert ok
+  }
+}

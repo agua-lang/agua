@@ -1123,6 +1123,9 @@ static sigset_t inherited_mask;
 static bool mask_known;
 static struct { Completion *wanted; bool watched, ignored; } signal_cells[6];
 static I signal_came[64];
+// A signal is about to end the program, so the worker of the children ends them first.
+static bool process_worker_runs, ending, ended;
+static pthread_cond_t submitted = PTHREAD_COND_INITIALIZER, children_ended = PTHREAD_COND_INITIALIZER;
 
 // A new thread starts with these blocked. Returns what to go back to.
 static sigset_t signals_held(void) {
@@ -1160,6 +1163,18 @@ static void *signal_worker(void *which) {
     }
     pthread_mutex_unlock(&completion_lock);
     if (ours || i == 3 || i == 4 || signal_cells[i].ignored) continue;
+    struct sigaction action;
+    if (getpid() == 1 || (!sigaction(signal_numbers[i], NULL, &action) && action.sa_handler == SIG_IGN)) continue;
+    pthread_mutex_lock(&completion_lock);
+    if (process_worker_runs) {
+      struct timespec until;
+      clock_gettime(CLOCK_REALTIME, &until);
+      until.tv_sec++;
+      ending = true;
+      pthread_cond_signal(&submitted);
+      while (!ended && !pthread_cond_timedwait(&children_ended, &completion_lock, &until)) {}
+    }
+    pthread_mutex_unlock(&completion_lock);
     pthread_sigmask(SIG_UNBLOCK, &one, NULL);
     kill(getpid(), signal_numbers[i]);
     pthread_sigmask(SIG_BLOCK, &one, NULL);
@@ -1516,6 +1531,7 @@ static pid_t launch(P command, int *streams, const char *folder) {
     if (mask_known && sigprocmask(SIG_SETMASK, &inherited_mask, NULL)) _exit(127);
     if (folder && chdir(folder)) _exit(127);
     if (streams) for (int i = 0; i < 3; i++) if (dup2(streams[i], i) < 0) _exit(127);
+    if (streams) setpgid(0, 0);
     // execvp runs unrecognized files through sh. Search PATH with execv, like the native runtime.
     if (!file) {
       execv(argv[0], argv);
@@ -1534,6 +1550,7 @@ static pid_t launch(P command, int *streams, const char *folder) {
     }
     _exit(127);
   }
+  if (pid > 0 && streams) setpgid(pid, pid);
   free(file);
   free(argv);
   return pid;
@@ -1575,7 +1592,6 @@ typedef struct Job {
   pid_t children[];
 } Job;
 static Job *jobs[64];
-static pthread_cond_t submitted = PTHREAD_COND_INITIALIZER;
 static void *process_worker(void *unused);
 static void free_job(Job *j) {
   rel(j->commands); rel(j->dir);
@@ -1619,6 +1635,10 @@ static R host_Subprocess_start(P commands, P input, P dir, Type *t, Type *e) {
   if (!started) {
     if (start_thread(process_worker, NULL)) { rel(commands); rel(input); rel(dir); return async_error(e, 1); }
     started = true;
+    for (I i = 0; i < 3; i++) signal_watch(i);
+    pthread_mutex_lock(&completion_lock);
+    process_worker_runs = true;
+    pthread_mutex_unlock(&completion_lock);
   }
   Completion *c = reserve_completion(2);
   if (!c) { rel(commands); rel(input); rel(dir); return async_error(e, 5); }
@@ -1693,6 +1713,7 @@ static int pump_job(Job *j) {
   }
   return 0;
 }
+static void end_groups(Job *j) { for (I k = 0; k < j->n; k++) kill(-j->children[k], SIGKILL); }
 static void *process_worker(void *unused) {
   sigset_t blocked;
   sigemptyset(&blocked);
@@ -1702,6 +1723,14 @@ static void *process_worker(void *unused) {
   for (;;) {
     struct pollfd polls[192];
     int count = 0;
+    if (ending && !ended) {
+      for (int i = 0; i < 64; i++) if (jobs[i] && !jobs[i]->finishing) end_groups(jobs[i]);
+      ended = true;
+      pthread_cond_broadcast(&children_ended);
+      pthread_mutex_unlock(&completion_lock);
+      sleep(1);
+      pthread_mutex_lock(&completion_lock);
+    }
     for (int i = 0; i < 64; i++) {
       Job *j = jobs[i];
       if (!j || j->finishing) continue;
@@ -1718,14 +1747,14 @@ static void *process_worker(void *unused) {
       j->error = j->cancelled ? 4 : result;
       pthread_mutex_unlock(&completion_lock);
       for (int k = 0; k < 3; k++) if (j->streams[k].fd >= 0) close(j->streams[k].fd);
-      if (j->error) for (I k = 0; k < j->n; k++) kill(j->children[k], SIGKILL);
+      if (j->error) end_groups(j);
       for (I k = 0; k < j->n; k++) j->children[k] = wait_child(j->children[k]);
       pthread_mutex_lock(&completion_lock);
       j->completion->done = true;
       pthread_cond_signal(&completed);
     }
     if (!count) {
-      bool pending = false;
+      bool pending = ending && !ended;
       for (int i = 0; i < 64; i++) if (jobs[i] && !jobs[i]->claimed) pending = true;
       if (!pending) pthread_cond_wait(&submitted, &completion_lock);
     } else {

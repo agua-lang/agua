@@ -1,0 +1,92 @@
+// Real programs, on a system with `sh`. Cases from Blood v0.0.30 std/process_batch_tests.blood and
+// std/sys/process_tests.blood (LICENSE-Blood).
+fn must(ok: Bool, what: Str) { if !ok { trap(what) } }
+fn sh(script: Str) -> List<Str> { ["sh", "-c", script] }
+fn text(b: Bytes) -> Str { b.copy_text(0, b.byte_count()) }
+fn said(e: batch::Ended) -> Str {
+  match e {
+    batch::Finished(o) => "${o.statuses} ${text(o.stdout)}|${text(o.stderr)}"
+    batch::TimedOut => "timed out"
+    batch::NotRun(x) => "${x}"
+  }
+}
+fn run(scripts: List<Str>, width: Int, timeout_ms: Int) -> List<Str> needs Async, Subprocess, Timer {
+  for e in batch::run(for s in scripts with all = [] { all.push(sh(s)) }, width, timeout_ms) with all = [] { all.push(said(e)) }
+}
+// Whether the program with this number goes away. The system needs a moment to end it.
+fn gone(pid: Str, tries: Int) -> Bool needs Clock, Process {
+  if Process.run(sh("kill -0 ${pid} 2>/dev/null")) != 0 { true } else if tries == 0 { false } else {
+    Clock.pause(10)
+    gone(pid, tries - 1)
+  }
+}
+
+fn main() needs Async, Clock, Console, Files, Process, Subprocess, Timer fails FileError {
+  let args = Process.args()
+  let me = Process.program()
+  if args == ["hang"] { Clock.pause(60000); Process.exit(3) }
+  if args.len() == 2 && args[0] == "say" { Console.print(args[1]); Process.exit(args[1].size()) }
+  if args.len() == 2 && args[0] == "outer" {
+    Files.write(args[1], "${Process.start([me, "hang"])}")?
+    Clock.pause(60000)
+    Process.exit(3)
+  }
+  if args.len() == 2 && args[0] == "signalled" {
+    let _ = batch::run([sh("sleep 30 & echo \$! > '${args[1]}/inner'; echo \$\$ > '${args[1]}/outer'; wait")], 1, 30000)
+    Process.exit(7)
+  }
+  let folder = Process.temp_dir()
+  let note = "${folder}/inner"
+  let begin = Clock.monotonic_ms()
+  let ends = batch::run([[me, "say", "one"], [me, "hang"], [me, "say", "three"], [me, "outer", note], [me, "say", "fives"]], 3, 3000)
+  must((for e in ends with all = [] { all.push(said(e)) }) == ["[3] one\n|", "timed out", "[5] three\n|", "timed out", "[5] fives\n|"], "programs of our own: ${ends}")
+  must(Clock.monotonic_ms() - begin < 20000, "ended in time")
+  let inner = Files.read(note)?.trim().parse_int().or(0)
+  must(inner > 0 && !(for _ in 0..300 with runs = true { if runs { Clock.pause(10); Process.is_running(inner) } else { false } }), "what a program started goes on")
+  Files.remove(note)?
+  if Process.platform().starts_with("windows-") {
+    Files.remove(folder)?
+    Console.print("batch ok")
+    Process.exit(0)
+  }
+  let many = for i in 0..40 with all = [] { all.push("echo out${i}; echo err${i} 1>&2; exit ${i % 5}") }
+  let right = for i in 0..40 with all = [] { all.push("[${i % 5}] out${i}\n|err${i}\n") }
+  for width in [1, 4, 16, 1000] { must(run(many, width, 30000) == right, "order with ${width}") }
+  must(run([], 1, 1) == [], "nothing to run")
+  must(run(["kill -9 \$\$", "exit 0"], 2, 30000) == ["[137] |", "[0] |"], "a killed program is no success")
+  must(said(batch::run([["/no-such-folder/program"]], 1, 30000)[0]) == "[127] |", "no program")
+  let mixed = for e in batch::run([[], sh("echo fine"), [""]], 2, 30000) with all = [] { all.push(said(e)) }
+  must(mixed == ["InvalidCommand", "[0] fine\n|", "InvalidCommand"], "one failure stops no other: ${mixed}")
+  let split = run(["printf '%8190s' '' | tr ' ' a; printf '\\360\\237\\215\\216z'"], 1, 30000)
+  must(split[0].ends_with("a🍎z|"), "a character between two reads")
+
+  // Programs at the same time, one that takes too long and one that is killed by someone else.
+  let start = Clock.monotonic_ms()
+  let slow = run(for _ in 0..16 with all = [] { all.push("sleep 0.3") }, 16, 30000)
+  must(slow == (for _ in 0..16 with all = [] { all.push("[0] |") }), "slept")
+  must(Clock.monotonic_ms() - start < 3000, "at the same time")
+  let late = Clock.monotonic_ms()
+  must(run(["sleep 30", "kill -9 \$\$", "(sleep 30) & exec sleep 30", "exec 1>&- 2>&-; sleep 30"], 4, 200) == ["timed out", "[137] |", "timed out", "timed out"], "time limit")
+  must(run(["sleep 30", "echo next"], 1, 200) == ["timed out", "[0] next\n|"], "the next one still runs")
+  must(Clock.monotonic_ms() - late < 10000, "stopped at once")
+
+  // What a program started ends with it.
+  must(run(["sleep 30 & echo \$! > '${folder}/inner'; wait"], 1, 300) == ["timed out"], "a program inside")
+  must(gone(Files.read("${folder}/inner")?.trim(), 300), "the program inside goes on")
+  Files.remove(note)?
+
+  // So does everything when a signal ends this program.
+  for signal in ["INT", "TERM", "HUP"] {
+    let own = Process.start([me, "signalled", folder])
+    for _ in 0..500 { if Process.run(sh("test -s '${folder}/outer'")) != 0 { Clock.pause(10) } }
+    let _ = Process.run(sh("kill -${signal} ${own}"))
+    let inner = Files.read("${folder}/inner")?.trim()
+    must(gone(inner, 300) && gone(Files.read("${folder}/outer")?.trim(), 300), "${signal} leaves a program behind")
+    let status = for _ in 0..500 with s = None { match Process.ended(own) { Some(x) => Some(x), None => { Clock.pause(10); s } } }
+    must(status == Some(128 + (match signal { "INT" => 2, "TERM" => 15, _ => 1 })), "${signal} ends this program: ${status}")
+    Files.remove(note)?
+    Files.remove("${folder}/outer")?
+  }
+  Files.remove(folder)?
+  Console.print("batch ok")
+}

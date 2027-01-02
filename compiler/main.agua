@@ -185,6 +185,7 @@ fn read_folder(folder: Str, names: List<Str>, home: Str) -> List<Written> needs 
 // The files of a module that is part of Agua. Only a program that mentions the module reads them.
 fn built_in(name: Str) -> List<Written> {
   match name {
+    "batch" => [in_agua("batch", embed "../runtime/batch/batch.agua")]
     "cli" => [
       in_agua("cli/cli", embed "../runtime/cli/cli.agua"),
       in_agua("cli/completions", embed "../runtime/cli/completions.agua"),

@@ -264,6 +264,7 @@ fn rt_system_61(child: Int, status: Int, options: Int) -> Int {
   rt_narrow(rt_library("waitpid", child, status, options, 0, 0, 0))
 }
 fn rt_system_62(id: Int, signal: Int) -> Int { rt_narrow(rt_library("kill", id, signal, 0, 0, 0, 0)) }
+fn rt_system_109(id: Int, group: Int) -> Int { rt_narrow(rt_library("setpgid", id, group, 0, 0, 0, 0)) }
 fn rt_system_231(code: Int) -> Int { rt_library("_exit", code, 0, 0, 0, 0, 0) }
 // sched_getaffinity, with one byte for each core
 fn rt_system_204(_id: Int, _n: Int, set: Int) -> Int {
