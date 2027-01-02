@@ -1021,7 +1021,7 @@ static R host_Files_write_at(P path, I at, P data, Type *t, Type *e) {
   return (R){0, 0};
 }
 // The owner alone touches Agua reference counts. Workers borrow immutable inputs until publication.
-typedef struct { I id, kind; bool done; } Completion;
+typedef struct { I id, kind; bool done; I until; } Completion;
 static Completion completions[64];
 static I generation;
 static pthread_mutex_t completion_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1046,6 +1046,11 @@ static P wrap_data(Type *t, I tag, I value) {
   return p;
 }
 static R async_error(Type *e, I tag) { return (R){1, (I)mkdata(e, tag)}; }
+static I monotonic_ns(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000000000LL + now.tv_nsec;
+}
 static R host_Async_ready(P tickets, I wait, Type *t, Type *e) {
   P ready = NULL;
   bool valid = L(tickets)->len > 0;
@@ -1055,7 +1060,7 @@ static R host_Async_ready(P tickets, I wait, Type *t, Type *e) {
       P ticket = (P)L(tickets)->v[i];
       Completion *c = find_completion(ticket, 0);
       if (!c) { valid = false; break; }
-      if (!ready && c->done) ready = ticket;
+      if (!ready && (c->kind == 4 ? monotonic_ns() >= c->until : c->done)) ready = ticket;
     }
     if (!valid || ready || !wait) break;
     if (processes && !handler_steps) {
@@ -1067,13 +1072,49 @@ static R host_Async_ready(P tickets, I wait, Type *t, Type *e) {
       for (I k = 0; k < L(tickets)->len; k++) if (find_completion((P)L(tickets)->v[k], 0)->done) { ready = (P)L(tickets)->v[k]; break; }
       if (ready) break;
     }
-    pthread_cond_wait(&completed, &completion_lock);
+    // The condition waits by the wall clock, which can jump. So look at the steady one at least once a second.
+    I left = INT64_MAX;
+    for (I i = 0; i < L(tickets)->len; i++) {
+      Completion *c = find_completion((P)L(tickets)->v[i], 4);
+      if (c && c->until - monotonic_ns() < left) left = c->until - monotonic_ns();
+    }
+    if (left == INT64_MAX) pthread_cond_wait(&completed, &completion_lock);
+    else {
+      left = left < 0 ? 0 : left > 1000000000 ? 1000000000 : left;
+      struct timespec at;
+      clock_gettime(CLOCK_REALTIME, &at);
+      at.tv_sec += (at.tv_nsec + left) / 1000000000;
+      at.tv_nsec = (at.tv_nsec + left) % 1000000000;
+      pthread_cond_timedwait(&completed, &completion_lock, &at);
+    }
   }
   pthread_mutex_unlock(&completion_lock);
   if (valid && ready) keep(ready);
   rel(tickets);
   if (!valid) return async_error(e, 1);
   return (R){0, (I)(ready ? some(t, (I)ready) : mkdata(t, 0))};
+}
+static R host_Timer_after(I ms, Type *t, Type *e) {
+  if (ms < 0 || ms > 2147483647) return async_error(e, 4);
+  Completion *c = reserve_completion(4);
+  if (!c) return async_error(e, 0);
+  c->until = monotonic_ns() + ms * 1000000;
+  return (R){0, (I)wrap_data(t, 0, c->id)};
+}
+static R host_Timer_collect(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 4);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  if (monotonic_ns() < c->until) return (R){0, 0};
+  c->id = 0;
+  return (R){0, 1};
+}
+static R host_Timer_cancel(P ticket, Type *t, Type *e) {
+  Completion *c = find_completion(ticket, 4);
+  rel(ticket);
+  if (!c) return async_error(e, 1);
+  c->id = 0;
+  return (R){0, 0};
 }
 
 typedef struct { I id; bool busy; int fd; P opened; } Stream;

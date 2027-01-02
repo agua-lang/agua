@@ -555,7 +555,7 @@ fn rt_net_read_result(out: Int, n: Int) {
 fn rt_net_loop(lane: Int, ok: Bool) -> Int {
   let before = rt_claim(lane, 0)
   let slot = rt_claim(lane + 16, 0)
-  if slot == 0 { rt_listen(lane, before) } else {
+  if slot == 0 { rt_listen(lane, before, -1) } else {
     let op = rt_load(slot + 40)
     let stream = rt_load(slot + 80)
     let out = rt_load(slot + 88)

@@ -184,6 +184,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `Files` | `read(path) -> Str`, `read_bytes(path) -> Bytes`, `write(path, text)`, `replace(path, bytes)`, `write_program(path, bytes)`, `write_at(path, at, bytes)`, `list(folder) -> List<Str>`, `remove(path)`; all `fails FileError` |
 | `FileSystem` | `start(request: FileRequest) -> Ticket`, `collect(ticket: Ticket) -> Option<FileResult>`, `cancel(ticket: Ticket)`; all `fails AsyncError` |
 | `Async` | `ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError` |
+| `Timer` | [`after(ms) -> Ticket`, `collect(ticket) -> Bool`, `cancel(ticket)`](files.md#stop-waiting-after-a-while); all `fails AsyncError` |
 | `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
 | `SecureRandom` | [`bytes(count) -> Bytes fails RandomError`](#randomness) |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |
