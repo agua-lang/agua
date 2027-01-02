@@ -1,0 +1,424 @@
+// The system's side of the module `tty`. Only programs that use it have this file.
+//
+// Each terminal has a stream and a thread, which stays for the next one when a stream ends. The owner asks and the thread answers
+// through an async slot of kind 7. Their addresses are at page + 14400, for 16 of them, and the last number at page + 14528.
+// A stream, in bytes: 8 number (-1 for the terminal of this program), 16 descriptor, 24 child, 32 waiting slot, 40 and 48 ends of the
+// pipe that wakes the thread, 56 last size, 64 state (0 free, 1 in use, 2 closing), 80 and 88 how many bytes of input left and
+// joined the queue, 96 the queue, 104 descriptor for the end of the child, 112 whether the output ended, 120 settings to
+// bring back, 192 async page, 208 what to poll, 232 timeout, 256 settings in use, 1024 what opens the screen and 1280 what closes it.
+// An async slot: 40 stream, 48 buffer, 56 what happened (0 output, 1 size, 2 end, 3 exit, or a mistake), 64 bytes or value, 72 whose.
+
+fn rt_tty_control(f: Int, request: Int, at: Int) -> Int {
+  if rt_on("macos") { rt_narrow(rt_library("ioctl", f, request, at, 0, 0, 0)) } else { rt_syscall(16, f, request, at, 0, 0, 0) }
+}
+fn rt_tty_later(n: Int) -> Bool { n == -4 || n == (if rt_on("macos") { -35 } else { -11 }) }
+
+// Waits for up to `n` descriptors, or without an end if `ms` is negative.
+fn rt_tty_poll(polls: Int, n: Int, ms: Int) -> Int {
+  if rt_on("macos") { rt_narrow(rt_library("poll", polls, n, ms, 0, 0, 0)) } else {
+    rt_store(polls + 24, ms / 1000)
+    rt_store(polls + 32, ms % 1000 * 1000000)
+    rt_syscall(271, polls, n, if ms < 0 { 0 } else { polls + 24 }, 0, 8, 0)
+  }
+}
+fn rt_tty_entry(f: Int, events: Int) -> Int { bit_or(bit_and(if events == 0 { -1 } else { f }, 4294967295), rt_shl(events, 32)) }
+fn rt_tty_happened(polls: Int, i: Int) -> Int { rt_shr(rt_load(polls + i * 8), 48) }
+
+fn rt_tty_wake(s: Int) { let _ = rt_syscall(1, rt_load(s + 48), s, 1, 0, 0, 0) }
+
+// Writes `text` with ESC for each ^ and returns how long it is.
+fn rt_tty_sequence(at: Int, text: Int) {
+  let from = rt_at(text)
+  let n = rt_size(text)
+  for i in 0..n {
+    let c = rt_load_byte(from + i)
+    rt_store_byte(at + 8 + i, if c == 94 { 27 } else { c })
+  }
+  rt_store(at, n)
+}
+
+fn rt_tty_find(page: Int, id: Int) -> Int {
+  for i in 0..16 with found = 0 {
+    let s = rt_load(page + 14400 + i * 8)
+    if s != 0 && rt_load(s + 8) == id && id != 0 && rt_claim(s + 64, 0) == 1 { s } else { found }
+  }
+}
+// A stream that nobody uses, with its thread, or 0.
+fn rt_tty_free(page: Int, i: Int) -> Int {
+  if i == 16 { 0 } else {
+    let s = rt_load(page + 14400 + i * 8)
+    if s == 0 { rt_tty_new(page, page + 14400 + i * 8) } else if rt_claim(s + 64, 0) == 0 { s } else { rt_tty_free(page, i + 1) }
+  }
+}
+fn rt_tty_new(page: Int, at: Int) -> Int {
+  let s = rt_pages(4096)
+  rt_store(s + 192, page)
+  rt_inheritance(true)
+  let ok = rt_pipe(s + 40, s + 48) && rt_nonblocking(rt_load(s + 40)) && rt_nonblocking(rt_load(s + 48))
+  rt_inheritance(false)
+  if ok && rt_async_spawn(rt_worker_address("rt_tty_worker"), s) { rt_store(at, s); s } else {
+    let _ = rt_syscall(11, s, 4096, 0, 0, 0, 0)
+    0
+  }
+}
+fn rt_tty_use(s: Int, id: Int, f: Int, child: Int) {
+  rt_store(s + 8, id)
+  rt_store(s + 16, f)
+  rt_store(s + 24, child)
+  rt_store(s + 104, if child == 0 { -1 } else if rt_on("linux") { rt_syscall(434, child, 0, 0, 0, 0, 0) } else { -1 })
+  rt_store(s + 112, 0)
+  let _ = rt_claim(s + 64, 1)
+}
+fn rt_tty_leave(s: Int) {
+  let _ = rt_claim(s + 64, 1)
+  rt_tty_wake(s)
+}
+
+// ---- The thread ----
+
+fn rt_tty_worker(s: Int) -> Int {
+  rt_store(rt_global(17416), rt_load(s + 192))
+  // Signals are for the program's first thread.
+  if rt_on("macos") {
+    rt_store(s + 208, -1)
+    let _ = rt_library("pthread_sigmask", 1, s + 208, 0, 0, 0, 0)
+  } else {
+    rt_store(s + 208, -1)
+    let _ = rt_syscall(14, 0, s + 208, 0, 8, 0, 0)
+  }
+  rt_tty_loop(s)
+}
+fn rt_tty_loop(s: Int) -> Int {
+  let state = rt_claim(s + 64, 0)
+  if state == 2 { rt_tty_finish(s) } else { rt_tty_turn(s, if state == 1 { rt_claim(s + 32, 0) } else { 0 }, state == 1) }
+  rt_tty_loop(s)
+}
+fn rt_tty_turn(s: Int, slot: Int, live: Bool) {
+  let polls = s + 208
+  let f = rt_load(s + 16)
+  let own = rt_load(s + 8) == -1
+  let queued = live && rt_claim(s + 88, 0) != rt_load(s + 80)
+  let reads = slot != 0 && rt_load(s + 112) == 0
+  let watch = rt_load(s + 104)
+  rt_store(polls, rt_tty_entry(rt_load(s + 40), 1))
+  rt_store(polls + 8, rt_tty_entry(f, (if reads { 1 } else { 0 }) + (if queued { 4 } else { 0 })))
+  rt_store(polls + 16, rt_tty_entry(watch, if slot != 0 && watch >= 0 { 1 } else { 0 }))
+  // Nothing says when the size changes or, on macOS, when a child ends, so look now and then while someone wants to know.
+  let _ = rt_tty_poll(polls, 3, if slot == 0 { -1 } else if own { 100 } else if watch >= 0 { -1 } else { 50 })
+  if rt_tty_happened(polls, 0) != 0 { let _ = rt_syscall(0, rt_load(s + 40), s + 512, 256, 0, 0, 0) }
+  let happened = rt_tty_happened(polls, 1)
+  if queued && happened != 0 { rt_tty_drain(s) }
+  if slot != 0 {
+    let n = if reads && bit_and(happened, 25) != 0 { rt_tty_fill(f, rt_load(slot + 48) + 32, 0) } else { -4 }
+    if own { rt_tty_heard(s, slot, f, n) } else { rt_tty_said(s, slot, f, n) }
+  }
+}
+fn rt_tty_room() -> Int { 49152 }
+// Reads what is there. A terminal hands out at most 4 KiB at a time.
+fn rt_tty_fill(f: Int, at: Int, got: Int) -> Int {
+  let n = if got >= rt_tty_room() { -11 } else { rt_syscall(0, f, at + got, rt_tty_room() - got, 0, 0, 0) }
+  if n > 0 { rt_tty_fill(f, at, got + n) } else if got > 0 { got } else { n }
+}
+fn rt_tty_answer(s: Int, slot: Int, what: Int, value: Int) {
+  rt_store(slot + 56, what)
+  rt_store(slot + 64, value)
+  let _ = rt_claim(s + 32, 0 - slot)
+  rt_async_publish(slot)
+}
+fn rt_tty_heard(s: Int, slot: Int, f: Int, n: Int) {
+  if n > 0 { rt_tty_answer(s, slot, 0, rt_tty_whole(s, f, rt_load(slot + 48) + 32, n)) }
+  else if !rt_tty_later(n) { rt_tty_answer(s, slot, 2, 0) } else {
+    let size = rt_tty_size(s, f)
+    if size != rt_load(s + 56) { rt_store(s + 56, size); rt_tty_answer(s, slot, 1, size) }
+  }
+}
+fn rt_tty_size(s: Int, f: Int) -> Int {
+  rt_store(s + 248, 0)
+  let _ = rt_tty_control(f, if rt_on("macos") { 1074295912 } else { 21523 }, s + 248)
+  rt_low_result(rt_load(s + 248))
+}
+// ESC alone is a key, and it also starts the sequences of others. What comes within 25 ms belongs to it.
+fn rt_tty_whole(s: Int, f: Int, at: Int, n: Int) -> Int {
+  let opens = rt_load_byte(at + n - 1) == 27 || n > 1 && rt_load_byte(at + n - 2) == 27
+  if !opens || n >= rt_tty_room() { n } else {
+    rt_store(s + 208, rt_tty_entry(f, 1))
+    let more = if rt_tty_poll(s + 208, 1, 25) == 1 { rt_syscall(0, f, at + n, rt_tty_room() - n, 0, 0, 0) } else { 0 }
+    if more > 0 { rt_tty_whole(s, f, at, n + more) } else { n }
+  }
+}
+fn rt_tty_said(s: Int, slot: Int, f: Int, n: Int) {
+  if n > 0 { rt_tty_answer(s, slot, 0, n) } else {
+    if !rt_tty_later(n) { rt_store(s + 112, 1) }
+    if rt_tty_ended(s + 512, rt_load(s + 24)) {
+      // The last output can arrive just before the end.
+      let last = if rt_load(s + 112) != 0 { 0 } else { rt_tty_fill(f, rt_load(slot + 48) + 32, 0) }
+      if last > 0 { rt_tty_answer(s, slot, 0, last) } else {
+        let status = rt_exit_status(rt_wait(rt_load(s + 24)))
+        rt_store(s + 24, 0)
+        rt_tty_answer(s, slot, 3, status)
+      }
+    }
+  }
+}
+fn rt_tty_ended(info: Int, child: Int) -> Bool {
+  rt_store(info + 16, 0)
+  child <= 0 || rt_syscall(247, 1, child, info, 16777221, 0, 0) != 0 || rt_low_result(rt_load(info + 16)) != 0
+}
+// Hands queued input to the program, as much as it takes now.
+fn rt_tty_drain(s: Int) {
+  let head = rt_load(s + 80)
+  let left = rt_claim(s + 88, 0) - head
+  if left > 0 {
+    let at = bit_and(head, 65535)
+    let n = rt_syscall(1, rt_load(s + 16), rt_load(s + 96) + at, rt_least(left, 65536 - at), 0, 0, 0)
+    // Nobody reads any more.
+    let gone = if n >= 0 { n } else if rt_tty_later(n) { 0 } else { left }
+    let _ = rt_claim(s + 80, gone)
+    if n > 0 { rt_tty_drain(s) }
+  }
+}
+fn rt_tty_finish(s: Int) {
+  let slot = rt_claim(s + 32, 0)
+  if slot != 0 { rt_tty_answer(s, slot, -3, 0) }
+  let child = rt_load(s + 24)
+  if child > 0 { let _ = rt_syscall(62, 0 - child, 1, 0, 0, 0, 0) }
+  rt_close(rt_load(s + 16))
+  if child > 0 {
+    if !rt_tty_gone(s, child, 30) { let _ = rt_syscall(62, 0 - child, 9, 0, 0, 0, 0) }
+    let _ = rt_wait(child)
+  }
+  if rt_load(s + 104) >= 0 { rt_close(rt_load(s + 104)) }
+  for i in [8, 16, 24, 80, 88, 112] { rt_store(s + i, 0) }
+  rt_store(s + 104, -1)
+  let _ = rt_claim(s + 64, -2)
+}
+fn rt_tty_gone(s: Int, child: Int, turns: Int) -> Bool {
+  if rt_tty_ended(s + 512, child) { true } else if turns == 0 { false } else { host_Clock_pause(10); rt_tty_gone(s, child, turns - 1) }
+}
+
+// ---- The owner ----
+
+fn rt_tty_open(page: Int) -> Int {
+  if rt_tty_find(page, -1) != 0 { -4 } else {
+    let f = rt_tty_own()
+    if f < 0 { -1 } else {
+      let s = rt_tty_free(page, 0)
+      if s == 0 || !rt_tty_raw(s, f) { rt_close(f); if s == 0 { -5 } else { -1 } } else {
+        rt_tty_sequence(s + 1024, rt_ptr("^[?1049h^[m^[2J^[H^[?25l^[?2004h"))
+        rt_tty_sequence(s + 1280, rt_ptr("^[?2026l^[?1000l^[?1002l^[?1003l^[?1006l^[?1004l^[?2004l^[r^[m^[0 q^[?25h^[?1049l"))
+        rt_flush()
+        let _ = rt_tty_put(s, f, s + 1032, rt_load(s + 1024))
+        rt_store(s + 56, rt_tty_size(s, f))
+        rt_store(page + 16328, s)
+        rt_tty_use(s, -1, f, 0)
+        rt_load(s + 56)
+      }
+    }
+  }
+}
+// A descriptor of its own, since others share the standard ones and would not expect a read that never waits.
+fn rt_tty_own() -> Int {
+  if rt_on("macos") {
+    // `poll` does not know /dev/tty here.
+    let name = for i in 0..3 with name = 0 { if name == 0 { rt_library("ttyname", i, 0, 0, 0, 0, 0) } else { name } }
+    if name == 0 { -1 } else { rt_narrow(rt_library("open", name, 16908294, 0, 0, 0, 0)) }
+  } else { rt_syscall(257, -100, rt_at(rt_ptr("/dev/tty")), 526594, 0, 0, 0) }
+}
+fn rt_tty_raw(s: Int, f: Int) -> Bool {
+  if rt_on("macos") {
+    let ok = rt_narrow(rt_library("tcgetattr", f, s + 120, 0, 0, 0, 0)) == 0
+    rt_copy(s + 256, s + 120, 72)
+    let _ = rt_library("cfmakeraw", s + 256, 0, 0, 0, 0, 0)
+    ok && rt_narrow(rt_library("tcsetattr", f, 1, s + 256, 0, 0, 0)) == 0
+  } else {
+    let ok = rt_syscall(16, f, 21505, s + 120, 0, 0, 0) == 0
+    let at = s + 256
+    rt_copy(at, s + 120, 72)
+    // What `cfmakeraw` does: no signals, lines, echo or changes to what goes in and out.
+    rt_store(at, bit_and(rt_load(at), bit_xor(rt_shl(1, 32) + 1515, -1)))
+    rt_store(at + 8, bit_or(bit_and(rt_load(at + 8), bit_xor(rt_shl(32843, 32) + 304, -1)), 48))
+    rt_store_byte(at + 22, 0)
+    rt_store_byte(at + 23, 1)
+    ok && rt_syscall(16, f, 21507, at, 0, 0, 0) == 0
+  }
+}
+// Writes all of it, waiting for a terminal that is slow.
+fn rt_tty_put(s: Int, f: Int, at: Int, n: Int) -> Int {
+  if n == 0 { 0 } else {
+    let done = rt_syscall(1, f, at, n, 0, 0, 0)
+    if done > 0 { rt_tty_put(s, f, at + done, n - done) } else if done == 0 || !rt_tty_later(done) { -7 } else {
+      rt_store(s + 448, rt_tty_entry(f, 4))
+      let _ = rt_tty_poll(s + 448, 1, -1)
+      rt_tty_put(s, f, at, n)
+    }
+  }
+}
+
+fn rt_tty_start(page: Int, command: Int, folder: Int, size: Int) -> Int {
+  if !rt_command_ok(command) || rt_c_size(rt_at(folder), 0) != rt_size(folder) { -6 } else {
+    let s = rt_tty_free(page, 0)
+    if s == 0 { -5 } else {
+      rt_flush()
+      rt_inheritance(true)
+      let pair = s + 472
+      let made = rt_tty_pair(pair, size)
+      let child = if !made { -1 } else {
+        for i in 1..3 { rt_store(pair + i * 8 + 8, rt_load(pair + 8)) }
+        let variables = rt_tty_variables()
+        let id = rt_copy_and_start(command, pair + 8, if rt_size(folder) == 0 { 0 } else { folder }, variables)
+        rt_give_back(variables, (rt_count(rt_environment(), 0) + 3) * 8)
+        rt_close(rt_load(pair + 8))
+        id
+      }
+      rt_inheritance(false)
+      if child <= 0 { if made { rt_close(rt_load(pair)) }; -2 } else {
+        let id = rt_load(page + 14528) + 1
+        rt_store(page + 14528, id)
+        rt_tty_use(s, id, rt_load(pair), child)
+        id
+      }
+    }
+  }
+}
+fn rt_count(at: Int, n: Int) -> Int { if rt_load(at + n * 8) == 0 { n } else { rt_count(at, n + 1) } }
+// What `terminal::feed` understands, whatever this program runs in. A size in the variables would hide the real one.
+fn rt_tty_variables() -> Int {
+  let from = rt_environment()
+  let n = rt_count(from, 0)
+  let out = rt_alloc((n + 3) * 8)
+  let end = for i in 0..n with end = out {
+    let at = rt_load(from + i * 8)
+    let skip = rt_tty_named(at)
+    if skip { end } else { rt_store(end, at); end + 8 }
+  }
+  rt_store(end, rt_at(rt_ptr("TERM=xterm-256color")))
+  rt_store(end + 8, rt_at(rt_ptr("COLORTERM=truecolor")))
+  rt_store(end + 16, 0)
+  out
+}
+fn rt_tty_named(at: Int) -> Bool {
+  rt_starts(at, rt_at(rt_ptr("TERM="))) || rt_starts(at, rt_at(rt_ptr("COLORTERM="))) || rt_starts(at, rt_at(rt_ptr("LINES="))) ||
+    rt_starts(at, rt_at(rt_ptr("COLUMNS="))) || rt_starts(at, rt_at(rt_ptr("TERM_PROGRAM=")))
+}
+// The side of this program and the one of the other program, neither of which a child inherits by itself.
+fn rt_tty_pair(pair: Int, size: Int) -> Bool {
+  rt_store(pair + 32, size)
+  if rt_on("macos") {
+    rt_store(pair + 40, 0)
+    let ok = rt_narrow(rt_library("openpty", pair + 40, pair + 44, 0, 0, pair + 32, 0)) == 0
+    rt_store(pair, rt_low_result(rt_load(pair + 40)))
+    rt_store(pair + 8, rt_shr(rt_load(pair + 40), 32))
+    ok && rt_narrow(rt_library("fcntl", rt_load(pair), 2, 1, 0, 0, 0)) == 0 && rt_narrow(rt_library("fcntl", rt_load(pair + 8), 2, 1, 0, 0, 0)) == 0 &&
+      rt_nonblocking(rt_load(pair))
+  } else {
+    let f = rt_syscall(257, -100, rt_at(rt_ptr("/dev/ptmx")), 526594, 0, 0, 0)
+    rt_store(pair, f)
+    rt_store(pair + 40, 0)
+    // Unlock the other side and open it without a path, since /dev/pts can be missing in a container.
+    let other = if f < 0 || rt_syscall(16, f, 1074025521, pair + 40, 0, 0, 0) != 0 { -1 } else { rt_syscall(16, f, 21569, 524546, 0, 0, 0) }
+    rt_store(pair + 8, other)
+    if other < 0 { if f >= 0 { rt_close(f) }; false } else {
+      // Backspace removes a whole character of UTF-8.
+      if rt_syscall(16, other, 21505, pair + 40, 0, 0, 0) == 0 {
+        rt_store(pair + 40, bit_or(rt_load(pair + 40), 16384))
+        let _ = rt_syscall(16, other, 21506, pair + 40, 0, 0, 0)
+      }
+      rt_syscall(16, f, 21524, pair + 32, 0, 0, 0) == 0
+    }
+  }
+}
+
+fn rt_tty_read(s: Int, t: Int) -> Int {
+  if s == 0 { -3 } else if rt_claim(s + 32, 0) != 0 { -4 } else {
+    let slot = rt_async_reserve(7)
+    if slot == 0 { -5 } else {
+      let room = rt_tty_room() + 8
+      rt_store(slot + 40, s)
+      rt_store(slot + 48, rt_sized(t, 0, room, 33 + room))
+      let own = rt_load(s + 8) == -1
+      rt_store(slot + 72, if own { 1 } else { 0 })
+      let n = if own || rt_load(s + 112) != 0 { 0 } else { rt_tty_fill(rt_load(s + 16), rt_load(slot + 48) + 32, 0) }
+      if n > 0 {
+        rt_store(slot + 56, 0)
+        rt_store(slot + 64, n)
+        rt_store(slot + 16, 1)
+      } else {
+        let _ = rt_claim(s + 32, slot)
+        rt_tty_wake(s)
+      }
+      rt_load(slot)
+    }
+  }
+}
+fn rt_tty_collect(id: Int, own: Int) -> Int {
+  let slot = rt_async_lookup(id, 7)
+  if slot == 0 || rt_load(slot + 72) != own { -8 } else if !rt_async_done(slot) { -12 } else {
+    let out = rt_load(slot + 48)
+    let what = rt_load(slot + 56)
+    let value = rt_load(slot + 64)
+    if what == 1 || what == 3 { rt_store(out + 32, value) }
+    let n = if what == 0 { value } else if what == 1 || what == 3 { 8 } else { 0 }
+    rt_store(out + 32 + n, what)
+    rt_store_byte(out + 40 + n, 0)
+    rt_store(out + 16, n + 8)
+    if what == 3 { rt_tty_leave(rt_load(slot + 40)) }
+    rt_async_release(slot)
+    out
+  }
+}
+// Writes at once what the program can take, if nothing waits before it. The thread hands over the rest.
+fn rt_tty_queue(s: Int, at: Int, n: Int) -> Int {
+  let tail = rt_load(s + 88)
+  let used = tail - rt_claim(s + 80, 0)
+  if n > 65536 - used { -5 } else {
+    let sent = if used != 0 { 0 } else { rt_tty_send(rt_load(s + 16), at, n, 0) }
+    if sent < n {
+      if rt_load(s + 96) == 0 { rt_store(s + 96, rt_pages(65536)) }
+      let to = bit_and(tail, 65535)
+      let first = rt_least(n - sent, 65536 - to)
+      rt_copy(rt_load(s + 96) + to, at + sent, first)
+      rt_copy(rt_load(s + 96), at + sent + first, n - sent - first)
+      let _ = rt_claim(s + 88, n - sent)
+      rt_tty_wake(s)
+    }
+    0
+  }
+}
+fn rt_tty_send(f: Int, at: Int, n: Int, sent: Int) -> Int {
+  if sent == n { n } else {
+    let done = rt_syscall(1, f, at + sent, n - sent, 0, 0, 0)
+    // If the program is gone, `read` says so.
+    if done > 0 { rt_tty_send(f, at, n, sent + done) } else if done == 0 || rt_tty_later(done) { sent } else { n }
+  }
+}
+
+fn rt_tty_op(op: Int, id: Int, command: Int, folder: Int, data: Int, t: Int) -> Int {
+  let page = rt_async_page()
+  if page == 0 { -9 }
+  else if op == 0 { rt_tty_open(page) }
+  else if op == 2 || op == 7 { rt_tty_collect(id, if op == 2 { 1 } else { 0 }) }
+  else if op == 5 { rt_tty_start(page, command, folder, rt_load(data + 32)) }
+  else {
+    let s = rt_tty_find(page, if op < 5 { -1 } else if id > 0 { id } else { 0 })
+    if op == 1 || op == 6 { rt_tty_read(s, t) }
+    else if s == 0 { -3 }
+    else if op == 3 { rt_tty_put(s, rt_load(s + 16), data + 32, rt_size(data)) }
+    else if op == 4 { rt_tty_restore(); rt_tty_leave(s); 0 }
+    else if op == 8 { rt_tty_queue(s, data + 32, rt_size(data)) }
+    else if op == 9 { if rt_tty_control(rt_load(s + 16), if rt_on("macos") { 2148037735 } else { 21524 }, data + 32) == 0 { 0 } else { -7 } }
+    else { rt_tty_leave(s); 0 }
+  }
+}
+fn rt_tty_io(op: Int, id: Int, command: Int, folder: Int, data: Int, t: Int) -> Int {
+  let result = if rt_on("macos") { rt_tty_op(op, id, command, folder, data, t) }
+    else if rt_on("linux") { rt_tty_op(op, id, command, folder, data, t) } else { -9 }
+  rt_rel(command)
+  rt_rel(folder)
+  rt_rel(data)
+  if result > 0 && (op == 2 || op == 7) { result } else {
+    let out = rt_sized(t, 8, 8, 41)
+    rt_store(out + 32, result)
+    rt_store_byte(out + 40, 0)
+    out
+  }
+}

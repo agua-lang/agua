@@ -139,6 +139,8 @@ fn digest(b: Bytes, seed: Int) -> Int
 fn ask_host(request: Bytes) -> Bytes
 // Only net's system layers can reach the host sockets.
 fn socket_io(op: Int, id: Int, limit: Int, host: Str, data: Bytes) -> Bytes
+// Only tty's system layers can reach terminals.
+fn tty_io(op: Int, id: Int, command: List<Str>, folder: Str, data: Bytes) -> Bytes
 
 fn to_float(n: Int) -> Float
 fn float_bits(x: Float) -> Int

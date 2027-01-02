@@ -665,6 +665,7 @@ static P rt_copy_bytes(P b, I from, I to, Type *t) {
 }
 static P rt_ask_host(P b, Type *t) { trap("this system cannot do that", "a service of `worker`, or drawing with a GPU"); return b; }
 static P rt_socket_io(I op, I id, I limit, P host, P data, Type *t) { trap("networking needs a native executable", "net"); return data; }
+static P rt_tty_io(I op, I id, P command, P folder, P data, Type *t) { trap("terminals need a native executable", "tty"); return data; }
 static I rt_digest(P b, I seed, Type *t) {
   I n = S(b)->len;
   uint64_t h = (uint64_t)seed * 5545529020109919103u + n;

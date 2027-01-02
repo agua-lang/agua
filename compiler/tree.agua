@@ -115,7 +115,7 @@ struct Program {
 fn host_services() -> List<Str> { ["Console", "Files", "Clock", "Process", "Edits", "Subprocess", "Async", "FileSystem", "SecureRandom"] }
 
 // The modules that are part of Agua. Their code is in `runtime`.
-fn is_built_in(home: Str) -> Bool { home == worker_home() || home == "ui" ++ "::" || home == "net" ++ "::" || home == "paths" ++ "::" || home == "seeded" ++ "::" || home == "math" ++ "::" || home == "decimal" ++ "::" }
+fn is_built_in(home: Str) -> Bool { home == worker_home() || home == "ui" ++ "::" || home == "net" ++ "::" || home == "tty" ++ "::" || home == "paths" ++ "::" || home == "seeded" ++ "::" || home == "math" ++ "::" || home == "decimal" ++ "::" }
 
 // What the module `worker` offers.
 fn worker_home() -> Str { "worker" ++ "::" }

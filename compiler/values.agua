@@ -562,7 +562,7 @@ fn ordinary_value(e: TExpr, tail: Bool) needs Gen, Machine {
       }
       if asked != None {
         let target = Gen.whole().target
-        let enabled = if asked == Some("processes") { Gen.whole().layered.has("@") } else { target == must(asked) || target.starts_with("${must(asked)}-") }
+        let enabled = if asked == Some("processes") { Gen.whole().layered.has("@") } else if asked == Some("tty") { Gen.whole().layered.has("tty" ++ "::Terminal") || Gen.whole().layered.has("tty" ++ "::Pty") } else { target == must(asked) || target.starts_with("${must(asked)}-") }
         if enabled { scoped(then, tail) } else { scoped(must(other), tail) }
       } else if failure != None && Gen.whole().target != "wasm" {
         let bad = Machine.new_label()
@@ -1805,7 +1805,7 @@ fn input_period(e: TExpr, index: Int) -> Int needs Gen {
     _ => {
       let pure = match e.kind {
         KCall(name, _, _) => match Gen.whole().names.sigs.lookup(name) {
-          Some(sig) => sig.uses == [] && name != "ask_host" && name != "socket_io"
+          Some(sig) => sig.uses == [] && name != "ask_host" && name != "socket_io" && name != "tty_io"
           None => false
         }
         KIf(_, _, _) => true

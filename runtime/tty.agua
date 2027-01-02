@@ -1,0 +1,92 @@
+// The terminal that the program runs in, and programs that run in a terminal of their own. What they say is for the gota
+// `terminal`, which has no need to reach the system.
+pub enum Problem { NotATerminal, NotStarted, Closed, Busy, Full, Invalid, Io, WrongTicket, Unavailable }
+pub struct Size { rows: Int, columns: Int } where rows > 0 && rows <= 10000 && columns > 0 && columns <= 10000
+
+// `open` turns off echo, lines and Ctrl-C, and shows an empty screen without a cursor. `close` brings back what was there. So do the
+// end of the program, a failure of `main` and a trap. One `read` can wait at a time.
+pub enum Heard { Typed(Bytes), Resized(Size), Ended }
+pub service Terminal {
+  fn open() -> Size fails Problem
+  fn read() -> Ticket fails Problem
+  fn collect(ticket: Ticket) -> Option<Heard> fails Problem
+  // Waits until the terminal took all of it.
+  fn write(data: Bytes) fails Problem
+  // A `read` that still waits fails with `Closed`.
+  fn close() fails Problem
+}
+
+// `start` looks for a program like `Subprocess.start`, and one that cannot start ends with 127. After `Exited`, its number is gone.
+pub enum Said { Printed(Bytes), Exited(Int) }
+pub service Pty {
+  fn start(command: List<Str>, folder: Option<Str>, size: Size) -> Int fails Problem
+  fn read(id: Int) -> Ticket fails Problem
+  fn collect(ticket: Ticket) -> Option<Said> fails Problem
+  // Never waits. What the program has not read yet is kept, up to 64 KiB, and then nothing is added and it fails with `Full`.
+  fn write(id: Int, data: Bytes) fails Problem
+  fn resize(id: Int, size: Size) fails Problem
+  // Hangs up, and kills the program if it goes on.
+  fn stop(id: Int) fails Problem
+}
+
+pub layer SystemTerminal for Terminal {
+  fn open() -> Size fails Problem { size_in(answer(0, 0, empty_bytes())?) }
+  fn read() -> Ticket fails Problem { Ticket { id: done(1, 0, empty_bytes())? } }
+  fn collect(ticket: Ticket) -> Option<Heard> fails Problem {
+    let b = tty_io(2, ticket.id, [], "", empty_bytes())
+    let end = b.byte_count() - 8
+    match b.number_at(end, 8) {
+      -12 => None
+      0 => Some(Typed(b.copy_bytes(0, end)))
+      1 => Some(Resized(size_in(b)))
+      2 => Some(Ended)
+      n => { let _ = checked(n)?; None }
+    }
+  }
+  fn write(data: Bytes) fails Problem { let _ = done(3, 0, data)? }
+  fn close() fails Problem { let _ = done(4, 0, empty_bytes())? }
+}
+
+pub layer SystemPty for Pty {
+  fn start(command: List<Str>, folder: Option<Str>, size: Size) -> Int fails Problem {
+    if command == [] || folder == Some("") { fail Invalid }
+    checked(tty_io(5, 0, command, folder.or(""), from_size(size)).number_at(0, 8))?
+  }
+  fn read(id: Int) -> Ticket fails Problem { Ticket { id: done(6, id, empty_bytes())? } }
+  fn collect(ticket: Ticket) -> Option<Said> fails Problem {
+    let b = tty_io(7, ticket.id, [], "", empty_bytes())
+    let end = b.byte_count() - 8
+    match b.number_at(end, 8) {
+      -12 => None
+      0 => Some(Printed(b.copy_bytes(0, end)))
+      3 => Some(Exited(b.number_at(0, 8)))
+      n => { let _ = checked(n)?; None }
+    }
+  }
+  fn write(id: Int, data: Bytes) fails Problem { let _ = done(8, id, data)? }
+  fn resize(id: Int, size: Size) fails Problem { let _ = done(9, id, from_size(size))? }
+  fn stop(id: Int) fails Problem { let _ = done(10, id, empty_bytes())? }
+}
+
+fn answer(op: Int, id: Int, data: Bytes) -> Bytes fails Problem {
+  let b = tty_io(op, id, [], "", data)
+  let _ = checked(b.number_at(0, 8))?
+  b
+}
+fn done(op: Int, id: Int, data: Bytes) -> Int fails Problem { answer(op, id, data)?.number_at(0, 8) }
+fn checked(n: Int) -> Int fails Problem {
+  if n == -1 { fail NotATerminal }
+  if n == -2 { fail NotStarted }
+  if n == -3 { fail Closed }
+  if n == -4 { fail Busy }
+  if n == -5 { fail Full }
+  if n == -6 { fail Invalid }
+  if n == -8 { fail WrongTicket }
+  if n == -9 { fail Unavailable }
+  if n < 0 { fail Io }
+  n
+}
+// Two bytes for the rows and two for the columns, as Unix has them. Serial lines say 0 when they do not know.
+fn from_size(s: Size) -> Bytes { empty_bytes().push_bytes(s.rows + s.columns * 65536, 8) }
+fn size_in(b: Bytes) -> Size { Size { rows: sane(b.number_at(0, 2), 24), columns: sane(b.number_at(2, 2), 80) } }
+fn sane(n: Int, other: Int) -> Int { if n <= 0 { other } else if n > 10000 { 10000 } else { n } }

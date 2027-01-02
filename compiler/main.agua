@@ -218,6 +218,7 @@ fn with_modules(
         let text = match name {
           "ui" => ui_module()
           "net" => net_module()
+          "tty" => embed "../runtime/tty.agua"
           "paths" => embed "../runtime/paths.agua"
           "seeded" => embed "../runtime/seeded.agua"
           "math" => (embed "../runtime/math.agua") ++ "\n" ++ (embed "fraction.agua")
@@ -297,7 +298,8 @@ fn join_files(all: List<Written>, native: Bool) -> Source needs Files, Process {
   let n = user.text.size()
   let shared = Source { ..user, user: n, text: user.text ++ prelude_text() }
   let runtime = shared.text.size()
-  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() ++ windows_text() ++ web_text() ++ (embed "../runtime/sockets.agua") } else { shared.text } }
+  let terminals = for f in all with found = false { found || f.home == "tty" ++ "::" }
+  let whole = Source { ..shared, runtime, text: if native { shared.text ++ native_text() ++ mac_text() ++ windows_text() ++ web_text() ++ (embed "../runtime/sockets.agua") ++ if terminals { embed "../runtime/terminals.agua" } else { "" } } else { shared.text } }
   Source { ..whole, lines: line_starts(whole.text, 0, [0]), embedded: read_embedded(whole) }
 }
 

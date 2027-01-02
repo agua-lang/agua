@@ -48,9 +48,13 @@ fn verdict(name: Str, ok: Bool, ran: Ran) -> Int needs Console {
 fn has_text(whole: Str, part: Str) -> Bool { whole.split(part).len() > 1 }
 
 fn own_tests(under: Under) -> Int needs Console, Files, Process fails FileError {
-  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/encoding", "tests/encoding", "packages/url", "tests/url", "packages/io", "tests/io", "packages/mime", "tests/mime", "packages/route", "tests/route", "packages/time", "packages/tzdata", "tests/dates", "packages/collections", "packages/text", "tests/collections", "packages/mock", "tests/mocks", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
+  let paths = ["tests/semantics.agua", "tests/numbers", "tests/processes.agua", "tests/network.agua", "tests/worker.agua", "tests/ui.agua", "runtime/ui.agua", "runtime/paths.agua", "tests/paths.agua", "runtime/seeded.agua", "tests/random.agua", "tests/gpu.agua", "compiler", "site", "packages/json", "packages/encoding", "tests/encoding", "packages/url", "tests/url", "packages/io", "tests/io", "packages/mime", "tests/mime", "packages/route", "tests/route", "packages/time", "packages/tzdata", "tests/dates", "packages/collections", "packages/text", "tests/collections", "packages/mock", "tests/mocks", "packages/terminal", "tests/terminal", "registry", "examples/hello.agua", "examples/bank.agua", "examples/tree.agua", "examples/counter"]
   let network = agua(under, ["run", "tests/network.agua"])?
-  for path in paths with failed = verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
+  let sessions = if windows() { 0 } else {
+    let terminal = agua(under, ["run", "tests/terminal"])?
+    verdict("programs in terminals of their own", terminal.status == 0 && terminal.output.trim() == "terminal ok", terminal)
+  }
+  for path in paths with failed = sessions + verdict("native HTTP on loopback", network.status == 0 && network.output.trim() == "loopback", network) {
     let ran = agua(under, ["test", path])?
     failed + verdict("agua test ${path}", ran.status == 0, ran)
   }

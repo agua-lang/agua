@@ -777,12 +777,41 @@ fn rt_flush() {
 
 fn rt_exit(code: Int) {
   rt_flush()
+  if rt_on("tty") { rt_tty_restore() } else {}
   let _ = rt_syscall(231, code, 0, 0, 0, 0, 0)
 }
 
 // A process that helps with a `parallel for` stops in silence. The first process then repeats its work, so what gets
 // reported is always the first mistake in order.
-fn rt_complain(s: Int) { if rt_load(rt_global(125)) == 0 { let _ = rt_write(2, rt_at(s), rt_size(s)) } }
+fn rt_complain(s: Int) {
+  if rt_on("tty") { rt_tty_restore() } else {}
+  if rt_load(rt_global(125)) == 0 { let _ = rt_write(2, rt_at(s), rt_size(s)) }
+}
+// Brings back the terminal that `tty::Terminal.open` changed. The async page has the stream at 16328, see `terminals.agua`.
+// This allocates nothing and only makes system calls, and any thread may call it: the first one does the work.
+fn rt_tty_restore() {
+  let page = rt_load(rt_global(17416))
+  let s = if page == 0 || rt_load(rt_global(125)) != 0 { 0 } else { rt_claim(page + 16328, 0) }
+  if s > 0 {
+    if rt_claim(page + 16328, 0 - s) != s { let _ = rt_claim(page + 16328, s) } else if rt_on("windows") {} else {
+      let f = rt_load(s + 16)
+      rt_store(s + 480, 0)
+      rt_store(s + 488, 10000000)
+      rt_tty_last(s, f, s + 1288, rt_load(s + 1280), 100)
+      if rt_on("macos") { let _ = rt_library("tcsetattr", f, 0, s + 120, 0, 0, 0) } else { let _ = rt_syscall(16, f, 21506, s + 120, 0, 0, 0) }
+    }
+  }
+}
+// Gives up on a terminal that takes nothing for a second.
+fn rt_tty_last(s: Int, f: Int, at: Int, n: Int, turns: Int) {
+  if n > 0 && turns > 0 {
+    let done = rt_syscall(1, f, at, n, 0, 0, 0)
+    if done > 0 { rt_tty_last(s, f, at + done, n - done, turns) } else if done == -4 || done == -11 || done == -35 {
+      let _ = rt_syscall(35, s + 480, 0, 0, 0, 0, 0)
+      rt_tty_last(s, f, at, n, turns - 1)
+    }
+  }
+}
 
 fn rt_die(message: Int) {
   rt_flush()
@@ -2264,10 +2293,11 @@ fn rt_spawn(command: Int, streams: Int, folder: Int) -> Int {
   if rt_on("wasm") { -1 } else if rt_on("windows") {
     rt_windows_launch(command, streams, folder)
   } else {
-    rt_copy_and_start(command, streams, folder)
+    rt_copy_and_start(command, streams, folder, 0)
   }
 }
-fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
+// `variables` is 0 or those of a program that gets `streams` as its own terminal.
+fn rt_copy_and_start(command: Int, streams: Int, folder: Int, variables: Int) -> Int {
   let n = rt_load(command + 16)
   // The arguments, 0, and then a word for each of them that is a short text.
   let argv = rt_alloc(n * 16 + 8)
@@ -2285,6 +2315,7 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
   let path = if env == 0 { rt_at(rt_ptr("/usr/bin:/bin")) } else { env }
   let len = if search { rt_c_size(path, 0) } else { 0 }
   let file = if search { rt_alloc(len + size + 3) } else { 0 }
+  let given = if variables == 0 { rt_environment() } else { variables }
   // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
   let child = rt_syscall(56, 16657, 0, 0, 0, 0, 0)
   if child == 0 {
@@ -2294,16 +2325,30 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
       for i in 0..3 {
         if rt_syscall(292, rt_load(streams + i * 8), i, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
       }
+      if rt_on("tty") { if variables != 0 { rt_tty_child(streams + 32) } } else {}
     }
     if folder != 0 && rt_syscall(80, rt_at(folder), 0, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
-    if search { rt_search(file, argv, size, path, len) } else {
-      let _ = rt_syscall(59, rt_load(argv), argv, rt_environment(), 0, 0, 0)
+    if search { rt_search(file, argv, size, path, len, given) } else {
+      let _ = rt_syscall(59, rt_load(argv), argv, given, 0, 0, 0)
     }
     let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
   }
   if search { rt_give_back(file, len + size + 3) }
   rt_give_back(argv, n * 16 + 8)
   child
+}
+// A session of its own with the terminal at 0 as its terminal. Signals that this program ignores work again.
+fn rt_tty_child(action: Int) {
+  if rt_on("macos") {
+    let _ = rt_library("setsid", 0, 0, 0, 0, 0, 0)
+    let _ = rt_library("ioctl", 0, 536900705, 0, 0, 0, 0)
+    for n in [1, 2, 3, 13, 15, 20] { let _ = rt_library("signal", n, 0, 0, 0, 0, 0) }
+  } else {
+    let _ = rt_syscall(112, 0, 0, 0, 0, 0, 0)
+    let _ = rt_syscall(16, 0, 21518, 0, 0, 0, 0)
+    for i in 0..4 { rt_store(action + i * 8, 0) }
+    for n in [1, 2, 3, 13, 15, 17] { let _ = rt_syscall(13, n, action, 0, 8, 0, 0) }
+  }
 }
 fn rt_wait(child: Int) -> Int {
   rt_store(rt_global(123), 0)
@@ -2313,14 +2358,14 @@ fn rt_wait(child: Int) -> Int {
 fn rt_line_byte(at: Int, i: Int, n: Int, c: Int) -> Int {
   if i == n || rt_load_byte(at + i) == c { i } else { rt_line_byte(at, i + 1, n, c) }
 }
-fn rt_search(file: Int, argv: Int, name_size: Int, path: Int, size: Int) {
+fn rt_search(file: Int, argv: Int, name_size: Int, path: Int, size: Int, variables: Int) {
   let n = rt_line_byte(path, 0, size, 58)
   if n == 0 { rt_store_byte(file, 46) } else { rt_copy(file, path, n) }
   let slash = file + (if n == 0 { 1 } else { n })
   rt_store_byte(slash, 47)
   rt_copy(slash + 1, rt_load(argv), name_size + 1)
-  let _ = rt_syscall(59, file, argv, rt_environment(), 0, 0, 0)
-  if n < size { rt_search(file, argv, name_size, path + n + 1, size - n - 1) }
+  let _ = rt_syscall(59, file, argv, variables, 0, 0, 0)
+  if n < size { rt_search(file, argv, name_size, path + n + 1, size - n - 1, variables) }
 }
 
 fn host_Process_exit(code: Int) { rt_exit(code) }
