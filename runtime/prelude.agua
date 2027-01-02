@@ -46,6 +46,17 @@ service Timer {
   fn cancel(ticket: Ticket) fails AsyncError
 }
 
+// What the system or a person asks of the whole program. `Interrupt` is Ctrl-C, `Terminate` a request to end, `Hangup` the end
+// of the terminal, `Resume` the end of a pause, and `Resize` a new size of the terminal.
+enum Signal { Interrupt, Terminate, Hangup, Resume, Resize }
+// Without a ticket that wants it, a signal does what the system does by default, which ends the program for the first three.
+service Signals {
+  // A ticket for the next one of these.
+  fn next(signals: List<Signal>) -> Ticket fails AsyncError
+  fn collect(ticket: Ticket) -> Option<Signal> fails AsyncError
+  fn cancel(ticket: Ticket) fails AsyncError
+}
+
 struct FileHandle { id: Int }
 struct FileInfo { is_directory: Bool, is_link: Bool, size: Int, modified_ms: Int }
 enum EntryKind { EntryFile, EntryFolder, EntryLink, EntryOther }

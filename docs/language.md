@@ -185,6 +185,7 @@ A function that touches the outside world says so with `needs`, and so do its ca
 | `FileSystem` | `start(request: FileRequest) -> Ticket`, `collect(ticket: Ticket) -> Option<FileResult>`, `cancel(ticket: Ticket)`; all `fails AsyncError` |
 | `Async` | `ready(tickets: List<Ticket>, wait: Bool) -> Option<Ticket> fails AsyncError` |
 | `Timer` | [`after(ms) -> Ticket`, `collect(ticket) -> Bool`, `cancel(ticket)`](files.md#stop-waiting-after-a-while); all `fails AsyncError` |
+| `Signals` | [`next(signals: List<Signal>) -> Ticket`, `collect(ticket) -> Option<Signal>`, `cancel(ticket)`](files.md#end-in-good-order); all `fails AsyncError` |
 | `Clock` | `now_ms() -> Int`, `monotonic_ms() -> Int`, `pause(ms)` |
 | `SecureRandom` | [`bytes(count) -> Bytes fails RandomError`](#randomness) |
 | `Process` | `args() -> List<Str>`, `program() -> Str`, `variable(name) -> Option<Str>`, `run(command) -> Int`, `start(command) -> Int`, `ended(id) -> Option<Int>`, `is_running(id) -> Bool`, `exit(code)`, `platform() -> Str`, `temp_dir() -> Str` |

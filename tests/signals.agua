@@ -1,0 +1,104 @@
+// Signals that the program sends to itself and to copies of itself. Nothing here depends on how fast the machine is.
+fn must(ok: Bool, what: Str) { if !ok { trap(what) } }
+fn next(signals: List<Signal>) -> Ticket needs Signals { Signals.next(signals) catch { e => trap("next: ${e}") } }
+fn wait(tickets: List<Ticket>) -> Ticket needs Async {
+  match Async.ready(tickets, true) catch { e => trap("ready: ${e}") } { Some(t) => t, None => trap("nothing is ready") }
+}
+fn got(t: Ticket) -> Signal needs Async, Signals {
+  let _ = wait([t])
+  match Signals.collect(t) catch { e => trap("collect: ${e}") } { Some(s) => s, None => trap("ready without a signal") }
+}
+fn refused(signals: List<Signal>) -> Option<AsyncError> needs Signals { asked(signals) catch { e => Some(e) } }
+fn asked(signals: List<Signal>) -> Option<AsyncError> needs Signals fails AsyncError { let _ = Signals.next(signals)?; None }
+fn send(name: Str) needs Process { must(Process.run(["sh", "-c", "kill -${name} \$PPID"]) == 0, "kill -${name}") }
+// How a copy of this program ended that does one of the things below.
+fn copy(what: Str) -> Int needs Process { Process.run([Process.program(), what]) }
+
+fn play(what: Str) needs Async, Clock, FileSystem, Process, Signals, Subprocess {
+  match what {
+    "again" => { let t = next([Terminate]); send("TERM"); must(got(t) == Terminate, "first"); send("TERM") }
+    "stuck" => { let _ = next([Terminate]); send("TERM"); Clock.pause(20); send("TERM") }
+    "other" => { let t = next([Resume, Terminate]); send("CONT"); must(got(t) == Resume, "first"); send("TERM") }
+    "cancelled" => { let t = next([Terminate]); Signals.cancel(t) catch { e => trap("${e}") }; send("TERM") }
+    "plain" => send("TERM")
+    "unasked" => {
+      let t = FileSystem.start(FileStat(".")) catch { e => trap("${e}") }
+      let _ = wait([t, next([Interrupt])])
+      send("TERM")
+    }
+    "ignored" => {
+      let t = next([Interrupt])
+      send("INT")
+      must(got(t) == Interrupt, "asked for it")
+      send("INT")
+      must(child("INT") == [5, 5], "a child ignores it too")
+    }
+    _ => trap("unknown")
+  }
+  // A signal to the whole process may arrive a little after `kill` returns.
+  Clock.pause(if what == "ignored" { 50 } else { 10000 })
+  Process.exit(7)
+}
+
+fn child(signal: Str) -> List<Int> needs Async, Process, Subprocess {
+  let command = ["sh", "-c", "kill -${signal} \$\$; exit 5"]
+  let job = Subprocess.start([command], empty_bytes(), None) catch { e => trap("${e}") }
+  let _ = wait([job])
+  match Subprocess.collect(job) catch { e => trap("${e}") } { Some(out) => out.statuses.push(Process.run(command)), None => trap("lost") }
+}
+
+fn main() needs Async, Clock, Console, FileSystem, Process, Signals, Subprocess, Timer {
+  if Process.args().len() == 1 { play(Process.args()[0]) }
+  if Process.platform().starts_with("windows-") {
+    must(refused([Interrupt]) == Some(WorkerUnavailable), "Windows has no signals")
+    Console.print("signals ok")
+    Process.exit(0)
+  }
+  must(refused([]) == Some(InvalidRequest), "no signals")
+  for s in [Interrupt, Terminate, Hangup, Resume, Resize] {
+    let t = next([s, s])
+    must((Signals.collect(t) catch { e => trap("${e}") }) == None, "early")
+    must(refused([s]) == Some(StreamBusy), "two tickets for ${s}")
+    send(match s { Interrupt => "INT", Terminate => "TERM", Hangup => "HUP", Resume => "CONT", Resize => "WINCH" })
+    must(got(t) == s, "${s}")
+    must((Signals.collect(t) catch { InvalidTicket => Some(s), e => trap("${e}") }) == Some(s), "collected twice")
+  }
+
+  // Two tickets at once, and work of other kinds next to them.
+  let both = next([Interrupt, Terminate])
+  let size = next([Resize])
+  send("WINCH")
+  must(wait([both, size]) == size && got(size) == Resize, "the other ticket")
+  send("TERM")
+  let late = Timer.after(60000) catch { e => trap("${e}") }
+  must(wait([late, both]) == both && got(both) == Terminate, "before the timer")
+  let none = next([Interrupt, Hangup])
+  must((Async.ready([none], false) catch { e => trap("${e}") }) == None, "nothing came")
+  Signals.cancel(none) catch { e => trap("${e}") }
+  let came = next([Hangup])
+  send("HUP")
+  let _ = wait([came])
+  Signals.cancel(came) catch { TooLate => (), e => trap("${e}") }
+  must(got(came) == Hangup, "a signal that came is not lost")
+
+  // Between tickets a signal would end the program, so each comes after the ticket. None may be lost.
+  for i in 0..100 {
+    let t = next(if i % 2 == 0 { [Interrupt] } else { [Terminate, Interrupt] })
+    send("INT")
+    must(got(t) == Interrupt, "round ${i}")
+  }
+
+  must(copy("again") == 143, "the second one ends the program")
+  must(copy("stuck") == 143, "the second one ends a program that never looks")
+  must(copy("other") == 143, "the ticket was used up")
+  must(copy("cancelled") == 143, "the ticket was cancelled")
+  must(copy("unasked") == 143, "nobody asked")
+  // Whoever started the program may have told it to ignore a signal, as shells do with Interrupt for work in the background.
+  must(Process.run(["sh", "-c", "trap '' INT; exec \"\$0\" ignored", Process.program()]) == 7, "ignored")
+
+  let waiting = next([Interrupt, Terminate])
+  let ends = [copy("plain")] ++ child("TERM") ++ child("PIPE")
+  must(ends == [143, 143, 143, 141, 141], "children get the usual signals: ${ends}")
+  Signals.cancel(waiting) catch { e => trap("${e}") }
+  Console.print("signals ok")
+}

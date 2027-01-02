@@ -214,6 +214,31 @@ fn rt_wait_read(stream: Int, out: Int) -> Int {
 fn rt_system_13(signal: Int, action: Int, old: Int) -> Int {
   rt_narrow(rt_library("sigaction", if signal == 17 { 20 } else { signal }, action, old, 0, 0, 0))
 }
+// rt_sigprocmask, whose ways to change the mask count from 1 here
+fn rt_system_14(how: Int, set: Int, old: Int) -> Int { 0 - rt_low_result(rt_library("pthread_sigmask", how + 1, set, old, 0, 0, 0)) }
+// rt_sigtimedwait, always without a time
+fn rt_system_128(set: Int, _info: Int, _time: Int, _size: Int, room: Int) -> Int { 0 - rt_low_result(rt_library("sigwait", set, room, 0, 0, 0, 0)) }
+fn rt_system_39() -> Int { rt_narrow(rt_library("getpid", 0, 0, 0, 0, 0, 0)) }
+// Darwin drops a signal that the process ignores, by itself or by default, even if a thread waits for it. A handler prevents
+// that. It does nothing and never runs, since every thread blocks the signal. Returns whether the process ignored it by itself.
+fn rt_signal_kept(signal: Int, always: Bool) -> Bool {
+  let old = rt_signal_handler(signal, 0, false)
+  if always || old == 1 { let _ = rt_signal_handler(signal, rt_symbol(rt_at(rt_ptr("getpid"))), true) }
+  old == 1
+}
+fn rt_signal_handler(signal: Int, handler: Int, change: Bool) -> Int {
+  let action = rt_alloc(32)
+  rt_store(action, handler)
+  rt_store(action + 8, 0)
+  let _ = rt_library("sigaction", signal, if change { action } else { 0 }, action + 16, 0, 0, 0)
+  let old = rt_load(action + 16)
+  rt_give_back(action, 32)
+  old
+}
+// A handler does not reach a child, but what the process ignored has to.
+fn rt_signals_ignored(page: Int) {
+  for i in 0..6 { if rt_load(rt_signal_cell(page, i) + 24) >= 256 { let _ = rt_signal_handler(rt_signal_number(i), 1, true) } }
+}
 fn rt_system_72(f: Int) -> Int { rt_narrow(rt_library("fcntl", f, 4, 4, 0, 0, 0)) }
 fn rt_system_80(folder: Int) -> Int { rt_narrow(rt_library("chdir", folder, 0, 0, 0, 0, 0)) }
 fn rt_system_292(f: Int, to: Int) -> Int { rt_narrow(rt_library("dup2", f, to, 0, 0, 0, 0)) }

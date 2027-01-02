@@ -1403,6 +1403,8 @@ fn a_system(n: Int) -> Int {
     62 => 129 // kill
     13 => 134 // rt_sigaction
     14 => 135 // rt_sigprocmask
+    128 => 137 // rt_sigtimedwait
+    39 => 172 // getpid
     72 => 25 // fcntl
     80 => 49 // chdir
     292 => 24 // dup3

@@ -14,7 +14,7 @@
 // 6 bytes waiting for output, 7 kind of output, 8.. free blocks by size, 120 the map entry last found, 121 and 122 waiting input, 123 and 124 scratch,
 // 125 set in a process that helps with a `parallel for`, 126 and 127 see "Loading new code"
 // and "Searching for counterexamples", 128.. services, 1024.. output, 9216.. input, 17408 and 17410 short texts for `rt_at`,
-// 17409 subprocess reactor, 17411 inherited signal mask, 17412..17415 networking, 17416 async completions,
+// 17409 subprocess reactor, 17412..17415 networking, 17416 async completions,
 // 17417 Windows randomness, 17418 process unwind roots, 17419 x64 vector features. Worker entry and context follow globals_size().
 
 // These are single instructions, which the code generator writes in place.
@@ -2300,9 +2300,8 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
   // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
   let child = rt_syscall(56, 16657, 0, 0, 0, 0, 0)
   if child == 0 {
+    rt_signals_for_child()
     if streams != 0 {
-      // A pipe worker blocks SIGPIPE. The program inherits the parent's original mask.
-      if rt_on("macos") {} else if rt_on("ios") {} else { let _ = rt_syscall(14, 2, rt_global(17411), 0, 8, 0, 0) }
       for i in 0..3 {
         if rt_syscall(292, rt_load(streams + i * 8), i, 0, 0, 0, 0) < 0 { let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0) }
       }
@@ -2514,7 +2513,7 @@ fn rt_process_worker(r: Int) -> Int {
   rt_store(rt_global(17416), rt_load(r + 544))
   rt_store(rt_global(123), 4096)
   let mask = if rt_on("windows") { 0 } else if rt_on("macos") { 0 } else if rt_on("ios") { 0 }
-    else { rt_syscall(14, 0, rt_global(123), rt_global(17411), 8, 0, 0) }
+    else { rt_syscall(14, 0, rt_global(123), 0, 8, 0, 0) }
   if mask != 0 { rt_die(rt_ptr("cannot block SIGPIPE")) }
   rt_process_loop(r, rt_alloc(1552))
 }
