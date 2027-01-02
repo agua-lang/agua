@@ -320,7 +320,7 @@ These modules are part of the compiler. Any program can use them, even one that 
 | `collections`, `text`, `time`, `semver` | Sorting and sets, Unicode, dates, and versions |
 | `math`, `decimal`, `seeded` | Floats, exact decimals and repeatable random numbers |
 | `cli`, `paths`, `mock` | Settings of a program, file names, and layers for tests |
-| `net`, `route`, `worker`, `ui` | HTTP, routes, Cloudflare Workers and views |
+| `net`, `route`, `sse`, `worker`, `ui` | HTTP, routes, server-sent events, Cloudflare Workers and views |
 
 No module or gota of yours can have one of these names. If one does, the compiler asks you to rename it. A new version
 of Agua can bring fixes to these modules, and new ones.
@@ -532,8 +532,8 @@ fn upload_lines(url: Str) -> net::StreamEnd needs Async, net::Tcp, net::Tls, net
 ```
 
 `net::Length(n)` sends `Content-Length` and stops asking for pieces at exactly `n` bytes. An empty piece before
-then fails with `net::Truncated`. `net::Chunked(limit)` sends one HTTP chunk per nonempty piece, up to 65,536
-chunks and `limit` payload bytes. Return empty bytes to end it, even at the limit. Either mode rejects a piece
+then fails with `net::Truncated`. `net::Chunked(limit)` sends one HTTP chunk per nonempty piece, up to `limit`
+payload bytes. Return empty bytes to end it, even at the limit. Either mode rejects a piece
 that would exceed the byte budget with `net::TooLarge` before writing it. Keep pieces small: the producer chooses
 their size and a chunked write also holds a framed copy.
 
@@ -623,6 +623,57 @@ immediate: it gives an idle stream a new deadline and returns `true`, or returns
 EOF or unread bytes wait. Close each handle on
 success and failure. The system layers run up to 16 network operations at once. `Full` means all workers or all
 shared tickets are in use.
+
+## Server-sent events
+
+The module `sse` reads and writes `text/event-stream`, the format of the browser's `EventSource` and of streamed answers
+from language models. It follows the WHATWG standard and needs no services.
+
+To read events, keep an `sse::Reader` and feed it each chunk of a `net::stream` reply:
+
+```rust
+layer Events(reader: sse::Reader) for net::Consumer needs Console {
+  fn head(status: Int, headers: List<Header>) -> net::Flow fails net::Problem {
+    if status == 200 { net::Continue } else { net::Stop }
+  }
+  fn chunk(data: Bytes) -> net::Flow fails net::Problem {
+    let batch = sse::feed(reader, data) catch { _ => fail net::Aborted }
+    become reader = batch.reader
+    for e in batch.events { Console.print("${e.name}: ${e.data}") }
+    net::Continue
+  }
+}
+
+fn main() needs Async, Console, Process fails net::Problem {
+  let call = net::Call { method: "GET", url: Process.args()[0], headers: [Header { name: "accept", value: "text/event-stream" }], body: empty_bytes() }
+  provide net::SystemTcp {
+    provide net::SystemTls {
+      provide Events(sse::start(65536)) {
+        let _ = net::stream(call, 60000, 16777216)?
+      }
+    }
+  }
+}
+```
+
+`sse::start(limit)` takes how many bytes the unfinished line and the data of one event may need together, comments
+included. `feed` returns the events that ended in the chunk and the reader for the next one. It fails with
+`sse::TooLong(limit)`, or with `sse::NotText` when a name, id or data is not UTF-8. Then close the connection. A
+chunk that fails returns none of its events, and `last_id` stays as it was, so reconnecting asks for them again. Apart
+from that, the result does not depend on where the chunks are cut. An event without a name is a `message`, and one that the stream cuts
+off is dropped.
+
+The module does not reconnect. To do so, wait `reader.retry` milliseconds if the server asked for that, and send
+`reader.last_id` as the `Last-Event-ID` header unless it is empty. `last_id` changes only when an event is complete, so
+the server sends a cut-off event again. The deadline and byte limit of `net::stream` cover the whole reply, so a
+long-lived stream has to start over when they run out.
+
+To write events, reply with `sse::headers()` and return `sse::encode(event)?` from the `next` of a
+`net::StreamHandler` whose reply is `net::Chunked(limit)`. Use `sse::message(data)` for an event with only data, or
+`sse::Event { ..sse::message(data), name: "done", id: "7" }`. Line breaks in `data` become separate lines, so data cannot
+forge a field. `encode` fails with `BadName`, `BadId`, `BadData` or `BadRetry` rather than change what you pass: a name or
+id cannot hold a line break, an id no zero byte, and a retry cannot be negative. `sse::keep_alive()` is a comment that
+readers skip. `net::serve_one` sends its body all at once, so use `net::serve_stream` or `net::serve_connection`.
 
 ## Reading lines across chunks
 

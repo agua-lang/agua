@@ -225,6 +225,7 @@ fn built_in(name: Str) -> List<Written> {
     "route" => [in_agua("route", embed "../runtime/route/route.agua")]
     "seeded" => [in_agua("seeded", embed "../runtime/seeded.agua")]
     "semver" => [in_agua("semver", embed "../runtime/semver/semver.agua")]
+    "sse" => [in_agua("sse", embed "../runtime/sse/sse.agua")]
     "text" => [in_agua("text", embed "../runtime/text/text.agua")]
     "time" => [
       in_agua("time/rfc3339", embed "../runtime/time/rfc3339.agua"),

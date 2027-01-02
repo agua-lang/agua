@@ -988,7 +988,7 @@ fn rt_seek_byte(at: Int, end: Int, byte: Int) -> Int {
 
 fn rt_utf8_length(s: Int, t: Int) -> Int {
   let size = rt_size(s)
-  let fast = if rt_on("processes") { -1 } else if size >= 4096 { rt_vector_count(s) } else { -1 }
+  let fast = if rt_on("processes") { -1 } else if size >= 64 { rt_vector_count(s) } else { -1 }
   let n = if fast >= 0 { fast } else { rt_utf8_words(rt_at(s), size, 0) }
   rt_rel(s)
   if n < 0 { rt_none(t) } else { rt_some(t, n) }

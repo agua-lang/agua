@@ -1,0 +1,168 @@
+fn bytes(s: Str) -> Bytes { empty_bytes().push_text(s) }
+fn cr() -> Str { empty_bytes().push_bytes(13, 1).copy_text(0, 1) }
+fn event(name: Str, data: Str, id: Str) -> sse::Event { sse::Event { ..sse::message(data), name, id } }
+
+// Feeds `width` bytes at a time.
+fn fed(wire: Bytes, width: Int, limit: Int) -> sse::Batch fails sse::Problem {
+  let size = wire.byte_count()
+  for i in 0..(size + width - 1) / width with out = (sse::Batch { events: [], reader: sse::start(limit) }) {
+    let end = if (i + 1) * width < size { (i + 1) * width } else { size }
+    let b = sse::feed(out.reader, wire.copy_bytes(i * width, end))?
+    sse::Batch { events: for e in b.events with all = out.events { all.push(e) }, reader: b.reader }
+  }
+}
+
+fn outcome(wire: Bytes, width: Int, limit: Int) -> Str {
+  shown(wire, width, limit) catch { sse::TooLong(n) => "too long ${n}", sse::NotText => "not text" }
+}
+fn shown(wire: Bytes, width: Int, limit: Int) -> Str fails sse::Problem {
+  let b = fed(wire, width, limit)?
+  "${b.events} ${b.reader.last_id} ${b.reader.retry}"
+}
+
+// The examples of the WHATWG standard, "Interpreting an event stream".
+test "the examples of the standard" {
+  assert fed(bytes("data: YHOO\ndata: +2\ndata: 10\n\n"), 4, 99)?.events == [sse::message("YHOO\n+2\n10")]
+  let ids = fed(bytes(": test stream\n\ndata: first event\nid: 1\n\ndata:second event\nid\n\ndata:  third event\n"), 5, 99)?
+  assert ids.events == [event("message", "first event", "1"), sse::message("second event")]
+  assert ids.reader.last_id == ""
+  assert fed(bytes("data\n\ndata\ndata\n\ndata:"), 3, 99)?.events == [sse::message(""), sse::message("\n")]
+  assert fed(bytes("data:test\n\ndata: test\n\n"), 9, 99)?.events == [sse::message("test"), sse::message("test")]
+}
+
+// Blood v0.0.30 pkg/http/sse_tests.blood (LICENSE-Blood): "handles LF lines and mixed line endings across chunk sizes",
+// "keeps CRLF split across chunks identical to contiguous CRLF" and "handles bare CR at chunk end".
+test "every line ending at every chunk size" {
+  let wire = bytes(": comment\nevent: note\nid: 3\nretry: 100\ndata: l1\ndata: l2\n\n\n\ndata:\n\ndata\n\ndata: crlf|\n|\ndata: cr||data: lf\n\ndata: trailing".split("|").join(cr()))
+  let want = [sse::Event { name: "note", data: "l1\nl2", id: "3", retry: Some(100) }, event("message", "", "3"), event("message", "", "3"), event("message", "crlf", "3"), event("message", "cr", "3"), event("message", "lf", "3")]
+  for width in 1..wire.byte_count() + 1 { assert fed(wire, width, 99)?.events == want }
+  for raw in ["data: one|\ndata: two|\n|\n", "data: one|data: two||", "data: one\ndata: two\n\n", "data: one|data: two|\n|"] {
+    let mixed = bytes(raw.split("|").join(cr()))
+    for width in 1..mixed.byte_count() + 1 { assert fed(mixed, width, 99)?.events == [sse::message("one\ntwo")] }
+  }
+}
+
+test "an empty chunk between CR and LF changes nothing" {
+  let a = sse::feed(sse::start(99), bytes("data: x${cr()}"))?
+  let b = sse::feed(a.reader, empty_bytes())?
+  let c = sse::feed(b.reader, bytes("\n"))?
+  assert c.events == []
+  assert sse::feed(c.reader, bytes("\n"))?.events == [sse::message("x")]
+}
+
+// A reconnect would otherwise skip the event that was cut off.
+test "an id counts only once its event ends" {
+  let b = fed(bytes("id: 1\ndata: a\n\nid: 2\ndata: b"), 7, 99)?
+  assert b.reader.last_id == "1"
+  assert sse::feed(b.reader, bytes("\n\n"))?.reader.last_id == "2"
+  // Without data there is no event, but the id still holds.
+  let quiet = fed(bytes("event: gone\nid: 7\nretry: 5\n\ndata: x\n\n"), 2, 99)?
+  assert quiet.events == [event("message", "x", "7")]
+  assert quiet.reader.retry == Some(5)
+}
+
+test "fields that readers ignore" {
+  let zero = bytes("id: a").push_bytes(0, 1).push_text("b\ndata: x\n\n")
+  assert fed(zero, 99, 99)?.events == [sse::message("x")]
+  for bad in ["retry:", "retry: +5", "retry: -5", "retry:  5", "retry: 5x", "retry: 99999999999999999999", "Data: y", "data : y", " data: y", "datas: y"] {
+    let b = fed(bytes("${bad}\ndata: x\n\n"), 99, 99)?
+    assert b.events == [sse::message("x")]
+    assert b.reader.retry == None
+  }
+}
+
+test "only the first line may start with a byte order mark" {
+  let mark = empty_bytes().push_bytes(12565487, 3)
+  for width in 1..20 {
+    assert fed(mark.push_text("data: x\n\n"), width, 99)?.events == [sse::message("x")]
+    assert fed(mark.push_text("\ndata: x\n\n"), width, 99)?.events == [sse::message("x")]
+    assert fed(mark.push_all(mark).push_text("data: x\n\ndata: y\n\n"), width, 99)?.events == [sse::message("y")]
+    assert fed(bytes("\n").push_all(mark).push_text("data: x\n\n"), width, 99)?.events == []
+  }
+}
+
+// Blood's limit cases, with one limit for the line and the data together.
+test "the limit does not depend on the chunks" {
+  for width in 1..30 {
+    assert outcome(bytes("data: abcd\n\n"), width, 10) == outcome(bytes("data: abcd\n\n"), 99, 10)
+    assert fed(bytes("data: abcd\n\n"), width, 10)?.events == [sse::message("abcd")]
+    assert outcome(bytes("data: abcde\n\n"), width, 10) == "too long 10"
+    assert outcome(bytes("data: abcde"), width, 10) == "too long 10"
+    assert outcome(bytes(": 123456789"), width, 10) == "too long 10"
+    // Three lines of data hold two bytes each.
+    assert outcome(bytes("data:a\ndata:b\ndata:c\n\n"), width, 10) == outcome(bytes("data:a\ndata:b\ndata:c\n\n"), 99, 10)
+    assert fed(bytes("data:a\ndata:b\ndata:c\n\ndata:d\n\n"), width, 10)?.events.len() == 2
+    assert outcome(bytes("data:a\ndata:b\ndata:c\n\n"), width, 9) == "too long 9"
+  }
+}
+
+test "text has to be UTF-8 where an event uses it" {
+  let bad = empty_bytes().push_bytes(255, 1)
+  for field in ["data: ", "event: ", "id: "] { assert outcome(bytes(field).push_all(bad).push_text("\n\n"), 2, 99) == "not text" }
+  for field in [": ", "other: "] { assert fed(bytes(field).push_all(bad).push_text("\ndata: x\n\n"), 2, 99)?.events == [sse::message("x")] }
+  assert fed(bytes("data: 💧é\n\n"), 1, 99)?.events == [sse::message("💧é")]
+}
+
+// Blood v0.0.30 pkg/http/sse_writer_tests.blood. Blood writes a break in a name or id as a space, which hides the mistake.
+test "written events" {
+  assert sse::encode(event("patch", "hello", "7"))? == bytes("event: patch\nid: 7\ndata: hello\n\n")
+  assert sse::encode(sse::message("a\nb${cr()}c${cr()}\n${cr()}\nevent: forged"))? == bytes("data: a\ndata: b\ndata: c\ndata: \ndata: event: forged\n\n")
+  assert sse::encode(sse::Event { ..sse::message(""), retry: Some(250) })? == bytes("retry: 250\ndata: \n\n")
+  let bad = empty_bytes().push_bytes(255, 1).copy_text(0, 1)
+  for text in ["a\nb", "a${cr()}", bad] {
+    assert refused(event(text, "x", "")) == "BadName"
+    assert refused(event("", "x", text)) == "BadId"
+  }
+  assert refused(event("", "x", empty_bytes().push_bytes(0, 1).copy_text(0, 1))) == "BadId"
+  assert refused(sse::message(bad)) == "BadData"
+  assert refused(sse::Event { ..sse::message("x"), retry: Some(-1) }) == "BadRetry"
+  assert sse::feed(sse::start(3), sse::keep_alive())?.events == []
+}
+fn refused(e: sse::Event) -> Str { kept(e) catch { p => "${p}" } }
+fn kept(e: sse::Event) -> Str fails sse::Unwritable { "${sse::encode(e)?.byte_count()}" }
+
+test "what was written reads back the same" (name: Str, data: Str, id: Str, ms: Int, width: Int) {
+  let e = sse::Event { name, data, id, retry: if ms < 0 { None } else { Some(ms) } }
+  let wire = sse::encode(e) catch { _ => empty_bytes() }
+  if wire.byte_count() > 0 {
+    let step = 1 + bit_and(width, 15)
+    let b = fed(wire.push_all(wire), step, 2 * wire.byte_count())?
+    let plain = data.split("${cr()}\n").join("\n").split(cr()).join("\n")
+    let want = sse::Event { ..e, name: if name == "" { "message" } else { name }, data: plain }
+    assert b.events == [want, want]
+    assert b.reader.last_id == id
+  }
+}
+
+test "a stream that ends only in CR takes one pass" {
+  let wire = for _ in 0..20000 with out = empty_bytes() { out.push_text("data: ok${cr()}${cr()}") }
+  assert sse::feed(sse::start(99), wire)?.events.len() == 20000
+}
+
+// A short unfinished event waits as it came, and a long one is taken apart. Both sides of that, and values cut in every place.
+test "events of every length at chunks of any size" {
+  let unit = "naïve 💧 tab\there "
+  let long = for _ in 0..60 with s = "" { s ++ unit }
+  let want = [event("token", "short", "1"), event("token", "${long}\n\n${long}", "2"), event("message", long, "2"), event("message", "plain", "2")]
+  let wire = for e in want with out = empty_bytes() { out.push_all(sse::encode(e)?) }
+  for width in [1, 2, 7, 100, 1023, 1024, 1025, 1400, 3000, 9999] {
+    let b = fed(wire, width, 4000)?
+    assert b.events == want
+    assert b.reader.last_id == "2"
+  }
+}
+
+// More than 64 KiB is kept in parts.
+test "events of any length" {
+  let unit = "0123456789 💧 naïve "
+  let long = for _ in 0..7000 with b = empty_bytes() { b.push_text(unit) }
+  let s = long.copy_text(0, long.byte_count())
+  let want = [event(s, "a", ""), event("message", "${s}\n${s}", s), event("message", "b", s)]
+  let wire = for e in want with out = empty_bytes() { out.push_text(": ").push_text(s).push_text("\n").push_all(sse::encode(e)?) }
+  // The most that is kept at once is the second line of data, its "data: ", the first line and the LF between them.
+  let most = 2 * s.size() + 7
+  for width in [999, 50000, 65536, 70001, wire.byte_count()] {
+    assert fed(wire, width, most)?.events == want
+    assert outcome(wire, width, most - 1) == "too long ${most - 1}"
+  }
+}

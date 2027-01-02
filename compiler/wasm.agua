@@ -328,6 +328,7 @@ layer Wasm(
   fn float_take(from: Int) { trap("WebAssembly checks each operation on a Float") }
   fn skip_printable() { trap("WebAssembly uses the ordinary word scan") }
   fn scan_table(_outside: Int) { trap("WebAssembly uses the ordinary ASCII scan") }
+  fn scan_printable(_outside: Int) { trap("WebAssembly uses the ordinary ASCII scan") }
   fn count_utf8() { become code = w_set(w_number(code, -1), 0) }
   fn regroup(_bits: Int) { become code = w_set(w_number(code, 0), 0) }
   fn compact_digits(_bias: Int) { become code = w_set(w_number(code, 0), 0) }

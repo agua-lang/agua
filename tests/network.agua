@@ -848,6 +848,29 @@ test "short chunks keep binary payloads and check every delimiter and limit" {
   }
 }
 
+// A long event stream sends each event as a chunk of its own, so only its bytes may be limited.
+test "a streamed body has no limit on how many chunks it takes" {
+  let event = "data: x\n\n"
+  let count = 70000
+  let frames = for _ in 0..count with b = empty_bytes() { b.push_text("9${line()}${event}${line()}") }
+  let reply = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", ""].join(line())).push_all(frames).push_text(["0", "", ""].join(line()))
+  provide Records([reply], 0, 0, empty_bytes()) {
+    provide Capture(0, empty_bytes(), 9 * count + 1) { assert (streamed("GET", 9 * count) catch { _ => net::Stopped(-1) }) == net::Finished(9 * count) }
+  }
+  // A buffered reply keeps the limit of 65,536.
+  assert (net::parse_reply([reply], false, 9 * count) catch { e => { assert e == net::TooLarge; net::Reply { status: 0, headers: [], body: empty_bytes() } } }).status == 0
+  let piece = empty_bytes().push_text(event)
+  let pieces = for _ in 0..count with out = [] { out.push(piece) }
+  provide Records([empty_bytes().push_text(["HTTP/1.1 200 OK", "Content-Length: 0", "", ""].join(line()))], 0, 0, empty_bytes()) {
+    provide Pieces(pieces.push(empty_bytes()), 0) {
+      provide Capture(0, empty_bytes(), 1) {
+        assert (uploaded(net::Chunked(9 * count), []) catch { _ => net::Stopped(-1) }) == net::Finished(0)
+        assert Pieces.at == count + 1
+      }
+    }
+  }
+}
+
 test "stop or fail before reading the rest of a large chunk" {
   let b = empty_bytes().push_text(["HTTP/1.1 200 OK", "Transfer-Encoding: chunked", "", "100000", "he"].join(line()))
   for stop in [-1, 0, 2] {

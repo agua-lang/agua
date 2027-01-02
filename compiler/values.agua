@@ -3121,7 +3121,7 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
     }
     "byte_count" => size_of(args[0])
     "scan_ascii" => match args[1].kind {
-      KStr(stops) => if stops == "" || Gen.whole().target == "wasm" || Gen.whole().layered.has("@") || operand(args[2]) == None { false } else {
+      KStr(stops) => if Gen.whole().target == "wasm" || Gen.whole().layered.has("@") || operand(args[2]) == None { false } else {
         // Use the full byte as an index. Deduplicate equal sets through
         // TextKey and keep process programs on the step-counted scan.
         let outside = for i in 0..256 with b = empty_bytes() { b.push_bytes(if i < 32 || i > 126 { 1 } else { 0 }, 1) }
@@ -3133,8 +3133,10 @@ fn other_instruction(name: Str, args: List<TExpr>) -> Bool needs Gen, Machine {
         fetch(0, s)
         into_second(must(operand(args[2])))
         Machine.jump_if_short(slow)
-        Machine.address(2, TextKey(table.copy_text(0, 256)), 32)
-        Machine.scan_table(slow)
+        if stops == "" { Machine.scan_printable(slow) } else {
+          Machine.address(2, TextKey(table.copy_text(0, 256)), 32)
+          Machine.scan_table(slow)
+        }
         Gen.add_cold(ColdScan(slow, done, stops))
         Machine.place_label(done)
         done_looking([s])

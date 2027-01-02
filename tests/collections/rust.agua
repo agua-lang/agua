@@ -168,6 +168,19 @@ test "long UTF-8 validates across blocks and at the last byte" {
   }
 }
 
+test "short UTF-8 validates at every length around a block" {
+  let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!!"
+  for n in 50..200 {
+    let prefix = ("💧水" ++ letters ++ letters ++ letters).slice(0, n)
+    assert text::scalar_count(prefix ++ "é")? == n - 5 + 1
+    for bad in [[128], [194], [224, 159, 191], [237, 160, 128], [244, 144, 128, 128]] {
+      let s = (for b in bad with out = empty_bytes().push_text(prefix) { out.push_bytes(b, 1) }).copy_text(0, n + bad.len())
+      assert (text::scalar_count(s) catch { at => -at }) == -n
+      assert (text::scalar_count(s ++ "hello") catch { at => -at }) == -n
+    }
+  }
+}
+
 test "scalar traversal agrees with chars" (s: Str) {
   assert text::scalar_count(s)? == s.chars().len()
   assert text::scalars(s)?.len() == s.chars().len()

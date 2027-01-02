@@ -8,6 +8,11 @@ pub struct Update { slug: Str, title: Str, date: Str, version: Str, summary: Str
 pub fn updates() -> List<Update> {
   [
     Update {
+      slug: "sse", title: "Read and write server-sent events", date: "2027-01-02", version: "0.41.0",
+      summary: "Turn a streamed reply into events as they arrive, or send events from a server.",
+      body: embed "changelog/sse.html",
+    },
+    Update {
       slug: "registry-closed", title: "Gotas come only from local folders", date: "2027-01-02", version: "0.40.0",
       summary: "The public registry is closed, and agua add and agua offer are gone. Gotas in folders work as before.",
       body: embed "changelog/registry-closed.html",

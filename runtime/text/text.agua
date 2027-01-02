@@ -31,7 +31,7 @@ fn utf8_length(s: Str) -> Option<Int>
 pub fn scalar_count(s: Str) -> Int fails Int ensures result >= 0 && result <= s.size() {
   let first = s.scan_ascii("", 0)
   if first == s.size() { first }
-  else if s.size() < 4096 { count_from(s, first, first)? }
+  else if s.size() < 64 { count_from(s, first, first)? }
   else { match s.utf8_length() { Some(n) => n, None => count_from(s, first, first)? } }
 }
 

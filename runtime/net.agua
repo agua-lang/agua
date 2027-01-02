@@ -289,12 +289,12 @@ struct Frame { head: Option<Head>, status: Int, at: Int, scan: Int, body: Bytes,
 fn start_frame() -> Frame { Frame { head: None, status: 0, at: 0, scan: 0, body: empty_bytes(), chunks: 0 } }
 enum Progress { More(Frame), Complete(Head, Int, Bytes) }
 
-fn chunk_size(b: Bytes, start: Int, end: Int, room: Int, count: Int) -> Int fails Problem {
+fn chunk_size(b: Bytes, start: Int, end: Int, room: Int) -> Int fails Problem {
   if start == end || end - start > 8 { fail Invalid }
   let size = for i in start..end with n = 0 {
     n * 16 + hex_digit(b.byte_at(i))?
   }
-  if size > room || count >= 65536 && size > 0 { fail TooLarge }
+  if size > room { fail TooLarge }
   size
 }
 
@@ -304,7 +304,8 @@ fn chunks(b: Bytes, f: Frame, h: Head, limit: Int) -> Progress fails Problem {
     if b.byte_count() - f.at > 9 { fail Invalid }
     More(f)
   } else {
-    let n = chunk_size(b, f.at, end, limit - f.body.byte_count(), f.chunks)?
+    let n = chunk_size(b, f.at, end, limit - f.body.byte_count())?
+    if n > 0 && f.chunks >= 65536 { fail TooLarge }
     let after = end + 2 + n
     if after + 2 > b.byte_count() { More(f) } else if b.number_at(after, 2) != 2573 { fail Invalid } else if n == 0 {
       Complete(h, f.status, f.body)
@@ -467,11 +468,11 @@ enum Body { UntilClose, Fixed(Int), SizeLine, Payload(Int), Delimiter(Bool) }
 
 // Join complete, single-word chunks already in this read. Leave a partial,
 // invalid or oversized chunk for the normal decoder, after delivering the prefix.
-struct Batch { data: Bytes, at: Int, count: Int }
-fn small_chunks(b: Bytes, at: Int, room: Int, count: Int, data: Bytes) -> Batch {
+struct Batch { data: Bytes, at: Int }
+fn small_chunks(b: Bytes, at: Int, room: Int, data: Bytes) -> Batch {
   // Four minimum-size frames fit in three words. Mask only the payload
   // bytes (3, 9, 15 and 21), checking every size and CRLF together.
-  let word = if at + 24 <= b.byte_count() && room >= 4 && count <= 65532 {
+  let word = if at + 24 <= b.byte_count() && room >= 4 {
     let a = b.number_at(at, 8)
     let m = b.number_at(at + 8, 8)
     let z = b.number_at(at + 16, 8)
@@ -481,14 +482,14 @@ fn small_chunks(b: Bytes, at: Int, room: Int, count: Int, data: Bytes) -> Batch 
     } else { -1 }
   } else { -1 }
   if word >= 0 {
-    small_chunks(b, at + 24, room - 4, count + 4, data.push_bytes(word, 4))
+    small_chunks(b, at + 24, room - 4, data.push_bytes(word, 4))
   } else {
     let n = if at + 6 <= b.byte_count() { b.byte_at(at) - 48 } else { 0 }
-    if n < 1 || n > 8 || n > room || count >= 65536 || at + n + 5 > b.byte_count() ||
+    if n < 1 || n > 8 || n > room || at + n + 5 > b.byte_count() ||
         b.number_at(at + 1, 2) != 2573 || b.number_at(at + 3 + n, 2) != 2573 {
-      Batch { data, at, count }
+      Batch { data, at }
     } else {
-      small_chunks(b, at + n + 5, room - n, count + 1, data.push_bytes(b.number_at(at + 3, n), n))
+      small_chunks(b, at + n + 5, room - n, data.push_bytes(b.number_at(at + 3, n), n))
     }
   }
 }
@@ -497,8 +498,8 @@ fn small_chunks(b: Bytes, at: Int, room: Int, count: Int, data: Bytes) -> Batch 
 // HTTP chunk can be much larger than the socket buffer. Done and Deliver return
 // what follows in this read. A read used up by one part becomes that part, so
 // only its head moves and no second buffer is needed.
-enum Part { Done(Bytes, Int), Refill(Body, Int, Bytes), Deliver(Bytes, Body, Int, Bytes, Int) }
-fn decode(limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> Part fails Problem {
+enum Part { Done(Bytes, Int), Refill(Body, Bytes), Deliver(Bytes, Body, Bytes, Int) }
+fn decode(limit: Int, body: Body, total: Int, b: Bytes, at: Int) -> Part fails Problem {
   let available = b.byte_count() - at
   let line = match body { SizeLine => boundary(b, at, 2), _ => -1 }
   let need_more = match body {
@@ -509,41 +510,41 @@ fn decode(limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> 
   if match body { Fixed(n) => n == 0, _ => false } { Done(b, at) }
   else if need_more {
     if available > 9 { fail Invalid }
-    Refill(body, count, if available == 0 { empty_bytes() } else { b.copy_bytes(at, b.byte_count()) })
+    Refill(body, if available == 0 { empty_bytes() } else { b.copy_bytes(at, b.byte_count()) })
   } else {
     match body {
       SizeLine => {
-        let n = chunk_size(b, at, line, limit - total, count)?
+        let n = chunk_size(b, at, line, limit - total)?
         if n > 0 && n <= 8 && line + n + 4 <= b.byte_count() && b.number_at(line + n + 2, 2) == 2573 {
           let first = empty_bytes().push_bytes(b.number_at(line + 2, n), n)
-          let batch = small_chunks(b, line + n + 4, limit - total - n, count + 1, first)
-          Deliver(batch.data, SizeLine, batch.count, b, batch.at)
+          let batch = small_chunks(b, line + n + 4, limit - total - n, first)
+          Deliver(batch.data, SizeLine, b, batch.at)
         } else if n > b.byte_count() - line - 2 && line + 2 < b.byte_count() {
           let used = b.byte_count() - line - 2
-          Deliver(b.copy_bytes(line + 2, b.byte_count()), Payload(n - used), count + 1, empty_bytes(), 0)
+          Deliver(b.copy_bytes(line + 2, b.byte_count()), Payload(n - used), empty_bytes(), 0)
         } else {
           let next = if n == 0 { Delimiter(true) } else { Payload(n) }
-          decode(limit, next, count + 1, total, b, line + 2)?
+          decode(limit, next, total, b, line + 2)?
         }
       }
       Delimiter(last) => {
         if b.number_at(at, 2) != 2573 { fail Invalid }
-        if last { Done(b, at + 2) } else { decode(limit, SizeLine, count, total, b, at + 2)? }
+        if last { Done(b, at + 2) } else { decode(limit, SizeLine, total, b, at + 2)? }
       }
       _ => {
         let left = match body { Fixed(n) => n, Payload(n) => n, _ => available }
         let n = if left < available { left } else { available }
         if n > limit - total { fail TooLarge }
         if n == left && available >= n + 2 && (match body { Payload(_) => true, _ => false }) && b.number_at(at + n, 2) == 2573 {
-          Deliver(b.copy_bytes(at, at + n), SizeLine, count, b, at + n + 2)
+          Deliver(b.copy_bytes(at, at + n), SizeLine, b, at + n + 2)
         } else {
           let next = match body {
             Fixed(_) => Fixed(left - n)
             Payload(_) => if left == n { Delimiter(false) } else { Payload(left - n) }
             _ => UntilClose
           }
-          if n == available { Deliver(b.copy_bytes(at, at + n), next, count, empty_bytes(), 0) }
-          else { Deliver(b.copy_bytes(at, at + n), next, count, b, at + n) }
+          if n == available { Deliver(b.copy_bytes(at, at + n), next, empty_bytes(), 0) }
+          else { Deliver(b.copy_bytes(at, at + n), next, b, at + n) }
         }
       }
     }
@@ -552,23 +553,23 @@ fn decode(limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> 
 
 struct Received { end: StreamEnd, keep: Bool }
 
-fn stream_body(c: Connection, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int, keep: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
-  match decode(limit, body, count, total, b, at)? {
+fn stream_body(c: Connection, limit: Int, body: Body, total: Int, b: Bytes, at: Int, keep: Bool) -> Received needs Async, Tcp, Tls, Consumer fails Problem {
+  match decode(limit, body, total, b, at)? {
     Done(rest, after) => {
       // No pipelining: bytes beyond the response cannot belong to another call.
       if keep && after != rest.byte_count() { fail Invalid }
       Received { end: Finished(total), keep }
     }
-    Refill(next, chunks, prefix) => {
+    Refill(next, prefix) => {
       let data = receive(c)?
       if data.byte_count() == 0 {
         if next != UntilClose { fail Truncated }
         Received { end: Finished(total), keep: false }
-      } else { stream_body(c, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0, keep)? }
+      } else { stream_body(c, limit, next, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0, keep)? }
     }
-    Deliver(data, next, chunks, rest, after) => {
+    Deliver(data, next, rest, after) => {
       let sent = total + data.byte_count()
-      if Consumer.chunk(data)? == Stop { Received { end: Stopped(sent), keep: false } } else { stream_body(c, limit, next, chunks, sent, rest, after, keep)? }
+      if Consumer.chunk(data)? == Stop { Received { end: Stopped(sent), keep: false } } else { stream_body(c, limit, next, sent, rest, after, keep)? }
     }
   }
 }
@@ -590,7 +591,7 @@ fn reply_from(c: Connection, head: Bool, limit: Int, b: Bytes, scan: Int, reuse:
         else { match h.length { Some(n) => { if n > limit { fail TooLarge }; Fixed(n) }, None => UntilClose } }
       if Consumer.head(f.status, h.headers)? == Stop { Received { end: Stopped(0), keep: false } } else {
         let keep = reuse && h.keep && h.first.starts_with("HTTP/1.1 ") && body != UntilClose
-        stream_body(c, limit, body, 0, 0, b, f.at, keep)?
+        stream_body(c, limit, body, 0, b, f.at, keep)?
       }
     }
   }
@@ -770,19 +771,19 @@ fn size_digits(n: Int) -> Bytes {
   prefix.push_bytes("0123456789abcdef".byte(n % 16), 1)
 }
 
-fn encode_part(part: Bytes, chunked: Bool, room: Int, count: Int) -> Bytes fails Problem {
+fn encode_part(part: Bytes, chunked: Bool, room: Int) -> Bytes fails Problem {
   let n = part.byte_count()
   if n == 0 && !chunked { fail Truncated }
-  if n > room || chunked && n > 0 && (count >= 65536 || n > 4294967295) { fail TooLarge }
+  if n > room || chunked && n > 4294967295 { fail TooLarge }
   if chunked { size_digits(n).push_bytes(2573, 2).push_all(part).push_bytes(2573, 2) } else { part }
 }
 
-fn produce(c: Connection, chunked: Bool, room: Int, count: Int) needs Async, Tcp, Tls, Producer fails Problem {
+fn produce(c: Connection, chunked: Bool, room: Int) needs Async, Tcp, Tls, Producer fails Problem {
   if chunked || room > 0 {
     let part = Producer.next()?
     let n = part.byte_count()
-    write_part(c, encode_part(part, chunked, room, count)?)?
-    if n > 0 { produce(c, chunked, room - n, count + 1)? }
+    write_part(c, encode_part(part, chunked, room)?)?
+    if n > 0 { produce(c, chunked, room - n)? }
   }
 }
 
@@ -794,7 +795,7 @@ pub fn upload(call: Upload, timeout_ms: Int, max_bytes: Int) -> StreamEnd needs 
   let a = address(call.url)?
   let data = request_head(call, a, timeout_ms, max_bytes, true)?
   let c = begin_request(a, timeout_ms, data)?
-  produce(c, call.body == Chunked(limit), limit, 0) catch { e => { close_connection(c) catch { _ => () }; fail e } }
+  produce(c, call.body == Chunked(limit), limit) catch { e => { close_connection(c) catch { _ => () }; fail e } }
   response(c, call.method == "HEAD", max_bytes)?
 }
 
@@ -852,27 +853,27 @@ fn server_read(id: Int, between: Bool) -> Bytes needs Async, Tcp fails Problem {
 
 struct Consumed { end: StreamEnd, buffer: Bytes, at: Int }
 
-fn request_body(id: Int, limit: Int, body: Body, count: Int, total: Int, b: Bytes, at: Int) -> Consumed needs Async, Tcp, StreamHandler fails Problem {
-  match decode(limit, body, count, total, b, at)? {
+fn request_body(id: Int, limit: Int, body: Body, total: Int, b: Bytes, at: Int) -> Consumed needs Async, Tcp, StreamHandler fails Problem {
+  match decode(limit, body, total, b, at)? {
     Done(rest, after) => Consumed { end: Finished(total), buffer: rest, at: after }
-    Refill(next, chunks, prefix) => {
+    Refill(next, prefix) => {
       let data = server_read(id, false)?
-      request_body(id, limit, next, chunks, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0)?
+      request_body(id, limit, next, total, if prefix.byte_count() == 0 { data } else { prefix.push_all(data) }, 0)?
     }
-    Deliver(data, next, chunks, rest, after) => {
+    Deliver(data, next, rest, after) => {
       let sent = total + data.byte_count()
       if StreamHandler.chunk(data)? == Stop { Consumed { end: Stopped(sent), buffer: empty_bytes(), at: 0 } }
-      else { request_body(id, limit, next, chunks, sent, rest, after)? }
+      else { request_body(id, limit, next, sent, rest, after)? }
     }
   }
 }
 
-fn reply_body(id: Int, chunked: Bool, room: Int, count: Int) needs Async, Tcp, StreamHandler fails Problem {
+fn reply_body(id: Int, chunked: Bool, room: Int) needs Async, Tcp, StreamHandler fails Problem {
   if chunked || room > 0 {
     let part = StreamHandler.next()?
     let n = part.byte_count()
-    if finish(Tcp.write(id, encode_part(part, chunked, room, count)?)?)? != Written { fail Io }
-    if n > 0 { reply_body(id, chunked, room - n, count + 1)? }
+    if finish(Tcp.write(id, encode_part(part, chunked, room)?)?)? != Written { fail Io }
+    if n > 0 { reply_body(id, chunked, room - n)? }
   }
 }
 
@@ -891,7 +892,7 @@ fn stream_exchange(id: Int, limit: Int, remaining: Int, b: Bytes, start: Int, sc
       let consumed = if StreamHandler.head(request.method, request.target, request.headers)? == Stop {
         Consumed { end: Stopped(0), buffer: empty_bytes(), at: 0 }
       } else if !h.chunked && length == 0 { Consumed { end: Finished(0), buffer: b, at: f.at } }
-      else { request_body(id, limit, if h.chunked { SizeLine } else { Fixed(length) }, 0, 0, b, f.at)? }
+      else { request_body(id, limit, if h.chunked { SizeLine } else { Fixed(length) }, 0, b, f.at)? }
       let keep = remaining > 1 && h.keep && (match consumed.end { Finished(_) => true, Stopped(_) => false })
       let r = StreamHandler.respond(consumed.end)?
       let room = match r.body { Length(n) => n, Chunked(n) => n }
@@ -903,7 +904,7 @@ fn stream_exchange(id: Int, limit: Int, remaining: Int, b: Bytes, start: Int, sc
         else if head && chunked { None } else { Some(r.body) }
       let bytes = encode_head(status_line(r.status), r.headers, framing, !keep)?
       if finish(Tcp.write(id, bytes)?)? != Written { fail Io }
-      if !head && framing != None && r.status != 205 { reply_body(id, chunked, room, 0)? }
+      if !head && framing != None && r.status != 205 { reply_body(id, chunked, room)? }
       if keep {
         // Reuse the read buffer in place for pipelined requests. EOF is clean
         // only at an exact message boundary, never after a partial next head.

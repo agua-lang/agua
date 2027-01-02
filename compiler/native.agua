@@ -446,7 +446,7 @@ fn function_body(w: Whole, name: Str, f: TFunc, targs: List<Ty>, at: Int, in_lay
       if byte >= 0 && byte <= 255 { Machine.search_byte(byte) }
     }
     if g.raw && (name == "rt_copy" || name == "rt_copy_bytes" || name == "rt_slice" || name == "rt_sized" ||
-        name == "rt_free" || name == "rt_push_bytes") { Machine.small_block(name) }
+        name == "rt_free" || name == "rt_push_bytes" || name == "rt_push_slice") { Machine.small_block(name) }
     if g.raw && name == "rt_async_entry" { Machine.enter_worker(on_linux(w.target), w.target.starts_with("windows-")) }
     if g.raw && name == "rt_pthread_entry" { Machine.enter_worker(false, false) }
     let body = if split || !g.raw && w.layered.has("@") { f.body } else { answer_early(f.body, inputs) }

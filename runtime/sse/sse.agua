@@ -1,0 +1,290 @@
+// Server-sent events as the WHATWG defines them: text/event-stream bytes to events, and events to bytes.
+
+// What a reader gives back has a name, which is "message" unless the stream says otherwise, and the last id that the
+// stream gave. `retry` is how many milliseconds the server asked for, in this event, to wait before connecting again.
+pub struct Event { name: Str, data: Str, id: Str, retry: Option<Int> }
+
+// Holds one unfinished event between chunks. After a lost connection, `last_id` is what to send as `Last-Event-ID`: it is
+// the id of the last finished event, never of one that was cut off. `retry` is the last delay that the server asked for.
+// An unfinished line waits in `line`, unless it is known to be data, whose value goes straight to `data`. `open` is then
+// how many bytes came before the value, and otherwise 0. `some` says that `data` holds at least one finished line, and
+// `plain` that it holds nothing but printable ASCII and LF. `whole` says that `line` holds all of a short unfinished event,
+// which is then read again with the next chunk.
+//
+// A layer that feeds its own reader still holds it, so adding a chunk copies `line` or `data`. To keep that cheap however
+// long the event gets, 64 KiB of them move to `line_parts` or `parts`, which hold `stored` bytes together.
+pub struct Reader {
+  limit: Int, last_id: Str, retry: Option<Int>, line: Bytes, data: Bytes, name: Str, id: Str, asked: Option<Int>,
+  after_cr: Bool, first: Bool, some: Bool, open: Int, plain: Bool, whole: Bool,
+  parts: List<Bytes>, line_parts: List<Bytes>, stored: Int,
+}
+pub struct Batch { events: List<Event>, reader: Reader }
+// An event does not fit into the limit, or its name, id or data is not UTF-8.
+pub enum Problem { TooLong(Int), NotText }
+// A line break would end a name or id early, and readers ignore an id with a zero byte. Text has to be UTF-8.
+pub enum Unwritable { BadName, BadId, BadData, BadRetry }
+
+// The same private UTF-8 validator that the module `text` uses.
+fn utf8_length(s: Str) -> Option<Int>
+
+// The limit is for the bytes of the lines and data that one event has to keep, comments included.
+pub fn start(max_event_bytes: Int) -> Reader
+  requires max_event_bytes >= 0
+  ensures result.limit == max_event_bytes
+{
+  Reader {
+    limit: max_event_bytes, last_id: "", retry: None, line: empty_bytes(), data: empty_bytes(), name: "", id: "", asked: None,
+    after_cr: false, first: true, some: false, open: 0, plain: true, whole: false, parts: [], line_parts: [], stored: 0,
+  }
+}
+
+pub fn message(data: Str) -> Event { Event { name: "message", data, id: "", retry: None } }
+
+// Where the line from `at` on ends: at the first CR or LF, or at the end of the text. `scan_ascii` passes printable ASCII
+// and stops at either, so what it stopped at is the end unless the line has other bytes.
+fn line_end(s: Str, at: Int) -> Int {
+  let stop = s.scan_ascii("", at)
+  if stop == s.size() || s.byte(stop) == 10 || s.byte(stop) == 13 { stop } else { other_end(s, stop) }
+}
+// Goes on through UTF-8 and control characters, eight bytes at a time through a run of anything but ASCII.
+fn other_end(s: Str, at: Int) -> Int {
+  if at == s.size() { at } else {
+    let c = s.byte(at)
+    if c > 127 {
+      let run = at + 8 <= s.size() && bit_and(empty_bytes().push_text(s).number_at(at, 8), -9187201950435737472) == -9187201950435737472
+      other_end(s, if run { at + 8 } else { at + 1 })
+    } else if c == 10 || c == 13 { at }
+    else if c < 32 || c == 127 { other_end(s, at + 1) }
+    else { other_end(s, s.scan_ascii("", at)) }
+  }
+}
+
+// The events that end in this chunk. When it fails, the connection is of no more use, and the reader from before the chunk
+// still has the right `last_id`, since none of these events were handed out.
+// What an event holds so far fits into the limit in every reader that `start` and `feed` return.
+// A promise about `reader.limit` would keep the old reader alive during the call, and then every chunk copies the event.
+pub fn feed(reader: Reader, chunk: Bytes) -> Batch fails Problem
+  requires reader.limit >= 0 && reader.stored >= 0 && reader.open >= 0 && reader.open <= 6
+  requires reader.data.byte_count() + reader.line.byte_count() <= reader.limit - reader.stored
+{
+  let size = chunk.byte_count()
+  if size == 0 { Batch { events: [], reader } }
+  else if reader.whole {
+    let all = reader.line.push_all(chunk)
+    events_in(Reader { ..reader, line: empty_bytes(), whole: false }, all.copy_text(0, all.byte_count()), 0, [], true)?
+  } else {
+    // The CR at the end of the last chunk has already ended its line.
+    let at = if reader.after_cr && chunk.byte_at(0) == 10 { 1 } else { 0 }
+    let s = chunk.copy_text(0, size)
+    let held = reader.data.byte_count()
+    // Most chunks of a long line of data hold nothing else.
+    if reader.open > 0 && held + size < 65536 && size <= reader.limit - reader.stored - held - reader.open - 1 && s.scan_ascii("", 0) == size {
+      Batch { events: [], reader: Reader { ..reader, data: reader.data.push_text(s) } }
+    } else { events_in(Reader { ..reader, after_cr: false }, s, at, [], true)? }
+  }
+}
+
+struct Place { reader: Reader, at: Int, events: List<Event> }
+
+// Most events arrive whole, and `simple` keeps what it needs of them out of the reader. `lines` reads any other, up to its
+// end. `s` may hold parts of characters, so only `piece` may cut anything but ASCII out of it.
+fn events_in(r: Reader, s: Str, at: Int, events: List<Event>, quick: Bool) -> Batch fails Problem {
+  if at == s.size() { Batch { events, reader: r } } else {
+    let fresh = !r.first && r.open == 0 && !r.some && r.line.byte_count() == 0 && r.line_parts.len() == 0
+    let whole = quick && fresh && r.name == "" && r.asked == None && r.last_id == r.id && s.size() < 2147483648
+    let next = if whole { simple(r, s, at, at, 0, 0, 0, empty_bytes(), true, events)? } else { lines(r, s, at, events)? }
+    events_in(next.reader, s, next.at, next.events, !whole)?
+  }
+}
+
+// Reads whole events of common fields from `start` on, up to the first one that has anything else. `name`, `id` and `data`
+// are where their values are, as start times 2^32 plus end, or 0. From a second line on, data is in `joined`. Only data may
+// have more than printable ASCII, which makes `plain` false.
+fn simple(r: Reader, s: Str, start: Int, at: Int, name: Int, id: Int, data: Int, joined: Bytes, plain: Bool, events: List<Event>) -> Place fails Problem {
+  let size = s.size()
+  let word = if at + 8 <= size { empty_bytes().push_text(s).number_at(at, 8) } else { 0 }
+  let key = bit_and(word, 281474976710655)
+  // "data: ", "event: " and "id: ", each with one space, or else an empty line.
+  let skip = if key == 35435115209060 { 6 } else if bit_and(word, 72057594037927935) == 9071470997501541 { 7 }
+    else if bit_and(word, 4294967295) == 540697705 { 4 } else { 0 }
+  let from = at + skip
+  let printable = s.scan_ascii("", from)
+  // A value that starts inside a character is not text, and cannot be cut out of one.
+  let first = if printable < size { s.byte(printable) } else { 10 }
+  let end = if first == 10 || skip != 6 || s.byte(from) > 127 && s.byte(from) < 192 { printable } else { other_end(s, printable) }
+  let stop = if end == size { 0 } else if end == printable { first } else { s.byte(end) }
+  let next = if stop == 10 { end + 1 } else if stop == 13 && end + 1 < size && s.byte(end + 1) == 10 { end + 2 } else { size + 1 }
+  if end == size && size - start <= 1024 && size - start <= r.limit {
+    Place { reader: Reader { ..r, line: empty_bytes().push_text(s.slice(start, size)), whole: true }, at: size, events }
+  } else if next > size || end - start > r.limit || skip == 0 && end > at { Place { reader: r, at: start, events } }
+  else if skip == 7 { simple(r, s, start, next, from * 4294967296 + end, id, data, joined, plain, events)? }
+  else if skip == 4 { simple(r, s, start, next, name, from * 4294967296 + end, data, joined, plain, events)? }
+  else {
+    // An empty line mostly follows the data, so look for it here and not in another round.
+    let blank = if skip == 0 { next } else if next < size && s.byte(next) == 10 { next + 1 }
+      else if next + 1 < size && s.byte(next) == 13 && s.byte(next + 1) == 10 { next + 2 } else { 0 }
+    let span = if skip == 0 || data != 0 { data } else { from * 4294967296 + end }
+    let more = if skip == 0 || data == 0 { joined } else {
+      let before = if joined.byte_count() > 0 { joined } else { joined.push_text(s.slice(shift_right(data, 32), bit_and(data, 4294967295))) }
+      before.push_bytes(10, 1).push_text(s.slice(from, end))
+    }
+    let all_plain = plain && printable == end
+    if blank == 0 { simple(r, s, start, next, name, id, span, more, all_plain, events)? } else {
+      let known = if id == 0 { r } else { let text = cut(s, id)
+        Reader { ..r, id: text, last_id: text } }
+      let all = if span == 0 { events } else {
+        let text = if more.byte_count() == 0 { cut(s, span) } else { more.copy_text(0, more.byte_count()) }
+        events.push(Event {
+          name: if shift_right(name, 32) == bit_and(name, 4294967295) { "message" } else { cut(s, name) },
+          data: if all_plain { text } else { checked(text)? },
+          id: known.id, retry: None
+        })
+      }
+      if blank == size { Place { reader: known, at: blank, events: all } } else { simple(known, s, blank, blank, 0, 0, 0, empty_bytes(), true, all)? }
+    }
+  }
+}
+fn cut(s: Str, span: Int) -> Str { s.slice(shift_right(span, 32), bit_and(span, 4294967295)) }
+
+// Reads line by line up to the end of an event.
+fn lines(r: Reader, s: Str, at: Int, events: List<Event>) -> Place fails Problem {
+  let size = s.size()
+  let fresh = r.line.byte_count() == 0 && r.line_parts.len() == 0
+  let enters = at + 8 <= size && r.open == 0 && fresh && !r.first && bit_and(empty_bytes().push_text(s).number_at(at, 8), 281474976710655) == 35435115209060
+  let open = if enters { 6 } else { r.open }
+  let from = if enters { at + 6 } else { at }
+  let printable = s.scan_ascii("", from)
+  let end = if printable == size || s.byte(printable) == 10 || s.byte(printable) == 13 { printable } else { other_end(s, printable) }
+  // A second line of data starts with the LF between them.
+  let room = r.limit - r.stored - r.data.byte_count() - r.line.byte_count() - (if r.some { 1 } else { 0 })
+  if end - from > room - open { fail TooLong(r.limit) }
+  let pair = end + 1 < size && s.byte(end) == 13 && s.byte(end + 1) == 10
+  let next = if end == size { end } else if pair { end + 2 } else { end + 1 }
+  let after_cr = end < size && s.byte(end) == 13 && next == size && !pair
+  if open > 0 {
+    let plain = r.plain && printable == end
+    let before = if enters && r.some { r.data.push_bytes(10, 1) } else { r.data }
+    let data = if printable == end { before.push_text(s.slice(from, end)) } else { piece(before, s, from, end) }
+    let some = r.some && !enters
+    if end == size {
+      let reader = if data.byte_count() < 65536 { Reader { ..r, data, plain, some, open } } else { with_data(Reader { ..r, data: empty_bytes(), plain, some, open }, data) }
+      Place { reader, at: end, events }
+    }
+    else { lines(with_data(Reader { ..r, data: empty_bytes(), plain, some: true, open: 0, after_cr }, data), s, next, events)? }
+  } else if end == size {
+    let line = piece(r.line, s, at, end)
+    let all = line.byte_count()
+    // "data:" at the start means that the rest is data, however long the line gets. The first line may have a mark.
+    if r.first || all < 6 || r.line_parts.len() > 0 || line.number_at(0, 5) != 250743120228 {
+      let reader = if all < 65536 { Reader { ..r, line } }
+        else { Reader { ..r, line: empty_bytes(), line_parts: r.line_parts.push(line), stored: r.stored + all } }
+      Place { reader, at: end, events }
+    } else {
+      let skip = if line.byte_at(5) == 32 { 6 } else { 5 }
+      let data = (if r.some { r.data.push_bytes(10, 1) } else { r.data }).push_all(line.copy_bytes(skip, all))
+      // Only a line that is whole in this chunk was seen to be printable.
+      let reader = Reader { ..r, line: empty_bytes(), data: empty_bytes(), plain: r.plain && fresh && printable == end, some: false, open: skip }
+      Place { reader: with_data(reader, data), at: end, events }
+    }
+  } else if fresh && at == end {
+    let clean = Reader { ..start(r.limit), last_id: r.id, retry: r.retry, id: r.id, after_cr, first: false }
+    Place { reader: clean, at: next, events: if r.some { events.push(finished(r)?) } else { events } }
+  } else {
+    let last = r.line.byte_count()
+    let before = joined(r.line_parts, r.line)
+    let stored = r.stored - (before.byte_count() - last)
+    let whole = piece(before, s, at, end)
+    let to = whole.byte_count()
+    // A byte order mark may come before the first line, and may be all of it.
+    let marked = r.first && to >= 3 && whole.number_at(0, 3) == 12565487
+    let rest = Reader { ..r, line: empty_bytes(), line_parts: [], stored, after_cr, first: false, plain: r.plain && fresh && printable == end }
+    lines(field(rest, whole, if marked { 3 } else { 0 }, to)?, s, next, events)?
+  }
+}
+// `r.data` has to be empty already. Otherwise `r` still holds the old buffer, and the next line copies it.
+fn with_data(r: Reader, data: Bytes) -> Reader {
+  let n = data.byte_count()
+  if n < 65536 { Reader { ..r, data } } else { Reader { ..r, data: empty_bytes(), parts: r.parts.push(data), stored: r.stored + n } }
+}
+fn joined(parts: List<Bytes>, last: Bytes) -> Bytes {
+  if parts.len() == 0 { last } else { (for p in parts with out = empty_bytes() { out.push_all(p) }).push_all(last) }
+}
+// Appends a part that ends at a line break or the end of the chunk. Only its start may be inside a character.
+fn piece(out: Bytes, s: Str, at: Int, end: Int) -> Bytes {
+  if at < end && bit_and(s.byte(at), 192) == 128 { piece(out.push_bytes(s.byte(at), 1), s, at + 1, end) } else { out.push_text(s.slice(at, end)) }
+}
+
+fn finished(r: Reader) -> Event fails Problem {
+  let name = if r.name == "" { "message" } else { r.name }
+  let id = r.id
+  let retry = r.asked
+  let plain = r.plain
+  // A buffer that nothing else holds becomes the text without a copy.
+  let data = joined(r.parts, r.data)
+  let text = data.copy_text(0, data.byte_count())
+  Event { name, data: if plain { text } else { checked(text)? }, id, retry }
+}
+
+fn checked(s: Str) -> Str fails Problem {
+  if utf8_length(s) == None { fail NotText }
+  s
+}
+
+// Takes in a line that is not empty.
+fn field(r: Reader, b: Bytes, from: Int, to: Int) -> Reader fails Problem {
+  let colon = find_byte(b, 58, from, to)
+  let value = if colon == to { to } else if colon + 1 < to && b.byte_at(colon + 1) == 32 { colon + 2 } else { colon + 1 }
+  match b.copy_text(from, colon) {
+    "data" => {
+      let data = (if r.some { r.data.push_bytes(10, 1) } else { r.data }).push_all(b.copy_bytes(value, to))
+      with_data(Reader { ..r, data: empty_bytes(), some: true }, data)
+    }
+    "event" => Reader { ..r, name: checked(b.copy_text(value, to))? }
+    "id" => if find_byte(b, 0, value, to) < to { r } else { Reader { ..r, id: checked(b.copy_text(value, to))? } }
+    "retry" => match milliseconds(b.copy_text(value, to)) { None => r, asked => Reader { ..r, retry: asked, asked } }
+    _ => r
+  }
+}
+fn find_byte(b: Bytes, c: Int, at: Int, end: Int) -> Int { if at == end || b.byte_at(at) == c { at } else { find_byte(b, c, at + 1, end) } }
+
+// Only digits count, so a sign or space makes the field one to ignore, as does a number that does not fit an `Int`.
+fn milliseconds(s: Str) -> Option<Int> {
+  let digits = for i in 0..s.size() with ok = s != "" { ok && s.byte(i) >= 48 && s.byte(i) <= 57 }
+  if digits { s.parse_int() } else { None }
+}
+
+// The bytes of one event. Each line break in the data, be it CRLF, CR or LF, starts another line of data and is read as LF.
+// An empty id is left out, and readers then keep the one before.
+pub fn encode(e: Event) -> Bytes fails Unwritable
+  ensures result.byte_count() >= e.data.size() + 8
+{
+  if !one_line(e.name) { fail BadName }
+  if !one_line(e.id) || find_byte(empty_bytes().push_text(e.id), 0, 0, e.id.size()) < e.id.size() { fail BadId }
+  if utf8_length(e.data) == None { fail BadData }
+  let named = if e.name == "" || e.name == "message" { empty_bytes() } else { empty_bytes().push_text("event: ").push_text(e.name).push_bytes(10, 1) }
+  let known = if e.id == "" { named } else { named.push_text("id: ").push_text(e.id).push_bytes(10, 1) }
+  let asked = match e.retry {
+    None => known
+    Some(ms) => { if ms < 0 { fail BadRetry }; known.push_text("retry: ${ms}").push_bytes(10, 1) }
+  }
+  data_lines(asked, e.data, 0).push_bytes(10, 1)
+}
+
+fn one_line(s: Str) -> Bool { line_end(s, 0) == s.size() && utf8_length(s) != None }
+
+fn data_lines(out: Bytes, s: Str, at: Int) -> Bytes {
+  let end = line_end(s, at)
+  let more = out.push_text("data: ").push_text(s.slice(at, end)).push_bytes(10, 1)
+  if end == s.size() { more } else { data_lines(more, s, if s.byte(end) == 13 && end + 1 < s.size() && s.byte(end + 1) == 10 { end + 2 } else { end + 1 }) }
+}
+
+// A comment that readers skip. Send one about every 15 seconds while there are no events, or a proxy may close the connection.
+pub fn keep_alive() -> Bytes { empty_bytes().push_text(":\n\n") }
+
+// For the reply that carries events. The last one asks nginx not to hold them back.
+pub fn headers() -> List<Header> {
+  [
+    Header { name: "Content-Type", value: "text/event-stream" }, Header { name: "Cache-Control", value: "no-cache" },
+    Header { name: "X-Accel-Buffering", value: "no" },
+  ]
+}

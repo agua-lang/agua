@@ -12,6 +12,17 @@ fn texts() -> List<Str> {
     for i in 0..n with all = all.push(base.slice(0, n)) { all.push(base.slice(0, i) ++ "é" ++ base.slice(i + 1, n)) }
   }
 }
+// A part of a text, cut out and appended to buffers with and without room for it.
+fn same_part(s: Str, from: Int, to: Int) -> Bool {
+  let n = to - from
+  let cut = s.slice(from, to)
+  let full = empty_bytes().push_text(s).push_text(s.slice(from, to)).push_text(s.slice(from, to))
+  let roomy = full.copy_bytes(0, n).push_text(s.slice(from, to)).push_bytes(33, 1)
+  cut.size() == n && for i in 0..n with ok = full.byte_count() == s.size() + 2 * n && roomy.byte_at(2 * n) == 33 {
+    let c = s.byte(from + i)
+    ok && cut.byte(i) == c && full.byte_at(s.size() + i) == c && full.byte_at(s.size() + n + i) == c && roomy.byte_at(n + i) == c
+  }
+}
 fn middle(s: Str) -> Option<Str> { Some(s.slice(1, s.size() - 1)) }
 fn expand(data: Bytes, digits: Str) -> Bytes {
   for i in 0..data.byte_count() with out = empty_bytes() {
@@ -82,6 +93,10 @@ fn main() needs Console {
   let edited = filled.set(0, 42).set(6, 99)
   let flags = for _ in 0..3 with xs = [] { xs.push(true) }
   Console.print("${filled} ${edited} ${flags.set(1, false)}")
+  let whole = for i in 0..16 with s = "" { s ++ "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:;" }
+  for size in [5, 9, 40, 70] { let s = whole.slice(0, size)
+    for from in 0..size + 1 { for to in from..size + 1 { assert same_part(s, from, to) } } }
+  for to in 975..1010 { assert same_part(whole, to % 20, to) }
   // An unaligned block can stop in either half or in the scalar tail.
   let block = " 0123456789abcd~ 0123456789abcd~"
   for i in 0..65 {
@@ -90,6 +105,10 @@ fn main() needs Console {
       let bytes = empty_bytes().push_text(before).push_bytes(c, 1).push_text(block)
       let s = bytes.copy_text(0, bytes.byte_count())
       assert s.scan_ascii("", 1) == (if c < 32 || c > 126 { i + 1 } else { s.size() })
+      // Every start in the last block, and a byte before the start never counts.
+      for at in 1..i + 1 { assert s.scan_ascii("", at) == s.scan_ascii("", 1) }
+      assert s.scan_ascii("", i + 2) == s.size()
+      assert s.scan_ascii("", s.size()) == s.size()
       assert s.scan_ascii("!:/?", 1) == (if c < 32 || c == 47 || c > 126 { i + 1 } else { s.size() })
       let end = s.size()
       assert s.scan_ascii("!:/?", end) == end
