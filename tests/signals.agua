@@ -40,8 +40,9 @@ fn play(what: Str) needs Async, Clock, FileSystem, Process, Signals, Subprocess 
   Process.exit(7)
 }
 
+fn raises(signal: Str) -> List<Str> { ["sh", "-c", "kill -${signal} \$\$; exit 5"] }
 fn child(signal: Str) -> List<Int> needs Async, Process, Subprocess {
-  let command = ["sh", "-c", "kill -${signal} \$\$; exit 5"]
+  let command = raises(signal)
   let job = Subprocess.start([command], empty_bytes(), None) catch { e => trap("${e}") }
   let _ = wait([job])
   match Subprocess.collect(job) catch { e => trap("${e}") } { Some(out) => out.statuses.push(Process.run(command)), None => trap("lost") }
@@ -55,6 +56,8 @@ fn main() needs Async, Clock, Console, FileSystem, Process, Signals, Subprocess,
     Process.exit(0)
   }
   must(refused([]) == Some(InvalidRequest), "no signals")
+  // Whoever started the program may ignore SIGPIPE, as the machines of GitHub do.
+  let pipe = Process.run(raises("PIPE"))
   for s in [Interrupt, Terminate, Hangup, Resume, Resize] {
     let t = next([s, s])
     must((Signals.collect(t) catch { e => trap("${e}") }) == None, "early")
@@ -98,7 +101,7 @@ fn main() needs Async, Clock, Console, FileSystem, Process, Signals, Subprocess,
 
   let waiting = next([Interrupt, Terminate])
   let ends = [copy("plain")] ++ child("TERM") ++ child("PIPE")
-  must(ends == [143, 143, 143, 141, 141], "children get the usual signals: ${ends}")
+  must(ends == [143, 143, 143, pipe, pipe], "children get the usual signals: ${ends}")
   Signals.cancel(waiting) catch { e => trap("${e}") }
   Console.print("signals ok")
 }
