@@ -2,7 +2,7 @@
 // Native streams. Only the runtime sees descriptors and addresses. A stale number never selects a reused descriptor.
 // 17412: ELF import, 17413: open streams, 17414: last number, 17415: TLS library.
 // Stream words: next, number, socket, kind (0 TCP, 1 TLS, 2 listener), deadline in ms,
-// provider state, Linux monotonic clock for plain TCP, busy flag.
+// provider state, Linux monotonic clock for plain TCP or whether the last macOS read filled its buffer, busy flag.
 fn rt_net_space(n: Int) -> Int {
   let p = rt_alloc(n)
   for i in 0..n / 8 { rt_store(p + 8 * i, 0) }
@@ -62,8 +62,8 @@ fn rt_net_close(fd: Int) {
   if rt_on("windows") { let _ = rt_sock(rt_ptr("closesocket"), fd, 0, 0, 0, 0) } else { rt_close(fd) }
 }
 
-fn rt_net_ready(fd: Int, writing: Bool, until: Int) -> Int {
-  let left = until - rt_now() / 1000000
+fn rt_net_ready(fd: Int, writing: Bool, until: Int) -> Int { rt_net_ready_at(fd, writing, until - rt_now() / 1000000) }
+fn rt_net_ready_at(fd: Int, writing: Bool, left: Int) -> Int {
   if left <= 0 { -2 } else {
     let p = rt_alloc(24)
     rt_store(p, fd)
@@ -180,18 +180,23 @@ fn rt_net_accept(fd: Int, until: Int) -> Int {
   }
 }
 
-fn rt_net_plain(fd: Int, at: Int, n: Int, writing: Bool, until: Int) -> Int {
-  let ready = rt_net_ready(fd, writing, until)
-  let direct = if rt_on("linux") { !writing } else if rt_on("macos") { true } else { false }
-  if ready != 0 { ready } else if direct {
-    let done = if writing { rt_syscall(1, fd, at, n, 0, 0, 0) } else { rt_syscall(0, fd, at, n, 0, 0, 0) }
+fn rt_net_plain(p: Int, at: Int, n: Int, writing: Bool) -> Int {
+  let fd = rt_load(p + 16)
+  let ready = rt_net_ready_at(fd, writing, rt_load(p + 32) - rt_net_clock(p))
+  if ready != 0 { ready } else {
+    let done = if writing { rt_net_send(fd, at, n) }
+      else if rt_on("windows") { rt_net_wide(rt_sock(rt_ptr("recv"), fd, at, n, 0, 0)) }
+      else { rt_syscall(0, fd, at, n, 0, 0, 0) }
     if done < 0 { -1 } else { done }
-  } else {
-    let flags = if rt_on("linux") { 16384 } else { 0 }
-    let done = rt_win(rt_sock(if writing { rt_ptr("send") } else { rt_ptr("recv") }, fd, at, n, flags, 0))
-    if done == 4294967295 { -1 } else { done }
   }
 }
+// macOS sockets already have SO_NOSIGPIPE. Linux needs MSG_NOSIGNAL.
+fn rt_net_send(fd: Int, at: Int, n: Int) -> Int {
+  if rt_on("windows") { rt_net_wide(rt_sock(rt_ptr("send"), fd, at, n, 0, 0)) }
+  else if rt_on("macos") { rt_syscall(1, fd, at, n, 0, 0, 0) }
+  else { rt_syscall(44, fd, at, n, 16384, 0, 0) }
+}
+fn rt_net_wide(n: Int) -> Int { if rt_win(n) == 4294967295 { -1 } else { rt_win(n) } }
 
 // OpenSSL 3. Losing the trust store or any verification setting fails the handshake.
 fn rt_ssl(name: Int, a: Int, b: Int, c: Int, d: Int) -> Int { rt_net_func(rt_load(rt_global(17415)), name, a, b, c, d, 0) }
@@ -275,7 +280,7 @@ fn rt_net_register(fd: Int, kind: Int, host: Int, until: Int) -> Int {
 
 fn rt_net_move(p: Int, at: Int, n: Int, writing: Bool) -> Int {
   let done = if rt_load(p + 24) == 0 {
-    rt_net_plain(rt_load(p + 16), at, rt_least(n, 2147483647), writing, rt_load(p + 32))
+    rt_net_plain(p, at, rt_least(n, 2147483647), writing)
   } else if rt_on("linux") {
     rt_ssl_step(p, at, rt_least(n, 16384), writing)
   } else if rt_on("macos") {
@@ -384,13 +389,13 @@ fn rt_net_numeric(p: Int, host: Int, port: Int, limit: Int) -> Int {
 }
 // Linux libc can read CLOCK_MONOTONIC through the vDSO. Use the same
 // per-thread scratch words as rt_now, falling back if the clock is absent.
-fn rt_net_timely(stream: Int) -> Bool {
-  let clock = rt_load(stream + 48)
-  let now = if clock != 0 && rt_call_far(clock, 1, rt_global(123), 0, 0, 0, 0) == 0 {
+fn rt_net_clock(stream: Int) -> Int {
+  let clock = if rt_on("linux") { rt_load(stream + 48) } else { 0 }
+  if clock != 0 && rt_call_far(clock, 1, rt_global(123), 0, 0, 0, 0) == 0 {
     rt_load(rt_global(123)) * 1000 + rt_load(rt_global(124)) / 1000000
   } else { rt_now() / 1000000 }
-  now < rt_load(stream + 32)
 }
+fn rt_net_timely(stream: Int) -> Bool { rt_net_clock(stream) < rt_load(stream + 32) }
 fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> Int {
   let existing = op >= 3 && op <= 5
   let stream = if existing { rt_load(rt_net_find(rt_global(17413), id)) } else { 0 }
@@ -431,20 +436,17 @@ fn rt_net_submit(op: Int, id: Int, limit: Int, host: Int, data: Int, t: Int) -> 
         let write_limit = if rt_on("macos") { 262144 } else { 65536 }
         let got = if direct {
           if op == 0 { rt_net_numeric(opened, rt_at(host), id, limit) }
-          // macOS sockets already have SO_NOSIGPIPE. Linux needs MSG_NOSIGNAL.
           else if op == 5 && !tls && rt_size(data) > 0 && rt_size(data) <= write_limit && rt_net_timely(stream) {
-            let n = if rt_on("macos") { rt_syscall(1, rt_load(stream + 16), data + 32, rt_size(data), 0, 0, 0) }
-              else { rt_win(rt_sock(rt_ptr("send"), rt_load(stream + 16), data + 32, rt_size(data), 16384, 0)) }
-            if n == rt_size(data) { 0 } else if n < 0 || n == 4294967295 {
-              let retry = if rt_on("macos") { n == -35 || n == -4 } else {
-                let err = rt_low(rt_sock(rt_ptr("__errno_location"), 0, 0, 0, 0, 0))
-                err == 11 || err == 4
-              }
+            let n = rt_net_send(rt_load(stream + 16), data + 32, rt_size(data))
+            if n == rt_size(data) { 0 } else if n < 0 {
+              let retry = n == -4 || n == (if rt_on("macos") { -35 } else { -11 })
               if retry { -11 } else { -1 }
             } else { rt_store(slot + 112, n); -11 }
           } else if op == 4 && !tls {
-            // The level-triggered queue also reports data already available.
-            let registered = if rt_on("macos") { rt_load(stream + 40) > 0 } else { false }
+            // The level-triggered queue also reports data already available,
+            // so only skip it if the last read left some behind.
+            let registered = if rt_on("macos") { rt_load(stream + 40) > 0 && rt_load(stream + 48) == 0 } else { false }
+            if rt_on("macos") { rt_store(stream + 48, 0) } else {}
             if !registered && rt_net_timely(stream) {
               let n = rt_syscall(0, rt_load(stream + 16), out + 32, room - 8, 0, 0, 0)
               if rt_on("macos") {

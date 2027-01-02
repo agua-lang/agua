@@ -655,14 +655,14 @@ fn rt_sec_desc(at: Int, count: Int) {
 
 fn rt_sec_send(p: Int, at: Int, n: Int) -> Int {
   if n == 0 { 1 } else {
-    let done = rt_net_plain(rt_load(p + 16), at, n, true, rt_load(p + 32))
+    let done = rt_net_plain(p, at, n, true)
     if done <= 0 { if done == -2 { -2 } else { -4 } } else { rt_sec_send(p, at + done, n - done) }
   }
 }
 
 fn rt_sec_fill(p: Int, s: Int) -> Int {
   let n = rt_load(s + 56)
-  let got = rt_net_plain(rt_load(p + 16), s + 64 + n, 65536 - n, false, rt_load(p + 32))
+  let got = rt_net_plain(p, s + 64 + n, 65536 - n, false)
   if got <= 0 { if got == -2 { -2 } else { -4 } } else { rt_store(s + 56, n + got); 1 }
 }
 

@@ -191,6 +191,8 @@ fn rt_wait_read(stream: Int, out: Int) -> Int {
     }
     if n == 0 { -2 } else if error { -1 } else {
       let got = rt_system_0(fd, out, rt_net_read_size(false))
+      // A full read has probably left more behind. Try the next one without waiting.
+      if got == rt_net_read_size(false) { rt_store(stream + 48, 1) }
       if got < 0 { -1 } else { got }
     }
   }
