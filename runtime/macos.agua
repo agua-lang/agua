@@ -63,9 +63,9 @@ fn rt_system_16(f: Int) -> Int { if bit_and(rt_library("isatty", f, 0, 0, 0, 0, 
 fn rt_system_77(f: Int, n: Int) -> Int { rt_narrow(rt_library("ftruncate", f, n, 0, 0, 0, 0)) }
 // getdents64
 fn rt_system_217(f: Int, buffer: Int, n: Int) -> Int {
-  // Asks for the names, and for which attributes each entry has, which is not optional.
+  // Asks for the names and types, and for which attributes each entry has, which is not optional.
   let wanted = rt_alloc(24)
-  rt_store(wanted, 5 + rt_shl(2147483649, 32))
+  rt_store(wanted, 5 + rt_shl(2147483657, 32))
   rt_store(wanted + 8, 0)
   rt_store(wanted + 16, 0)
   let count = rt_narrow(rt_library("getattrlistbulk", f, wanted, buffer, n, 0, 0))
@@ -80,9 +80,12 @@ fn rt_entries(at: Int, count: Int) -> Int {
     let size = rt_low(at)
     let name = at + 24 + rt_low(at + 24)
     let letters = rt_low(at + 28)
+    // VREG, VDIR and VLNK, if this file system knows, as the numbers that Linux has for them
+    let type = if bit_and(rt_low(at + 4), 8) == 0 { 0 } else { rt_low(at + 32) }
     rt_store_byte(at + 16, size)
     rt_store_byte(at + 17, rt_shr(size, 8))
     rt_copy(at + 19, name, letters)
+    rt_store_byte(at + 18, if type == 1 { 8 } else if type == 2 { 4 } else if type == 5 { 10 } else if type == 0 { 0 } else { 1 })
     rt_entries(at + size, count - 1)
   }
 }
