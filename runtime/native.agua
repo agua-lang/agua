@@ -2298,7 +2298,8 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
   let len = if search { rt_c_size(path, 0) } else { 0 }
   let file = if search { rt_alloc(len + size + 3) } else { 0 }
   // The child borrows this memory until it starts the program, and this process waits for that. Nothing gets copied.
-  let child = rt_syscall(56, 16657, 0, 0, 0, 0, 0)
+  let quick = if rt_on("macos") { rt_mac_start(argv, streams, folder, file, size, path, len) } else { 0 }
+  let child = if quick > 0 { quick } else { rt_syscall(56, 16657, 0, 0, 0, 0, 0) }
   if child == 0 {
     rt_signals_for_child()
     if streams != 0 {
@@ -2315,7 +2316,7 @@ fn rt_copy_and_start(command: Int, streams: Int, folder: Int) -> Int {
     let _ = rt_syscall(231, 127, 0, 0, 0, 0, 0)
   }
   // macOS does not wait for the child, which may not have come that far yet.
-  if rt_on("macos") { if child > 0 && streams != 0 { let _ = rt_syscall(109, child, child, 0, 0, 0, 0) } } else {}
+  if rt_on("macos") { if child > 0 && quick == 0 && streams != 0 { let _ = rt_syscall(109, child, child, 0, 0, 0, 0) } } else {}
   if search { rt_give_back(file, len + size + 3) }
   rt_give_back(argv, n * 16 + 8)
   child

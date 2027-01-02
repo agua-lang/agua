@@ -255,6 +255,49 @@ fn rt_system_293(pair: Int) -> Int {
   }
 }
 
+// Starts a program without a copy of this process, which takes fork over ten times as long. Returns 0 if that does not work,
+// and then a copy tries the same and ends with 127. `file` is 0 if the name has a folder.
+fn rt_mac_start(argv: Int, streams: Int, folder: Int, file: Int, size: Int, path: Int, len: Int) -> Int {
+  let page = rt_load(rt_global(17416))
+  // Only a copy can ignore a signal for which this process has a handler.
+  let ignores = page != 0 && (for i in 0..6 with any = false { any || rt_load(rt_signal_cell(page, i) + 24) >= 256 })
+  if ignores { 0 } else {
+    // What the child does first, its attributes, and its number
+    let b = rt_alloc(24)
+    let known = page != 0 && rt_load(page + 14792) != 0
+    let made = rt_low_result(rt_library("posix_spawn_file_actions_init", b, 0, 0, 0, 0, 0))
+    let attributes = rt_low_result(rt_library("posix_spawnattr_init", b + 8, 0, 0, 0, 0, 0))
+    let bad = if made + attributes != 0 { 1 } else {
+      let moved = if streams == 0 { 0 } else {
+        for i in 0..3 with bad = 0 { bad + rt_low_result(rt_library("posix_spawn_file_actions_adddup2", b, rt_load(streams + i * 8), i, 0, 0, 0)) }
+      }
+      let inside = if folder == 0 { 0 } else { rt_low_result(rt_library("posix_spawn_file_actions_addchdir_np", b, rt_at(folder), 0, 0, 0, 0)) }
+      let mask = if known { rt_low_result(rt_library("posix_spawnattr_setsigmask", b + 8, page + 14784, 0, 0, 0, 0)) } else { 0 }
+      // POSIX_SPAWN_SETPGROUP, whose group is the child's own by default, and POSIX_SPAWN_SETSIGMASK
+      let flags = (if streams == 0 { 0 } else { 2 }) + (if known { 8 } else { 0 })
+      moved + inside + mask + rt_low_result(rt_library("posix_spawnattr_setflags", b + 8, flags, 0, 0, 0, 0))
+    }
+    let child = if bad != 0 { 0 } else if file == 0 { rt_mac_try(b, rt_load(argv), argv) } else { rt_mac_search(b, file, argv, size, path, len) }
+    if made == 0 { let _ = rt_library("posix_spawn_file_actions_destroy", b, 0, 0, 0, 0, 0) }
+    if attributes == 0 { let _ = rt_library("posix_spawnattr_destroy", b + 8, 0, 0, 0, 0, 0) }
+    rt_give_back(b, 24)
+    child
+  }
+}
+fn rt_mac_try(b: Int, file: Int, argv: Int) -> Int {
+  if rt_low_result(rt_library("posix_spawn", b + 16, file, b, b + 8, argv, rt_environment())) == 0 { rt_low(b + 16) } else { 0 }
+}
+// Goes through the folders in PATH like `rt_search`. posix_spawnp would run unknown files with a shell.
+fn rt_mac_search(b: Int, file: Int, argv: Int, name_size: Int, path: Int, size: Int) -> Int {
+  let n = rt_line_byte(path, 0, size, 58)
+  if n == 0 { rt_store_byte(file, 46) } else { rt_copy(file, path, n) }
+  let slash = file + (if n == 0 { 1 } else { n })
+  rt_store_byte(slash, 47)
+  rt_copy(slash + 1, rt_load(argv), name_size + 1)
+  let child = rt_mac_try(b, file, argv)
+  if child != 0 || n >= size { child } else { rt_mac_search(b, file, argv, name_size, path + n + 1, size - n - 1) }
+}
+
 // clone, execve, wait4, kill and exit_group
 fn rt_system_56() -> Int { rt_narrow(rt_library("fork", 0, 0, 0, 0, 0, 0)) }
 fn rt_system_59(path: Int, args: Int, variables: Int) -> Int {
